@@ -100,12 +100,14 @@ Right-click anywhere for all options.
 | Ctrl+wheel, Z | zoom into a video, reset zoom |
 | Drag a video onto another | swap them |
 | +, −, 0, Alt+wheel | bigger, smaller, normal size |
-| Space, M | pause all, mute all |
+| Space, M, ↑ ↓ | pause, mute, volume of the current tile |
+| Shift+Space, Shift+M | pause all, mute all |
+| Ctrl+↑ ↓, Ctrl+M, Ctrl+Shift+M | master volume, master mute, hear only the current tile |
 | S, Y, Home | random times, sync all to this video, restart all |
-| N, Del | random video from the same folder, remove |
+| PageDown or N, PageUp or P, Del | next, previous file in the folder, remove |
 | 1–5, B, R, C, [ ] | layout, tile sizes, reshuffle, crop, gap |
-| F or F11, T, Ctrl+M, H | fullscreen, stay on top, menu bar, stats |
-| Ctrl+O, Ctrl+Shift+O, Ctrl+U, Ctrl+L | open videos, folder, web address, playlist |
+| F11 or F, F10, Ctrl+T, H | full screen, maximize, always on top, stats |
+| Ctrl+O, Ctrl+Shift+O, Ctrl+L | open videos, folder, playlist |
 | Ctrl+N, Ctrl+S, Ctrl+Shift+S | new, save playlist, save as |
 | Ctrl+, , F1 | settings, help |
 
@@ -138,8 +140,8 @@ them play at once, arranged to fill the screen.
 
 ### Can I make a video wall or video mosaic for a second screen?
 
-Yes. Move the window to that screen and press **F** for fullscreen. **T**
-keeps it on top of other windows.
+Yes. Move the window to that screen and press **F11** for full screen.
+**Ctrl+T** keeps it on top of other windows.
 
 ### Does it work with vertical videos (phone, TikTok, Shorts, Reels)?
 

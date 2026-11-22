@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from dataclasses import fields
 from pathlib import Path
 
@@ -11,7 +12,7 @@ from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (QDialog, QFileDialog, QInputDialog, QLabel, QMainWindow,
                                QMenu, QMessageBox, QVBoxLayout, QWidget)
 
-from . import APP_NAME, __version__
+from . import APP_NAME, __version__, winmode
 from .canvas import MAX_TILES, Canvas
 from .audio import MASTER_STEP
 from .config import PLAYLIST_FIELDS, Config
@@ -23,6 +24,7 @@ from .tile import Tile
 from .settings_dialog import RELOAD_FIELDS, SettingsDialog
 from .support import log_dir
 from .options import END_ACTIONS
+from .winmode import FULLSCREEN, MAXIMIZED, NORMAL
 
 HELP = f"""<h3>{APP_NAME} keys</h3><table cellspacing=4>
 <tr><td><b>Space</b></td><td>pause / play current tile</td><td><b>Click</b></td><td>pause one</td></tr>
@@ -41,8 +43,8 @@ HELP = f"""<h3>{APP_NAME} keys</h3><table cellspacing=4>
 <tr><td><b>+ / −</b>, <b>Alt+wheel</b></td><td>make current tile bigger / smaller</td><td><b>0</b></td><td>normal size</td></tr>
 <tr><td><b>S</b></td><td>random positions for all</td><td></td><td></td></tr>
 <tr><td><b>Y</b></td><td>sync all to current video's time</td><td><b>Home</b></td><td>restart all</td></tr>
-<tr><td><b>F</b>, <b>F11</b></td><td>fullscreen</td><td><b>H</b></td><td>stats overlay</td></tr>
-<tr><td><b>T</b></td><td>stay on top</td><td></td><td></td></tr>
+<tr><td><b>F</b>, <b>F11</b></td><td>full screen</td><td><b>F10</b></td><td>maximize / restore</td></tr>
+<tr><td><b>Ctrl+T</b></td><td>always on top</td><td><b>H</b></td><td>stats overlay</td></tr>
 <tr><td><b>Ctrl+O</b></td><td>open videos</td><td><b>Ctrl+Shift+O</b></td><td>add folder (with subfolders)</td></tr>
 <tr><td><b>Ctrl+L</b></td><td>open playlist</td><td></td><td></td></tr>
 <tr><td><b>Ctrl+S</b></td><td>save playlist</td><td><b>Ctrl+Shift+S</b></td><td>save playlist as</td></tr>
@@ -99,12 +101,15 @@ class MainWindow(QMainWindow):
         self._playlist_path: str | None = None
         self._paused_by_minimize = False
         self._crop_when_on = config.max_crop or 0.15  # what C turns cropping back on to
-        self._before_fullscreen = (None, False)  # geometry, was maximized
+        self._before_fullscreen = (None, NORMAL)  # geometry, mode: what full screen returns to
+        self._forced_fullscreen = False  # full screen only because this start asked for it
         self._syncing_menus = False  # True while menus are updated from the settings
         self._drag_single_file = False  # what is being dragged over the window
 
         self.canvas = Canvas(config, self)
         self.footer = Footer(self.canvas.master, self)
+        self.footer.maximize_clicked.connect(self.toggle_maximized)
+        self.footer.fullscreen_clicked.connect(self.toggle_fullscreen)
         central = QWidget(self)
         column = QVBoxLayout(central)
         column.setContentsMargins(0, 0, 0, 0)
@@ -142,6 +147,10 @@ class MainWindow(QMainWindow):
         geometry = self._store.value("geometry")
         if geometry is not None:
             self.restoreGeometry(geometry)
+            self._before_fullscreen = (geometry, self.mode)
+        # Closed in full screen: show_at_start() goes back to it.
+        self._saved_fullscreen = str(self._store.value("fullscreen", "")).lower() == "true"
+        self.footer.set_mode(self.mode)
 
     # --- menus --------------------------------------------------------------
 
@@ -296,8 +305,14 @@ class MainWindow(QMainWindow):
         self._act(m, "Show all", lambda: c.set_solo(None))
 
         m = self.view_menu = bar.addMenu("&View")
-        self._act(m, "Fullscreen", self.toggle_fullscreen, ["F", "F11"])
-        self.top_action = self._act(m, "Stay on top", self.set_stay_on_top, ["T"],
+        # Checkable, but on "triggered": only a click or key runs them, not the check
+        # mark following a change made in the footer or by Windows.
+        self.maximize_action = self._act(m, "Maximize", self.toggle_maximized, ["F10"])
+        self.maximize_action.setCheckable(True)
+        self.fullscreen_action = self._act(m, "Full screen", self.toggle_fullscreen, ["F11", "F"])
+        self.fullscreen_action.setCheckable(True)
+        # Bare T is kept free for tags (R22).
+        self.top_action = self._act(m, "Always on top", self.set_stay_on_top, ["Ctrl+T"],
                                     checkable=True, checked=self.cfg.stay_on_top)
         self.menubar_action = self._act(m, "Show menu bar", self.set_menubar,
                                         checkable=True, checked=self.cfg.show_menubar)
@@ -720,8 +735,13 @@ class MainWindow(QMainWindow):
         self.toast("Back to the default settings (Ctrl+S saves them in the playlist)")
 
     def _apply_window_config(self):
-        self.menuBar().setVisible(self.cfg.show_menubar and not self.isFullScreen())
+        self._sync_window_mode()
         self.menubar_action.setChecked(self.cfg.show_menubar)
+        self.top_action.setChecked(self.cfg.stay_on_top)
+        if sys.platform == "win32":
+            if self.isVisible():  # showEvent does it for a window not shown yet
+                winmode.set_topmost(int(self.winId()), self.cfg.stay_on_top)
+            return
         on_top = bool(self.windowFlags() & Qt.WindowStaysOnTopHint)
         if on_top != self.cfg.stay_on_top:
             visible = self.isVisible()
@@ -734,7 +754,19 @@ class MainWindow(QMainWindow):
                 self.raise_()
                 self.activateWindow()
                 self.canvas.setFocus()
-        self.top_action.setChecked(self.cfg.stay_on_top)
+
+    def _sync_window_mode(self):
+        """Menu bar, footer and check marks follow the mode, however it was changed."""
+        mode = self.mode
+        self.menuBar().setVisible(self.cfg.show_menubar and mode != FULLSCREEN)
+        self.maximize_action.setChecked(mode == MAXIMIZED)
+        self.fullscreen_action.setChecked(mode == FULLSCREEN)
+        self.footer.set_mode(mode)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if sys.platform == "win32":
+            winmode.set_topmost(int(self.winId()), self.cfg.stay_on_top)
 
     def set_layout_mode(self, mode: str):
         if self._syncing_menus:
@@ -805,9 +837,12 @@ class MainWindow(QMainWindow):
         self.canvas.update()
 
     def set_stay_on_top(self, on: bool):
+        changed = on != self.cfg.stay_on_top
         self.cfg.stay_on_top = on
         self.cfg.save()
         self._apply_window_config()
+        if changed:
+            self.toast("Always on top" if on else "No longer always on top")
 
     def set_menubar(self, on: bool):
         self.cfg.show_menubar = on
@@ -837,17 +872,39 @@ class MainWindow(QMainWindow):
         tiles = self.canvas.tiles
         self.canvas.set_all_muted(any(not t.entry.muted for t in tiles))
 
-    def toggle_fullscreen(self):
-        if self.isFullScreen():
-            # showFullScreen() drops the maximized state; bring it back.
-            if self._before_fullscreen[1]:
-                self.showMaximized()
-            else:
-                self.showNormal()
-        else:
-            self._before_fullscreen = (self.saveGeometry(), self.isMaximized())
+    @property
+    def mode(self) -> str:
+        return winmode.mode_of(self.windowState())
+
+    def set_mode(self, mode: str):
+        """Go to NORMAL, MAXIMIZED or FULLSCREEN (plan 2.6)."""
+        self._forced_fullscreen = False
+        if mode == FULLSCREEN:
+            # Not shown yet: what was read from the settings is already right.
+            if self.mode != FULLSCREEN and (self.isVisible() or not self._before_fullscreen[0]):
+                self._before_fullscreen = (self.saveGeometry(), self.mode)
             self.showFullScreen()
-        self._apply_window_config()
+        elif mode == MAXIMIZED:
+            self.showMaximized()
+        else:
+            self.showNormal()
+        self._sync_window_mode()
+
+    def toggle_maximized(self):
+        self.set_mode(winmode.toggled(self.mode, MAXIMIZED))
+
+    def toggle_fullscreen(self):
+        # showFullScreen() drops the maximized state: go back to it explicitly.
+        self.set_mode(winmode.toggled(self.mode, FULLSCREEN, self._before_fullscreen[1]))
+
+    def show_at_start(self, fullscreen=False):
+        """Show the window as it was closed. ``fullscreen``: in full screen this
+        time (the setting or --fullscreen), which is not remembered by itself."""
+        if fullscreen or self._saved_fullscreen:
+            self.set_mode(FULLSCREEN)
+            self._forced_fullscreen = not self._saved_fullscreen
+        else:
+            self.show()
 
     def escape(self):
         if self.canvas.cancel_pick():
@@ -889,6 +946,8 @@ class MainWindow(QMainWindow):
         self._empty.setVisible(n == 0)
 
     def changeEvent(self, event):
+        if event.type() == QEvent.WindowStateChange:
+            self._sync_window_mode()
         if event.type() == QEvent.WindowStateChange and self.cfg.pause_when_minimized:
             if self.isMinimized() and not self.canvas.all_paused():
                 self._paused_by_minimize = True
@@ -900,9 +959,10 @@ class MainWindow(QMainWindow):
         super().changeEvent(event)
 
     def closeEvent(self, event):
-        # Saved while fullscreen, the next start would open fullscreen too
-        # (whatever the "start fullscreen" setting says): keep the window's size.
-        geometry = self._before_fullscreen[0] if self.isFullScreen() else None
+        # In full screen, save the geometry to return to, and full screen apart from it.
+        full = self.mode == FULLSCREEN
+        self._store.setValue("fullscreen", full and not self._forced_fullscreen)
+        geometry = self._before_fullscreen[0] if full else None
         self._store.setValue("geometry", geometry or self.saveGeometry())
         self.cfg.save()
         self.canvas.shutdown()

@@ -132,9 +132,9 @@ class SettingsDialog(QDialog):
                               "never": "Only show progress on hover"}, c.titles)
         self.hide_cursor = QSpinBox(minimum=0, maximum=60000, singleStep=500,
                                     value=c.hide_cursor_ms, suffix=" ms", specialValueText="never")
-        self.on_top = QCheckBox("Keep window on top", checked=c.stay_on_top)
+        self.on_top = QCheckBox("Always on top (Ctrl+T)", checked=c.stay_on_top)
         self.menubar = QCheckBox("Show menu bar (right-click brings it back)", checked=c.show_menubar)
-        self.start_fs = QCheckBox("Start in fullscreen", checked=c.start_fullscreen)
+        self.start_fs = QCheckBox("Always start in full screen", checked=c.start_fullscreen)
         self._background = QColor(c.background)
         self.bg_button = QPushButton()
         self.bg_button.clicked.connect(self._pick_background)

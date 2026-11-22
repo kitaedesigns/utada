@@ -1,14 +1,16 @@
 """The footer strip under the wall (plan 2.14). So far it holds the master
-volume: mute button, slider and level readout (plan 2.5)."""
+volume (plan 2.5) and, on the right, the window buttons: Maximize and Full
+screen (plan 2.6). It stays visible in full screen, so the buttons can undo it."""
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPen
 from PySide6.QtWidgets import QToolTip, QWidget
 
 from . import hoverbar
 from .audio import MasterAudio
+from .winmode import FULLSCREEN, MAXIMIZED, NORMAL
 
 HEIGHT = 40
 PAD = 10
@@ -18,19 +20,32 @@ LABEL = "Master"
 WIDEST_LEVEL = "100% (muted)"  # the readout's box fits this
 BACKGROUND = QColor(22, 22, 24)
 EDGE = QColor(255, 255, 255, 20)
+ACTIVE = QColor(76, 141, 255, 70)  # the accent, as a soft tint behind an active toggle
 WHEEL_STEP = 0.05
 
 TIPS = {
     "mute": "Mute all sound (Ctrl+M)",
     "volume": "Master volume: scales every tile (Ctrl+Up / Ctrl+Down)",
+    "maximize": "Maximize (F10)",
+    "fullscreen": "Full screen (F11)",
+}
+ACTIVE_TIPS = {
+    "maximize": "Restore the previous size (F10)",
+    "fullscreen": "Leave full screen (F11 or Esc)",
 }
 
 
 class Footer(QWidget):
+    maximize_clicked = Signal()
+    fullscreen_clicked = Signal()
+
     def __init__(self, master: MasterAudio, parent=None):
         super().__init__(parent)
         self.master = master
+        self.mode = NORMAL
         self.setFixedHeight(HEIGHT)
+        # Never so narrow that the window buttons cover the readout.
+        self.setMinimumWidth(int(self.controls()["level"].right() + 2 * BTN + 4 + 2 * PAD))
         self.setMouseTracking(True)
         self.setAttribute(Qt.WA_OpaquePaintEvent)
         self._hot: str | None = None
@@ -52,13 +67,29 @@ class Footer(QWidget):
         mute = QRectF(x, y, BTN, BTN)
         volume = QRectF(mute.right() + 4, y, SLIDER_W, BTN)
         level = QRectF(volume.right() + 6, y, metrics.horizontalAdvance(WIDEST_LEVEL) + 4, BTN)
-        return {"mute": mute, "volume": volume, "level": level}
+        fullscreen = QRectF(self.width() - PAD - BTN, y, BTN, BTN)
+        maximize = QRectF(fullscreen.left() - 4 - BTN, y, BTN, BTN)
+        return {"mute": mute, "volume": volume, "level": level,
+                "maximize": maximize, "fullscreen": fullscreen}
 
     def _control_at(self, pos: QPointF) -> str | None:
         for name, r in self.controls().items():
             if name != "level" and r.contains(pos):
                 return name
         return None
+
+    def set_mode(self, mode: str):
+        if mode != self.mode:
+            self.mode = mode
+            self._hot = None  # the buttons moved away from under the mouse
+            self.update()
+
+    def _is_active(self, name: str) -> bool:
+        return ((name == "maximize" and self.mode == MAXIMIZED)
+                or (name == "fullscreen" and self.mode == FULLSCREEN))
+
+    def tip(self, name: str) -> str:
+        return (ACTIVE_TIPS if self._is_active(name) else TIPS)[name]
 
     def volume_at(self, x: float) -> float:
         r = self.controls()["volume"].adjusted(4, 0, -4, 0)
@@ -76,10 +107,15 @@ class Footer(QWidget):
         p.setPen(hoverbar.MUTED)
         p.drawText(QRectF(PAD, 0, c["mute"].left() - PAD, HEIGHT),
                    Qt.AlignVCenter | Qt.AlignLeft, LABEL)
-        if self._hot == "mute":
-            p.setPen(Qt.NoPen)
-            p.setBrush(hoverbar.HOVER_FILL)
-            p.drawRoundedRect(c["mute"], 6, 6)
+        for name in ("mute", "maximize", "fullscreen"):
+            fill = (ACTIVE if self._is_active(name)
+                    else hoverbar.HOVER_FILL if self._hot == name else None)
+            if fill is not None:
+                p.setPen(Qt.NoPen)
+                p.setBrush(fill)
+                p.drawRoundedRect(c[name], 6, 6)
+        _maximize_icon(p, c["maximize"], restore=self.mode == MAXIMIZED)
+        hoverbar._icon(p, "unfocus" if self.mode == FULLSCREEN else "focus", c["fullscreen"])
         hoverbar._icon(p, "mute" if self.master.muted else "vol", c["mute"])
         hoverbar._slider(p, c["volume"].adjusted(4, 0, -4, 0), self.master.volume,
                          hoverbar.MUTED if self.master.muted else hoverbar.ACCENT_COLOR)
@@ -102,6 +138,10 @@ class Footer(QWidget):
         elif name == "volume":
             self._dragging = True
             self._slide(event.position().x())
+        elif name == "maximize":
+            self.maximize_clicked.emit()
+        elif name == "fullscreen":
+            self.fullscreen_clicked.emit()
 
     def mouseMoveEvent(self, event):
         pos = event.position()
@@ -113,7 +153,7 @@ class Footer(QWidget):
             self._hot = hot
             self.update()
             if hot:
-                QToolTip.showText(event.globalPosition().toPoint(), TIPS[hot], self)
+                QToolTip.showText(event.globalPosition().toPoint(), self.tip(hot), self)
             else:
                 QToolTip.hideText()
 
@@ -131,7 +171,7 @@ class Footer(QWidget):
             self.update()
 
     def wheelEvent(self, event):
-        if self._control_at(event.position()) is None:
+        if self._control_at(event.position()) not in ("mute", "volume"):
             return
         steps = event.angleDelta().y() / 120
         if steps:
@@ -141,3 +181,16 @@ class Footer(QWidget):
         if self.master.muted:
             self.master.set_muted(False)  # dragging the volume unmutes, like the tiles
         self.master.set_volume(self.volume_at(x))
+
+
+def _maximize_icon(p: QPainter, box: QRectF, restore: bool):
+    """One square; two overlapping ones for Restore (as on a Windows title bar)."""
+    x, y = box.center().x(), box.center().y()
+    p.setPen(QPen(hoverbar.TEXT, 1.4))
+    p.setBrush(Qt.NoBrush)
+    if restore:
+        p.drawPolyline([QPointF(x - 2, y - 3), QPointF(x - 2, y - 5.5), QPointF(x + 5.5, y - 5.5),
+                        QPointF(x + 5.5, y + 2), QPointF(x + 3, y + 2)])
+        p.drawRect(QRectF(x - 5.5, y - 2.5, 8, 8))
+    else:
+        p.drawRect(QRectF(x - 5.5, y - 5.5, 11, 11))

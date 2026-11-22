@@ -12,7 +12,7 @@ import sys
 import time
 
 import pytest
-from PySide6.QtCore import QPointF, Qt
+from PySide6.QtCore import QPointF, QSettings, Qt
 
 HAS_DISPLAY = sys.platform == "win32" or os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")
 pytestmark = pytest.mark.skipif(not HAS_DISPLAY or not shutil.which("ffmpeg"),
@@ -50,6 +50,7 @@ def window(app, tmp_path, monkeypatch):
     from mosaicplayer.window import MainWindow
     cfg = Config()
     monkeypatch.setattr(cfg, "save", lambda: None)
+    QSettings("mosaicplayer", "window").clear()  # not the mode the last test closed in
     win = MainWindow(cfg)
     win.resize(900, 600)
     win.show()
@@ -276,15 +277,26 @@ def test_keyboard_shortcuts(app, window, clips):
     heard = c.current
     key(Qt.Key_M, Qt.ControlModifier | Qt.ShiftModifier)  # hear only the current tile
     assert [t.audible for t in c.tiles] == [t is heard for t in c.tiles]
-    # Stay on top recreates the native window; it must get keyboard focus back.
-    key(Qt.Key_T)
+    key(Qt.Key_T)  # bare T is for tags (R22)
+    assert not cfg.stay_on_top
+    # Off Windows, always on top re-shows the window: it must get focus back.
+    key(Qt.Key_T, Qt.ControlModifier)
     deadline = time.monotonic() + 5
     while app.activeWindow() is not window and time.monotonic() < deadline:
         pump(app, 0.05)
     assert cfg.stay_on_top
     key(Qt.Key_Space, Qt.ShiftModifier)
     assert c.all_paused()
-    key(Qt.Key_T)
+    key(Qt.Key_T, Qt.ControlModifier)
+    assert not cfg.stay_on_top
+    key(Qt.Key_F10)
+    assert window.mode == "maximized"
+    key(Qt.Key_F11)
+    assert window.mode == "fullscreen"
+    key(Qt.Key_Escape)
+    assert window.mode == "maximized"
+    key(Qt.Key_F10)
+    assert window.mode == "normal"
 
 
 def test_toasts_show_file_names_literally(app, window):
@@ -1039,3 +1051,181 @@ def test_footer_master_controls(app, window, clips):
     send(QEvent.MouseButtonRelease, QPointF(vol.right() + 50, vol.center().y()), Qt.NoButton)
     assert m.volume == 1.0 and f.level_text() == "100%"
     assert abs(window.canvas.tiles[0].player.volume - 100 * window.canvas.tiles[0].entry.volume) < 0.01
+
+
+def _native(window):
+    """(outer rect, style) of the window, from Windows itself."""
+    import ctypes
+    from ctypes import wintypes
+    user32 = ctypes.WinDLL("user32")
+    hwnd, r = wintypes.HWND(int(window.winId())), wintypes.RECT()
+    user32.GetWindowRect(hwnd, ctypes.byref(r))
+    return (r.left, r.top, r.right, r.bottom), user32.GetWindowLongW(hwnd, -16)
+
+
+def _monitor(window):
+    g, scale = window.screen().geometry(), window.screen().devicePixelRatio()
+    left, top = g.left(), g.top()  # Qt keeps a screen's origin in physical pixels
+    return (left, top, left + round(g.width() * scale), top + round(g.height() * scale))
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="checks Windows' own window rectangles")
+def test_every_window_transition_is_exact(app, window):
+    from mosaicplayer.winmode import FULLSCREEN, MAXIMIZED, NORMAL
+    window.setGeometry(200, 150, 900, 600)
+    pump(app, 0.5)
+    start = _native(window)[0]
+
+    def go(mode):
+        window.set_mode(mode)
+        pump(app, 0.5)
+        rect, style = _native(window)
+        assert window.mode == mode == window.footer.mode
+        if mode == NORMAL:
+            assert rect == start  # the exact previous size and position
+            assert style & 0x00C00000 == 0x00C00000 and style & 0x00040000  # title bar, edges
+        elif mode == FULLSCREEN:
+            assert rect == _monitor(window)  # all of it, taskbar included
+            assert not window.menuBar().isVisible()
+            assert window.footer.isVisible()
+        else:
+            assert style & 0x01000000  # Windows' own maximize
+        assert window.maximize_action.isChecked() == (mode == MAXIMIZED)
+        assert window.fullscreen_action.isChecked() == (mode == FULLSCREEN)
+
+    # Each of the six transitions, both ways.
+    for mode in (MAXIMIZED, NORMAL, FULLSCREEN, NORMAL, MAXIMIZED, FULLSCREEN, MAXIMIZED, NORMAL):
+        go(mode)
+    assert window.menuBar().isVisible()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="checks Windows' own topmost style")
+@pytest.mark.parametrize("mode", ["normal", "maximized", "fullscreen"])
+def test_always_on_top_keeps_the_mode(app, window, mode):
+    from mosaicplayer import winmode
+    window.setGeometry(200, 150, 900, 600)
+    pump(app, 0.4)
+    start = _native(window)[0]
+    window.set_mode(mode)
+    pump(app, 0.5)
+    before = _native(window)
+    window.set_stay_on_top(True)
+    pump(app, 0.4)
+    assert winmode.is_topmost(int(window.winId()))
+    assert _native(window) == before and window.mode == mode
+    window.set_mode("normal")
+    pump(app, 0.5)
+    assert _native(window)[0] == start and winmode.is_topmost(int(window.winId()))
+    window.set_mode("fullscreen")
+    pump(app, 0.5)
+    assert winmode.is_topmost(int(window.winId()))  # carried through a mode change
+    window.set_stay_on_top(False)
+    pump(app, 0.4)
+    assert not winmode.is_topmost(int(window.winId())) and window.mode == "fullscreen"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows sends F10 as a system key")
+@pytest.mark.parametrize("menubar", [True, False])
+def test_native_f10_maximizes_instead_of_opening_the_menu(app, window, menubar):
+    import ctypes
+    from ctypes import wintypes
+    window.cfg.show_menubar = menubar
+    window._apply_window_config()
+    window.activateWindow()
+    pump(app, 0.3)
+    if app.activeWindow() is not window:
+        pytest.skip("the window manager did not give the test window keyboard focus")
+    post = ctypes.WinDLL("user32").PostMessageW
+    post.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+
+    def f10():
+        post(int(window.winId()), 0x104, 0x79, 0x00440001)  # WM_SYSKEYDOWN, VK_F10
+        post(int(window.winId()), 0x105, 0x79, 0xC0440001)  # WM_SYSKEYUP
+        pump(app, 0.5)
+
+    f10()
+    assert window.mode == "maximized" and window.menuBar().activeAction() is None
+    window.activateWindow()
+    f10()
+    assert window.mode == "normal"
+
+
+def test_footer_window_buttons(app, window):
+    from PySide6.QtCore import QEvent
+    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtWidgets import QApplication
+    f = window.footer
+
+    def click(name):
+        point = f.controls()[name].center()
+        QApplication.sendEvent(f, QMouseEvent(QEvent.MouseButtonPress, point, f.mapToGlobal(point),
+                                              Qt.LeftButton, Qt.LeftButton, Qt.NoModifier))
+        pump(app, 0.5)
+        return window.mode
+
+    assert click("maximize") == "maximized" and "Restore" in f.tip("maximize")
+    assert click("fullscreen") == "fullscreen" and "Leave" in f.tip("fullscreen")
+    assert click("fullscreen") == "maximized"  # the active one: back to the previous state
+    assert click("maximize") == "normal"
+    assert click("fullscreen") == "fullscreen"
+    assert click("maximize") == "maximized"  # straight from full screen
+    assert click("maximize") == "normal"
+    window.resize(1, window.height())  # as narrow as the window gets
+    pump(app, 0.3)
+    assert f.controls()["maximize"].left() > f.controls()["level"].right()
+
+
+@pytest.mark.parametrize("mode, minimized", [
+    ("normal", False), ("maximized", False), ("fullscreen", False),
+    ("maximized+fullscreen", False),
+    ("normal", True), ("maximized", True), ("fullscreen", True),
+])
+def test_window_state_survives_restarts(app, monkeypatch, mode, minimized):
+    from mosaicplayer.config import Config
+    from mosaicplayer.window import MainWindow
+    QSettings("mosaicplayer", "window").clear()
+
+    def start(**kw):
+        cfg = Config()
+        monkeypatch.setattr(cfg, "save", lambda: None)
+        win = MainWindow(cfg)
+        win.show_at_start(**kw)
+        pump(app, 0.5)
+        return win
+
+    def stop(win):
+        win.close()
+        pump(app, 0.3)
+
+    win = start()
+    win.setGeometry(240, 170, 880, 560)
+    pump(app, 0.4)
+    size = win.geometry()
+    for part in mode.split("+"):
+        win.set_mode(part)
+        pump(app, 0.4)
+    last = win.mode
+    if minimized:
+        win.showMinimized()
+        pump(app, 0.4)
+    stop(win)
+    for _ in range(2):  # and again, without touching it
+        win = start()
+        assert win.mode == last and not win.isMinimized()
+        stop(win)
+    win = start()
+    if last == "fullscreen":
+        win.toggle_fullscreen()
+        pump(app, 0.5)
+        assert win.mode == ("maximized" if "maximized" in mode else "normal")
+    win.set_mode("normal")
+    pump(app, 0.5)
+    assert win.geometry() == size
+    stop(win)
+    # Full screen asked for at start (setting, --fullscreen) is not remembered by itself.
+    win = start(fullscreen=True)
+    assert win.mode == "fullscreen"
+    stop(win)
+    win = start()
+    assert win.mode == "normal" and win.geometry() == size
+    stop(win)

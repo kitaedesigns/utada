@@ -178,10 +178,7 @@ def main(argv=None):
     close_on_signals(app, win)
     # However the app quits, stop the players and render threads first.
     app.aboutToQuit.connect(win.canvas.shutdown)
-    if args.fullscreen or cfg.start_fullscreen:
-        win.toggle_fullscreen()
-    else:
-        win.show()
+    win.show_at_start(fullscreen=args.fullscreen or cfg.start_fullscreen)
     if args.inputs:
         win.load(args.inputs)
         # A playlist's own settings apply on opening; options given on the

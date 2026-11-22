@@ -1,8 +1,36 @@
 # Progress
 
-## Status: Phase 2.5 done (2026-11-21). Next: 2.6 window modes (normal, maximize, full screen; F10, F11, Ctrl+T).
+## Status: Phase 2.6 done (2026-11-22). Next: 2.7 file-browser sidebar.
 
 **App name: Diva Video Player** (decided 2026-11-20). It's in the window title, dialogs and About box, which credits MosaicPlayer. The Python package and internal identifiers keep the name `mosaicplayer`. Settings, thumbnails and logs move to `%APPDATA%` / `%LOCALAPPDATA%\Diva Video Player` with the JSON settings in 2.8.
+
+## Phase 2.6: window modes (R6), done 2026-11-22
+**What changed**
+- **Three modes** (`winmode.py`, `MainWindow.set_mode`): normal (standard frame), maximized, full screen. No borderless mode. Qt's window state is the only state, so changes Windows makes (title-bar double-click, taskbar) show in the footer, menu and menu bar too.
+- **Footer buttons:** Maximize and Full screen, tinted blue while active; the active one returns to the previous state. The footer stays visible in full screen; the menu bar hides.
+- **Keys:** F11 (and F, as before) full screen, F10 maximize/restore, Ctrl+T always on top, Esc leaves focus, then full screen. **Bare T no longer toggles always on top:** R22 needs it for tags. All three are also in View and the right-click menu.
+- **Always on top uses `SetWindowPos`.** This fixes two bugs in the old T key: while maximized it made Restore keep the maximized size, and in full screen it knocked the window out of full screen.
+- **Restart:** mode, size, position and always on top come back, also when closed minimized. Full screen from "Always start in full screen" or `--fullscreen` isn't remembered by itself.
+
+**Acceptance (plan 2.6)**
+| Test | Result |
+|---|---|
+| Each transition, both directions | Pass (GUI test of all six, checked against Windows' own rectangles and styles) |
+| No black frame over ~200 ms | Pass as far as measurable: none in 32 transitions with 6 tiles, sampled with PrintWindow of the app's own window; longest wait for a new frame 202 ms, once, with the previous picture still showing |
+| No tearing | **Not verified:** can't be seen in captures of the window |
+| Restore returns the exact size and position | Pass (100 % and simulated 150 % scaling) |
+| Full screen covers the entire monitor | Pass: 3440x1440 window on the 3440x1440 monitor |
+| ... and hides the taskbar | **Not verified:** Windows hides it for the active window, and test windows are never active |
+| State restored after a restart | Pass (7 in-process cases; also 7 separate runs through the app's entry point) |
+| F10, F11, Ctrl+T, Esc | Pass (F10 also as a native Windows key message, menu bar shown and hidden) |
+| Title-bar double-click, dialogs above an on-top window | Pass (scripted check) |
+| Dual monitor, mixed DPI | **Not tested:** one monitor here |
+
+**Open risk:** Qt documents that menus and dialogs can fail to appear over full-screen OpenGL windows on Windows. Their z-order is right here, but whether they are visible can't be checked without capturing the screen. Please right-click in full screen. Qt's workaround (a 1 px border) wasn't used: it shows a grey line, and applied natively it broke Restore.
+
+**Suite (app tests on desktop 2):** pyflakes clean; GUI 57 passed (14 new); unit 114 passed (2 new), 2 skipped, 1 xfailed, 1 xpassed. The known timing-dependent `test_balanced_sits_between_equal_and_fill` failed in one run beside the guard and passed in three runs without it.
+
+**Testing:** since 2026-11-22 every test that opens a window runs on virtual desktop 2 through `tools/desktop_guard.py` (see ARCHITECTURE.md).
 
 ## Phase 2.5: global audio (R5), done 2026-11-21
 **What changed**
