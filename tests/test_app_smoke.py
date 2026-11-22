@@ -273,6 +273,9 @@ def test_keyboard_shortcuts(app, window, clips):
     assert c.master.volume == 0.9 and cfg.master_volume == 0.9
     key(Qt.Key_Up, Qt.ControlModifier)
     assert c.master.volume == 1.0
+    heard = c.current
+    key(Qt.Key_M, Qt.ControlModifier | Qt.ShiftModifier)  # hear only the current tile
+    assert [t.audible for t in c.tiles] == [t is heard for t in c.tiles]
     # Stay on top recreates the native window; it must get keyboard focus back.
     key(Qt.Key_T)
     deadline = time.monotonic() + 5
@@ -1007,7 +1010,7 @@ def test_master_volume_scales_every_tile(app, window, clips, media22):
 
 def test_footer_master_controls(app, window, clips):
     from PySide6.QtCore import QEvent
-    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtGui import QFontMetricsF, QMouseEvent
     from PySide6.QtWidgets import QApplication
     f = window.footer
     m = window.canvas.master
@@ -1025,6 +1028,10 @@ def test_footer_master_controls(app, window, clips):
     send(QEvent.MouseButtonPress, mute, Qt.LeftButton)
     send(QEvent.MouseButtonRelease, mute, Qt.NoButton)
     assert m.muted and f.level_text().endswith("(muted)")
+    for level in (0.0, 0.7, 1.0):  # the readout is drawn clipped to its box: it must fit
+        m.set_volume(level)
+        needed = QFontMetricsF(f._font()).horizontalAdvance(f.level_text())
+        assert f.controls()["level"].width() >= needed, f.level_text()
     vol = ctrl["volume"]
     send(QEvent.MouseButtonPress, vol.center(), Qt.LeftButton)  # dragging unmutes
     assert not m.muted and abs(m.volume - 0.5) < 0.02

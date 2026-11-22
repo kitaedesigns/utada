@@ -28,6 +28,8 @@
 
 **Suite:** pyflakes clean; 155 passed (unit 4 new, GUI 2 new, keyboard test updated for Ctrl+M), 2 skipped, 1 xfailed, 1 xpassed.
 
+**Correction, 2026-11-22:** 2.5 as pushed in 2910b88 clipped the footer's muted readout to "70% (m", although the table above said Pass (the test compared only the string, and the screenshot showed only the unmuted state). Fixed, and the test now measures the text against its box. Two claims were tested only in part then and now pass properly: master level, mute and solo audio survive a restart (two separate processes), and Ctrl+Shift+M works as a key press.
+
 ## Phase 2.4: hover controls (R4), done 2026-11-20
 **What changed**
 - **Two floating bars on the hovered tile**, drawn after the "Video Wall Mockup": rounded, dark translucent bars inset from the tile's edges, white icons, the blue accent on the volume level.

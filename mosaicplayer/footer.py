@@ -15,6 +15,7 @@ PAD = 10
 BTN = 28.0
 SLIDER_W = 120.0
 LABEL = "Master"
+WIDEST_LEVEL = "100% (muted)"  # the readout's box fits this
 BACKGROUND = QColor(22, 22, 24)
 EDGE = QColor(255, 255, 255, 20)
 WHEEL_STEP = 0.05
@@ -45,11 +46,12 @@ class Footer(QWidget):
 
     def controls(self) -> dict[str, QRectF]:
         """name -> rect: "mute", "volume" (the slider's hit area), "level" (readout)."""
-        x = PAD + QFontMetricsF(self._font()).horizontalAdvance(LABEL) + 10
+        metrics = QFontMetricsF(self._font())
+        x = PAD + metrics.horizontalAdvance(LABEL) + 10
         y = (HEIGHT - BTN) / 2
         mute = QRectF(x, y, BTN, BTN)
         volume = QRectF(mute.right() + 4, y, SLIDER_W, BTN)
-        level = QRectF(volume.right() + 6, y, 40, BTN)
+        level = QRectF(volume.right() + 6, y, metrics.horizontalAdvance(WIDEST_LEVEL) + 4, BTN)
         return {"mute": mute, "volume": volume, "level": level}
 
     def _control_at(self, pos: QPointF) -> str | None:
