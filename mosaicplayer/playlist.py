@@ -62,6 +62,9 @@ class Entry:
     # Set by the player when an image file turns out to be animated (WebP, AVIF):
     # the path it was found for, so it no longer applies once the path changes.
     animated_path: str = field(default="", compare=False, repr=False)
+    # "Play folder in a tile" (plan 2.7, 2.13): the files this tile steps through,
+    # in the library's order. Empty: the tile's own folder. Not saved in playlists.
+    queue: list = field(default_factory=list, compare=False, repr=False)
 
     @property
     def kind(self) -> str:
@@ -358,6 +361,23 @@ def step_in_folder(path: str, files: list[str], step: int) -> str | None:
         index = max((i for i, k in enumerate(keys) if k < key), default=-1)
     found = files[index % len(files)]
     return None if natural_key(Path(found).name) == key else found
+
+
+def step_in_queue(path: str, queue: list[str], step: int) -> str | None:
+    """The file ``step`` places after (or before) ``path`` in ``queue``, wrapping.
+
+    A path no longer in the queue continues from its start (or end). None if
+    the queue has no other file.
+    """
+    keys = [os.path.normcase(os.path.abspath(f)) for f in queue]
+    key = os.path.normcase(os.path.abspath(path))
+    if key in keys:
+        found = queue[(keys.index(key) + step) % len(queue)]
+    elif queue:
+        found = queue[0 if step > 0 else -1]
+    else:
+        return None
+    return None if os.path.normcase(os.path.abspath(found)) == key else found
 
 
 def next_in_folder(path: str) -> str | None:

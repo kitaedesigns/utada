@@ -107,6 +107,8 @@ Right-click anywhere for all options.
 | PageDown or N, PageUp or P, Del | next, previous file in the folder, remove |
 | 1–5, B, R, C, [ ] | layout, tile sizes, reshuffle, crop, gap |
 | F11 or F, F10, Ctrl+T, H | full screen, maximize, always on top, stats |
+| Ctrl+B, Ctrl+Shift+G, Ctrl+Shift+L | library on/off, thumbnails, details |
+| Double-click or Enter in the library | add the selected files to the wall |
 | Ctrl+O, Ctrl+Shift+O, Ctrl+L | open videos, folder, playlist |
 | Ctrl+N, Ctrl+S, Ctrl+Shift+S | new, save playlist, save as |
 | Ctrl+, , F1 | settings, help |

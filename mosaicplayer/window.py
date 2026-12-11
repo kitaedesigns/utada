@@ -10,7 +10,7 @@ from pathlib import Path
 from PySide6.QtCore import QEvent, QPointF, QSettings, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (QDialog, QFileDialog, QInputDialog, QLabel, QMainWindow,
-                               QMenu, QMessageBox, QVBoxLayout, QWidget)
+                               QMenu, QMessageBox, QSplitter, QVBoxLayout, QWidget)
 
 from . import APP_NAME, __version__, winmode
 from .canvas import MAX_TILES, Canvas
@@ -22,8 +22,10 @@ from .playlist import (GIF, IMAGE, MEDIA_EXTENSIONS, PLAYLIST_EXTENSIONS, Entry,
                        expand_inputs, is_media, local_path, natural_key, write_gpls)
 from .tile import Tile
 from .settings_dialog import RELOAD_FIELDS, SettingsDialog
+from .sidebar import Sidebar
+from .thumbs import ThumbCache, ThumbService
 from .support import log_dir
-from .options import END_ACTIONS
+from .options import END_ACTIONS, NEXT
 from .winmode import FULLSCREEN, MAXIMIZED, NORMAL
 
 HELP = f"""<h3>{APP_NAME} keys</h3><table cellspacing=4>
@@ -110,19 +112,41 @@ class MainWindow(QMainWindow):
         self.footer = Footer(self.canvas.master, self)
         self.footer.maximize_clicked.connect(self.toggle_maximized)
         self.footer.fullscreen_clicked.connect(self.toggle_fullscreen)
+        self.footer.library_clicked.connect(self.toggle_library)
+        # The library (plan 2.7) left of the wall. Hidden, it takes no room at all:
+        # the splitter gives its width back to the wall.
+        service = ThumbService(ThumbCache(cap_mb=config.thumb_cache_mb), parent=self)
+        self.sidebar = Sidebar(config, self, service=service)
+        self.sidebar.setMinimumWidth(180)
+        self.sidebar.add_requested.connect(self.load)
+        self.sidebar.play_folder_requested.connect(self.play_queue)
+        self.body = QSplitter(Qt.Horizontal)
+        self.body.setChildrenCollapsible(False)
+        self.body.setHandleWidth(3)
+        self.body.setStyleSheet("QSplitter::handle { background: #2a2a2c; }")
+        self.body.addWidget(self.sidebar)
+        self.body.addWidget(self.canvas)
+        self.body.setStretchFactor(0, 0)
+        self.body.setStretchFactor(1, 1)
+        self.body.splitterMoved.connect(self._library_resized)
+        self.sidebar.setVisible(config.library_open)
+        self.body.setSizes([config.library_width, 10_000])
         central = QWidget(self)
         column = QVBoxLayout(central)
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(0)
-        column.addWidget(self.canvas, 1)
+        column.addWidget(self.body, 1)
         column.addWidget(self.footer)
         self.setCentralWidget(central)
+        self.footer.set_library_open(config.library_open)
         # The master level is saved shortly after it stops changing (a slider drag
         # would otherwise write the settings file many times a second).
         self._save_audio = QTimer(self, singleShot=True, interval=500)
         self._save_audio.timeout.connect(self.cfg.save)
         self.canvas.master.changed.connect(self._master_changed)
         self.canvas.tiles_changed.connect(self._update_title)
+        self.canvas.tiles_changed.connect(
+            lambda: self.sidebar.set_open_paths([t.entry.path for t in self.canvas.tiles]))
         self.canvas.message.connect(self.toast)
 
         self._toast = QLabel(self)
@@ -317,6 +341,12 @@ class MainWindow(QMainWindow):
         self.menubar_action = self._act(m, "Show menu bar", self.set_menubar,
                                         checkable=True, checked=self.cfg.show_menubar)
         self._act(m, "Stats overlay", self.set_hud, ["H"], checkable=True)
+        m.addSeparator()
+        self.library_action = self._act(m, "Library", self.toggle_library, ["Ctrl+B"])
+        self.library_action.setCheckable(True)
+        self.library_action.setChecked(self.cfg.library_open)
+        self._act(m, "Library: thumbnails", lambda: self.library_view("grid"), ["Ctrl+Shift+G"])
+        self._act(m, "Library: details", lambda: self.library_view("list"), ["Ctrl+Shift+L"])
         titles = m.addMenu("Titles")
         group = QActionGroup(self)
         self.title_actions = {}
@@ -542,6 +572,9 @@ class MainWindow(QMainWindow):
         """Show ``entry`` in ``tile``. ``quiet``: no "Replaced" notice (one file at
         a time, where replacing is simply how opening works)."""
         old = tile.title
+        tile.entry.queue = list(entry.queue)  # a file put in by hand leaves the old queue
+        if entry.queue:
+            tile.set_end_action(NEXT)  # Play folder in a tile: go through the queue
         self.canvas.replace_tile(tile, entry.path)
         text = "" if quiet else f"Replaced {old} with {Path(entry.path).name}"
         text = "\n".join(t for t in (text, note) if t)
@@ -622,6 +655,11 @@ class MainWindow(QMainWindow):
 
     # Anything with URLs is accepted; load() explains what it leaves out.
 
+    def _over_library(self, event) -> bool:
+        """Dropping on the library itself adds nothing (a drag from it would come back)."""
+        s = self.sidebar
+        return s.isVisible() and s.rect().contains(s.mapFrom(self, event.position().toPoint()))
+
     def dragEnterEvent(self, event):
         if not event.mimeData().hasUrls():
             return
@@ -633,6 +671,10 @@ class MainWindow(QMainWindow):
     def dragMoveEvent(self, event):
         if not event.mimeData().hasUrls():
             return
+        if self._over_library(event):
+            event.ignore()
+            self._end_drag()
+            return
         event.acceptProposedAction()
         self._show_drop_hint(event)
 
@@ -640,6 +682,10 @@ class MainWindow(QMainWindow):
         self._end_drag()
 
     def dropEvent(self, event):
+        if self._over_library(event):
+            self._end_drag()
+            event.ignore()
+            return
         target = self._tile_under(event)
         self._end_drag()
         # Explorer lists a multi-selection starting with the item dragged, not in
@@ -678,7 +724,7 @@ class MainWindow(QMainWindow):
     # --- settings -----------------------------------------------------------
 
     def open_settings(self):
-        dialog = SettingsDialog(self.cfg, self)
+        dialog = SettingsDialog(self.cfg, self, thumb_cache=self.sidebar.service.cache)
         if dialog.exec() != QDialog.Accepted or dialog.result_config is None:
             return
         new = dialog.result_config
@@ -688,9 +734,71 @@ class MainWindow(QMainWindow):
         changed = [f for f in PLAYLIST_FIELDS if getattr(new, f) != getattr(self.cfg, f)]
         self._replace_config(new)
         self.cfg.save_as_default(changed)
+        self.sidebar.service.cache.cap_bytes = self.cfg.thumb_cache_mb * 1024 * 1024
         if reload and self.canvas.tiles:
             self.toast("Reloading videos with the new decoder settings…")
             self.canvas.reload_all()
+
+    # --- library (plan 2.7) ---------------------------------------------------
+
+    def toggle_library(self, *_):
+        self.set_library_open(not self.sidebar.isVisible())
+
+    def set_library_open(self, on: bool):
+        if on == self.sidebar.isVisible():
+            self._sync_library()
+            return
+        if not on:
+            self._remember_library_width()
+            if self.sidebar.isAncestorOf(self.focusWidget()):
+                self.canvas.setFocus()  # keys go back to the wall
+        self.sidebar.setVisible(on)
+        if on:
+            rest = max(1, sum(self.body.sizes()) - self.cfg.library_width)
+            self.body.setSizes([self.cfg.library_width, rest])
+        self.cfg.library_open = on
+        self._save_audio.start()  # the same short delay before saving
+        self._sync_library()
+
+    def _sync_library(self):
+        on = self.sidebar.isVisible()
+        self.library_action.setChecked(on)
+        self.footer.set_library_open(on)
+
+    def library_view(self, view: str):
+        """Ctrl+Shift+G / Ctrl+Shift+L: thumbnails or details (opens the library)."""
+        self.set_library_open(True)
+        self.sidebar.set_view(view)
+
+    def _library_resized(self, *_):
+        self._remember_library_width()
+        self._save_audio.start()
+
+    def _remember_library_width(self):
+        width = self.sidebar.width()
+        if self.sidebar.isVisible() and width >= self.sidebar.minimumWidth():
+            self.cfg.library_width = width
+
+    def play_queue(self, paths: list[str]):
+        """"Play folder in a tile": one tile that goes through ``paths`` in order."""
+        paths = [p for p in paths if os.path.isfile(p)]
+        if not paths:
+            self.toast("No videos, GIFs or images to play")
+            return
+        first = paths[0]
+        if not self.cfg.allow_duplicates:
+            shown = {_path_key(t.entry.path) for t in self.canvas.tiles}
+            first = next((p for p in paths if _path_key(p) not in shown), None)
+            if first is None:
+                self.toast("Every file in this list is already on the wall")
+                return
+        entry = Entry(first, muted=self.cfg.start_muted, start_random=self.cfg.start_random,
+                      queue=paths)
+        if self.canvas.room:
+            self.canvas.add_entries([entry])
+            self.toast(f"Playing {len(paths)} file{'s' * (len(paths) > 1)} in one tile")
+        else:
+            self._ask_replace(entry, None)
 
     def _replace_config(self, new: Config):
         for f in fields(Config):
@@ -964,7 +1072,9 @@ class MainWindow(QMainWindow):
         self._store.setValue("fullscreen", full and not self._forced_fullscreen)
         geometry = self._before_fullscreen[0] if full else None
         self._store.setValue("geometry", geometry or self.saveGeometry())
+        self._remember_library_width()
         self.cfg.save()
+        self.sidebar.shutdown()
         self.canvas.shutdown()
         super().closeEvent(event)
 

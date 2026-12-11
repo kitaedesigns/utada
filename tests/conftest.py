@@ -1,9 +1,15 @@
 import faulthandler
+import os
 import sys
+import tempfile
 
 import PySide6.QtCore
 import pytest
 from PySide6.QtCore import QSettings
+
+# Thumbnails and the library index go to a temporary folder, never to the real
+# %LOCALAPPDATA%\Diva Video Player (set before the app's modules are imported).
+os.environ["DIVA_CACHE_DIR"] = tempfile.mkdtemp(prefix="diva-test-cache-")
 
 if sys.platform == "win32":
     class _FileSettings(QSettings):

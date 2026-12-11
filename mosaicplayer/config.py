@@ -21,6 +21,10 @@ CHOICES = {
     "scaling": {"balanced", "quality", "fast"},
     "titles": {"hover", "always", "never"},
     "transparency": {"dark", "checker"},
+    "library_view": {"grid", "list"},
+    "library_kind": {"all", "video", "gif", "image"},
+    "library_sort": {"name", "modified", "created", "size", "type", "duration", "resolution"},
+    "library_recent": {"today", "7d", "30d", "all"},
 }
 
 # Allowed ranges for numbers (the same as in the settings window). Values out
@@ -38,6 +42,9 @@ RANGES = {
     "hide_cursor_ms": (0, 60000),
     "recent_limit": (0, 50),
     "master_volume": (0.0, 1.0),
+    "library_width": (180, 900),
+    "library_thumb": (72, 240),
+    "thumb_cache_mb": (64, 20000),
 }
 
 
@@ -120,6 +127,24 @@ class Config:
     save_paused: bool = False
     recent_files: list = field(default_factory=list)
     recent_limit: int = 12
+
+    # Library sidebar (plan 2.7)
+    library_open: bool = True
+    library_width: int = 280
+    library_view: str = "grid"
+    library_kind: str = "all"
+    library_sort: str = "name"
+    library_sort_desc: bool = False
+    library_recent_on: bool = False
+    library_recent: str = "7d"
+    library_subfolders: bool = False
+    library_thumb: int = 100  # two columns in the default width
+    library_hidden_columns: list = field(default_factory=lambda: ["created"])
+    library_column_widths: list = field(default_factory=list)
+    library_roots: list = field(default_factory=list)
+    library_pinned: list = field(default_factory=list)
+    library_folder: str = ""
+    thumb_cache_mb: int = 1024
 
     def __post_init__(self):
         # The saved defaults for the playlist settings (not a dataclass field).

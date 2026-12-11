@@ -1,6 +1,6 @@
-"""The footer strip under the wall (plan 2.14). So far it holds the master
-volume (plan 2.5) and, on the right, the window buttons: Maximize and Full
-screen (plan 2.6). It stays visible in full screen, so the buttons can undo it."""
+"""The footer strip under the wall (plan 2.14). So far it holds the Library
+button (plan 2.7), the master volume (plan 2.5) and, on the right, the window
+buttons: Maximize and Full screen (plan 2.6). It stays visible in full screen, so the buttons can undo it."""
 
 from __future__ import annotations
 
@@ -24,12 +24,14 @@ ACTIVE = QColor(76, 141, 255, 70)  # the accent, as a soft tint behind an active
 WHEEL_STEP = 0.05
 
 TIPS = {
+    "library": "Show the library (Ctrl+B)",
     "mute": "Mute all sound (Ctrl+M)",
     "volume": "Master volume: scales every tile (Ctrl+Up / Ctrl+Down)",
     "maximize": "Maximize (F10)",
     "fullscreen": "Full screen (F11)",
 }
 ACTIVE_TIPS = {
+    "library": "Hide the library (Ctrl+B)",
     "maximize": "Restore the previous size (F10)",
     "fullscreen": "Leave full screen (F11 or Esc)",
 }
@@ -38,11 +40,13 @@ ACTIVE_TIPS = {
 class Footer(QWidget):
     maximize_clicked = Signal()
     fullscreen_clicked = Signal()
+    library_clicked = Signal()
 
     def __init__(self, master: MasterAudio, parent=None):
         super().__init__(parent)
         self.master = master
         self.mode = NORMAL
+        self.library_open = False
         self.setFixedHeight(HEIGHT)
         # Never so narrow that the window buttons cover the readout.
         self.setMinimumWidth(int(self.controls()["level"].right() + 2 * BTN + 4 + 2 * PAD))
@@ -60,21 +64,24 @@ class Footer(QWidget):
         return font
 
     def controls(self) -> dict[str, QRectF]:
-        """name -> rect: "mute", "volume" (the slider's hit area), "level" (readout)."""
+        """name -> rect: "library", "label", "mute", "volume" (the slider's hit
+        area), "level" (readout), "maximize", "fullscreen"."""
         metrics = QFontMetricsF(self._font())
-        x = PAD + metrics.horizontalAdvance(LABEL) + 10
         y = (HEIGHT - BTN) / 2
+        library = QRectF(PAD, y, BTN, BTN)
+        label = QRectF(library.right() + 12, 0, metrics.horizontalAdvance(LABEL) + 2, HEIGHT)
+        x = label.right() + 8
         mute = QRectF(x, y, BTN, BTN)
         volume = QRectF(mute.right() + 4, y, SLIDER_W, BTN)
         level = QRectF(volume.right() + 6, y, metrics.horizontalAdvance(WIDEST_LEVEL) + 4, BTN)
         fullscreen = QRectF(self.width() - PAD - BTN, y, BTN, BTN)
         maximize = QRectF(fullscreen.left() - 4 - BTN, y, BTN, BTN)
-        return {"mute": mute, "volume": volume, "level": level,
+        return {"library": library, "label": label, "mute": mute, "volume": volume, "level": level,
                 "maximize": maximize, "fullscreen": fullscreen}
 
     def _control_at(self, pos: QPointF) -> str | None:
         for name, r in self.controls().items():
-            if name != "level" and r.contains(pos):
+            if name not in ("level", "label") and r.contains(pos):
                 return name
         return None
 
@@ -84,8 +91,14 @@ class Footer(QWidget):
             self._hot = None  # the buttons moved away from under the mouse
             self.update()
 
+    def set_library_open(self, on: bool):
+        if on != self.library_open:
+            self.library_open = on
+            self.update()
+
     def _is_active(self, name: str) -> bool:
-        return ((name == "maximize" and self.mode == MAXIMIZED)
+        return ((name == "library" and self.library_open)
+                or (name == "maximize" and self.mode == MAXIMIZED)
                 or (name == "fullscreen" and self.mode == FULLSCREEN))
 
     def tip(self, name: str) -> str:
@@ -105,15 +118,15 @@ class Footer(QWidget):
         p.setFont(self._font())
         c = self.controls()
         p.setPen(hoverbar.MUTED)
-        p.drawText(QRectF(PAD, 0, c["mute"].left() - PAD, HEIGHT),
-                   Qt.AlignVCenter | Qt.AlignLeft, LABEL)
-        for name in ("mute", "maximize", "fullscreen"):
+        p.drawText(c["label"], Qt.AlignVCenter | Qt.AlignLeft, LABEL)
+        for name in ("library", "mute", "maximize", "fullscreen"):
             fill = (ACTIVE if self._is_active(name)
                     else hoverbar.HOVER_FILL if self._hot == name else None)
             if fill is not None:
                 p.setPen(Qt.NoPen)
                 p.setBrush(fill)
                 p.drawRoundedRect(c[name], 6, 6)
+        _library_icon(p, c["library"])
         _maximize_icon(p, c["maximize"], restore=self.mode == MAXIMIZED)
         hoverbar._icon(p, "unfocus" if self.mode == FULLSCREEN else "focus", c["fullscreen"])
         hoverbar._icon(p, "mute" if self.master.muted else "vol", c["mute"])
@@ -133,7 +146,9 @@ class Footer(QWidget):
         if event.button() != Qt.LeftButton:
             return
         name = self._control_at(event.position())
-        if name == "mute":
+        if name == "library":
+            self.library_clicked.emit()
+        elif name == "mute":
             self.master.set_muted(not self.master.muted)
         elif name == "volume":
             self._dragging = True
@@ -181,6 +196,15 @@ class Footer(QWidget):
         if self.master.muted:
             self.master.set_muted(False)  # dragging the volume unmutes, like the tiles
         self.master.set_volume(self.volume_at(x))
+
+
+def _library_icon(p: QPainter, box: QRectF):
+    """A panel with a bar on its left: the sidebar."""
+    x, y = box.center().x(), box.center().y()
+    p.setPen(QPen(hoverbar.TEXT, 1.4))
+    p.setBrush(Qt.NoBrush)
+    p.drawRoundedRect(QRectF(x - 7, y - 5.5, 14, 11), 2, 2)
+    p.drawLine(QPointF(x - 2.5, y - 5.5), QPointF(x - 2.5, y + 5.5))
 
 
 def _maximize_icon(p: QPainter, box: QRectF, restore: bool):

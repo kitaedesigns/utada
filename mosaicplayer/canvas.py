@@ -26,7 +26,7 @@ from .config import Config
 from .layout import (LayoutResult, Rect, fixed_grid, grid_layout, justified_columns,
                      justified_rows, puzzle)
 from .playlist import (GIF, IMAGE, VIDEO, Entry, folder_media, natural_key, next_in_folder,
-                       siblings, step_in_folder)
+                       media_kind, siblings, step_in_folder, step_in_queue)
 from .render import Fence, RenderPool, sync_functions
 from .options import NEXT, RANDOM
 from .tile import DecoderPolicy, Tile
@@ -146,7 +146,9 @@ class Canvas(QOpenGLWidget):
         self.tiles_changed.emit()
 
     def _add_tile(self, entry: Entry) -> Tile:
-        tile = Tile(entry, self.policy, self.cfg.end_action, self.cfg.scaling, self,
+        # A "Play folder in a tile" tile goes through its queue (plan 2.7).
+        end_action = NEXT if entry.queue else self.cfg.end_action
+        tile = Tile(entry, self.policy, end_action, self.cfg.scaling, self,
                     background=self.cfg.background, checker=self.cfg.transparency == "checker",
                     crop=self.cfg.max_crop > 0, master=self.master)
         tile.aspect_changed.connect(lambda t=tile: self._on_aspect(t))
@@ -308,7 +310,9 @@ class Canvas(QOpenGLWidget):
         if tile not in self.tiles:
             return
         if tile.end_action == NEXT:
-            following = next_in_folder(tile.entry.path)
+            queue = tile.entry.queue
+            following = (step_in_queue(tile.entry.path, queue, 1) if queue
+                         else next_in_folder(tile.entry.path))
             if following:
                 tile.replace(following)
         elif tile.end_action == RANDOM:
@@ -1083,14 +1087,18 @@ class Canvas(QOpenGLWidget):
         self._step(tile, step, {VIDEO, GIF, IMAGE}, "No other files in this folder")
 
     def _step(self, tile: Tile, step: int, kinds: set, nothing: str):
-        """Files already shown in other tiles are skipped unless duplicates are allowed."""
-        files = folder_media(tile.entry.path, kinds)
+        """Files already shown in other tiles are skipped unless duplicates are allowed.
+
+        A tile with a queue (Play folder in a tile) steps through its queue."""
+        queue = tile.entry.queue
+        files = ([f for f in queue if media_kind(f) in kinds] if queue
+                 else folder_media(tile.entry.path, kinds))
         if not self.cfg.allow_duplicates:
             elsewhere = {os.path.normcase(os.path.abspath(t.entry.path))
                          for t in self.tiles if t is not tile}
             files = [f for f in files
                      if os.path.normcase(os.path.abspath(f)) not in elsewhere]
-        following = step_in_folder(tile.entry.path, files, step)
+        following = (step_in_queue if queue else step_in_folder)(tile.entry.path, files, step)
         if following is None:
             self.message.emit(nothing)
             return

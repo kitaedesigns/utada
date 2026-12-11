@@ -34,7 +34,8 @@ def _note(text: str) -> QLabel:
 
 
 class SettingsDialog(QDialog):
-    def __init__(self, config: Config, parent=None):
+    def __init__(self, config: Config, parent=None, thumb_cache=None):
+        """``thumb_cache``: the library's ThumbCache, for its size and Clear button."""
         super().__init__(parent)
         self.setWindowTitle(f"{APP_NAME} settings")
         self.setMinimumWidth(560)
@@ -164,6 +165,23 @@ class SettingsDialog(QDialog):
                           "GridPlayer too."))
         tabs.addTab(_page(form), "Playlists")
 
+        # Library (plan 2.7)
+        self._thumb_cache = thumb_cache
+        self.cache_cap = QSpinBox(minimum=64, maximum=20000, singleStep=256,
+                                  value=c.thumb_cache_mb, suffix=" MB")
+        self.cache_size = QLabel()
+        self.clear_cache = QPushButton("Clear thumbnail cache")
+        self.clear_cache.clicked.connect(self._clear_thumbs)
+        self.clear_cache.setEnabled(thumb_cache is not None)
+        self._show_cache_size()
+        form = QFormLayout()
+        form.addRow("Thumbnail cache limit", self.cache_cap)
+        form.addRow("Thumbnail cache now", self.cache_size)
+        form.addRow(self.clear_cache)
+        form.addRow(_note("Thumbnails are kept on this computer so folders open instantly; "
+                          "the least recently seen are removed above the limit."))
+        tabs.addTab(_page(form), "Library")
+
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel
                                    | QDialogButtonBox.RestoreDefaults)
         buttons.accepted.connect(self._accept)
@@ -186,6 +204,17 @@ class SettingsDialog(QDialog):
             f"background: {self._background.name()}; color: "
             f"{'black' if self._background.lightness() > 128 else 'white'};")
 
+    def _show_cache_size(self):
+        if self._thumb_cache is None:
+            self.cache_size.setText("not in use")
+            return
+        mb = self._thumb_cache.total_bytes() / (1024 * 1024)
+        self.cache_size.setText(f"{mb:.1f} MB")
+
+    def _clear_thumbs(self):
+        self._thumb_cache.clear()
+        self._show_cache_size()
+
     def _defaults(self):
         """Show the default values; OK applies them, Cancel keeps the current ones."""
         d = Config()
@@ -201,7 +230,8 @@ class SettingsDialog(QDialog):
                             (self.threshold, int(d.auto_threshold_mpx)),
                             (self.render_threads, d.render_threads),
                             (self.hide_cursor, d.hide_cursor_ms),
-                            (self.recent_limit, d.recent_limit)):
+                            (self.recent_limit, d.recent_limit),
+                            (self.cache_cap, d.thumb_cache_mb)):
             spin.setValue(value)
         for check, value in ((self.start_muted, d.start_muted), (self.start_random, d.start_random),
                              (self.pause_min, d.pause_when_minimized),
@@ -254,6 +284,7 @@ class SettingsDialog(QDialog):
             save_positions=self.save_positions.isChecked(),
             save_paused=self.save_paused.isChecked(),
             recent_limit=self.recent_limit.value(),
+            thumb_cache_mb=self.cache_cap.value(),
             recent_files=self._original.recent_files[:self.recent_limit.value()],
         )
         self.accept()

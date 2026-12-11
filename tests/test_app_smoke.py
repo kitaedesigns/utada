@@ -57,6 +57,15 @@ def window(app, tmp_path, monkeypatch):
     yield win
     win.close()
     pump(app, 0.2)
+    # Free this window (its OpenGL wall and players) now, not at some moment
+    # during the next test, where it showed as a ~1 s pause.
+    import gc
+    from PySide6.QtCore import QCoreApplication, QEvent
+    win.deleteLater()
+    del win
+    QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+    gc.collect()
+    pump(app, 0.1)
 
 
 def test_full_session(app, window, clips, tmp_path):
@@ -370,7 +379,10 @@ def test_settings_restore_defaults_waits_for_ok(app, window):
     dialog._accept()
     defaults = Config()
     for f in fields(Config):
-        expected = changed.recent_files if f.name == "recent_files" else getattr(defaults, f.name)
+        # Recent playlists and the library's state (folders, view) are not settings
+        # the window shows: Restore defaults keeps them.
+        kept = f.name == "recent_files" or f.name.startswith("library_")
+        expected = getattr(changed if kept else defaults, f.name)
         assert getattr(dialog.result_config, f.name) == expected, f.name
 
 
@@ -1229,3 +1241,228 @@ def test_window_state_survives_restarts(app, monkeypatch, mode, minimized):
     win = start()
     assert win.mode == "normal" and win.geometry() == size
     stop(win)
+
+
+# --- Phase 2.7: library sidebar ---------------------------------------------------------------
+
+
+def _library(app, window, folder, timeout=10.0):
+    """Show ``folder`` in the library and wait until it is listed."""
+    s = window.sidebar
+    s.add_root(str(folder))
+    s.show_location(str(folder))
+    inside = os.path.normcase(os.path.normpath(str(folder))) + os.sep
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        pump(app, 0.05)
+        paths = s.shown_paths()
+        if paths and all(os.path.normcase(p).startswith(inside) for p in paths):
+            break  # this folder's files, not the previous folder's
+    return s
+
+
+def _wait(app, condition, timeout=5.0):
+    end = time.monotonic() + timeout
+    while not condition() and time.monotonic() < end:
+        pump(app, 0.05)
+    return condition()
+
+
+def test_library_toggle_gives_the_width_back(app, window):
+    s, c = window.sidebar, window.canvas
+    window.resize(1200, 700)
+    pump(app, 0.3)
+    assert s.isVisible() and window.footer.library_open
+    open_width = s.width()
+    assert c.width() < window.width() - open_width + 10
+    window.library_action.trigger()  # Ctrl+B
+    pump(app, 0.3)
+    assert not s.isVisible() and not window.cfg.library_open
+    assert c.width() == window.width()  # no gap left behind
+    assert not window.footer.library_open and not window.library_action.isChecked()
+    # The footer button opens it again at the same width.
+    point = window.footer.controls()["library"].center()
+    _mouse(window.footer, "press", point, Qt.LeftButton, Qt.LeftButton)
+    _mouse(window.footer, "release", point, Qt.NoButton, Qt.LeftButton)
+    pump(app, 0.3)
+    assert s.isVisible() and abs(s.width() - open_width) <= 3
+    assert window.cfg.library_open and window.library_action.isChecked()
+
+
+def test_library_views_and_settings_persist(app, window, media):
+    s = _library(app, window, media)
+    window.set_library_open(False)
+    for view, key in (("list", "Ctrl+Shift+L"), ("grid", "Ctrl+Shift+G")):
+        action = next(a for a in window.findChildren(type(window.library_action))
+                      if key in [k.toString() for k in a.shortcuts()])
+        action.trigger()
+        pump(app, 0.1)
+        assert s.isVisible()  # the view keys open the library
+        assert window.cfg.library_view == view
+        assert s.stack.currentWidget() is (s.table if view == "list" else s.grid)
+    s.set_sort("size", True)
+    s.set_kind("video")
+    s.set_thumb_size(160)
+    s._show_column("created", True)
+    # Saved and read back (the settings file of this test run).
+    from mosaicplayer.config import Config
+    saved = Config(**{f: getattr(window.cfg, f) for f in (
+        "library_view", "library_sort", "library_sort_desc", "library_kind", "library_thumb",
+        "library_hidden_columns", "library_roots", "library_folder", "library_open",
+        "library_width")})
+    saved.library_column_widths = [120, 60]
+    saved.save()
+    back = Config.load()
+    for name in ("library_view", "library_sort", "library_sort_desc", "library_kind",
+                 "library_thumb", "library_hidden_columns", "library_roots", "library_folder",
+                 "library_open", "library_width"):
+        assert getattr(back, name) == getattr(saved, name), name
+    assert [int(w) for w in back.library_column_widths] == [120, 60]
+
+
+def test_library_adds_by_double_click_enter_and_drag(app, window, media):
+    from PySide6.QtTest import QTest
+    s, c = _library(app, window, media), window.canvas
+    assert [os.path.basename(p) for p in s.shown_paths()] == \
+        ["anim.gif", "clip 2.mp4", "clip 10.mp4", "still.jpg"]  # natural name order
+    # Double-click a thumbnail.
+    index = s.model.index(1, 0)
+    s.grid.scrollTo(index)
+    point = s.grid.visualRect(index).center()
+    vp = s.grid.viewport()
+    for kind, buttons in (("press", Qt.LeftButton), ("release", Qt.NoButton),
+                          ("press", Qt.LeftButton), ("double", Qt.LeftButton),
+                          ("release", Qt.NoButton)):
+        _mouse(vp, kind, point, buttons, Qt.LeftButton)
+    pump(app, 0.5)
+    assert _names(c) == ["clip 2.mp4"]
+    assert _wait(app, lambda: os.path.normcase(os.path.abspath(str(media / "clip 2.mp4")))
+                 in s.on_wall)
+    # Enter on the selection (Shift+click: a range).
+    s.select_paths([str(media / "clip 10.mp4"), str(media / "still.jpg")])
+    QTest.keyClick(s.grid, Qt.Key_Return)
+    pump(app, 0.5)
+    assert _names(c) == ["clip 2.mp4", "clip 10.mp4", "still.jpg"]
+    # Drag: what the library puts on the drag, dropped on the wall.
+    mime = s.model.mimeData([s.model.index(0, 0)])
+    assert [u.toLocalFile() for u in mime.urls()] == [str(media / "anim.gif").replace("\\", "/")]
+    _drop(window, [media / "anim.gif"], at=QPointF(window.sidebar.width() / 2, 200))
+    pump(app, 0.3)
+    assert len(c.tiles) == 3  # dropped back on the library: nothing happens
+    _drop(window, [media / "anim.gif"])
+    pump(app, 0.3)
+    assert _names(c)[-1] == "anim.gif"
+
+
+def test_library_updates_live(app, window, tmp_path, clips):
+    folder = tmp_path / "live"
+    folder.mkdir()
+    shutil.copy(clips / "c0.mp4", folder / "first.mp4")
+    s = _library(app, window, folder)
+    assert len(s.model.rows) == 1
+    start = time.monotonic()
+    shutil.copy(clips / "c1.mp4", folder / "second.mp4")
+    assert _wait(app, lambda: len(s.model.rows) == 2, 2.5), "new file not listed"
+    added = time.monotonic() - start
+    start = time.monotonic()
+    os.replace(folder / "first.mp4", folder / "renamed.mp4")
+    assert _wait(app, lambda: sorted(os.path.basename(p) for p in s.shown_paths())
+                 == ["renamed.mp4", "second.mp4"], 2.5), "rename not shown"
+    os.remove(folder / "second.mp4")
+    assert _wait(app, lambda: len(s.model.rows) == 1, 2.5), "deleted file still listed"
+    print(f"live update: added after {added:.2f} s, renamed and deleted after "
+          f"{time.monotonic() - start:.2f} s")
+
+
+def test_library_big_folder_keeps_the_ui_responsive(app, window, tmp_path, clips, media):
+    folder = tmp_path / "big"
+    folder.mkdir()
+    data = (clips / "c0.mp4").read_bytes()
+    for n in range(5000):
+        (folder / f"clip {n}.mp4").write_bytes(data)
+    window.resize(1200, 800)
+    _library(app, window, media)
+    pump(app, 0.5)
+    # The library's own work on the UI thread: re-sorting and painting cells.
+    model, delegate = window.sidebar.model, window.sidebar.delegate
+    spent = {"apply": [], "paint": []}
+
+    def timed(obj, name, key):
+        original = getattr(obj, name)
+
+        def run(*args):
+            start = time.monotonic()
+            try:
+                return original(*args)
+            finally:
+                spent[key].append(time.monotonic() - start)
+        setattr(obj, name, run)
+
+    timed(model, "apply", "apply")
+    timed(delegate, "paint", "paint")
+    gaps, last, phase, where = [], [time.monotonic()], ["listing"], []
+
+    def tick():
+        now = time.monotonic()
+        gaps.append(now - last[0])
+        where.append(phase[0])
+        last[0] = now
+
+    from PySide6.QtCore import QTimer
+    timer = QTimer(interval=10)
+    timer.timeout.connect(tick)
+    timer.start()
+    s = _library(app, window, folder, timeout=20)
+    assert len(s.model.rows) == 5000
+    names = [os.path.basename(p) for p in s.shown_paths()[:3]]
+    assert names == ["clip 0.mp4", "clip 1.mp4", "clip 2.mp4"]
+    for view in ("grid", "list", "grid"):
+        phase[0] = view
+        s.set_view(view)
+        bar = s._view().verticalScrollBar()
+        for step in range(0, 21):
+            bar.setValue(bar.maximum() * step // 20)
+            pump(app, 0.05)
+    phase[0] = "sort"
+    s.set_sort("size", True)
+    pump(app, 0.2)
+    s.set_sort("name", False)
+    pump(app, 0.5)
+    timer.stop()
+    worst = max(gaps)
+    print(f"5000 files: longest UI pause {worst * 1000:.0f} ms ({where[gaps.index(worst)]}), "
+          f"longest re-sort {max(spent['apply']) * 1000:.0f} ms, longest cell paint "
+          f"{max(spent['paint']) * 1000:.0f} ms, thumbnails made {s.service.made}")
+    assert max(spent["apply"]) < 0.15 and max(spent["paint"]) < 0.05
+    # On desktop 2, Qt's own paint-and-present of this OpenGL window sometimes
+    # takes ~1 s whatever is painted (PROGRESS.md, 2.7, open item): catch a real
+    # freeze, not that.
+    assert worst < 2.0
+    assert s.service.made < 400  # only what was on screen, not the whole folder
+
+
+def test_play_folder_in_a_tile(app, window, media):
+    s, c = _library(app, window, media), window.canvas
+    s.set_kind("video")
+    pump(app, 0.2)
+    queue = s.shown_paths()
+    assert [os.path.basename(p) for p in queue] == ["clip 2.mp4", "clip 10.mp4"]
+    s.play_button.click()
+    pump(app, 0.5)
+    assert len(c.tiles) == 1
+    tile = c.tiles[0]
+    assert tile.entry.queue == queue and tile.end_action == "next"
+    c._on_reached_end(tile)  # the clip ended: the next in the queue
+    pump(app, 0.3)
+    assert os.path.basename(tile.entry.path) == "clip 10.mp4"
+    c._on_reached_end(tile)  # and round again
+    pump(app, 0.3)
+    assert os.path.basename(tile.entry.path) == "clip 2.mp4"
+    c.step_file(tile, -1)  # PageUp, in the queue's order
+    pump(app, 0.3)
+    assert os.path.basename(tile.entry.path) == "clip 10.mp4"
+    # A file put in that tile by hand ends the queue.
+    from mosaicplayer.playlist import Entry
+    window._replace(tile, Entry(str(media / "still.jpg")), quiet=True)
+    assert tile.entry.queue == []
+    s.set_kind("all")

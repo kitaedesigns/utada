@@ -1,8 +1,39 @@
 # Progress
 
-## Status: Phase 2.6 done (2026-11-22). Next: 2.7 file-browser sidebar.
+## Status: Phase 2.7 done (2026-12-10). Next: 2.8 settings and persistence (with R22 playlists and tags).
 
 **App name: Diva Video Player** (decided 2026-11-20). It's in the window title, dialogs and About box, which credits MosaicPlayer. The Python package and internal identifiers keep the name `mosaicplayer`. Settings, thumbnails and logs move to `%APPDATA%` / `%LOCALAPPDATA%\Diva Video Player` with the JSON settings in 2.8.
+
+## Phase 2.7: library sidebar (R7), done 2026-12-10
+**What changed**
+- **Library on the left** (`sidebar.py`): Ctrl+B, a footer button or View > Library. Closed, the wall gets its whole width back (a splitter, no gap). Default width 280 px, resizable; open state and width are remembered.
+- **Folder tree:** Recent (newest media across all library folders), Pinned (right-click a folder: Pin), then the library folders ("Open folder…"). Only folders with media in them show; subfolders load when expanded.
+- **Files:** Grid (thumbnails with a VIDEO / GIF / IMG badge, duration for videos, name; size slider) and List (columns Name, Type, Duration, Resolution, Size, Modified, Created; right-click the header to show or hide columns; widths remembered). Ctrl+Shift+G / Ctrl+Shift+L switch.
+- **Sort** by Name (natural: clip2 before clip10), Date modified, Date created, Size, Type, Duration, Resolution, either direction; the same in both views. Files whose duration or resolution isn't read yet sort last, and the order updates as details arrive. **Recent** button with Today / 7 days / 30 days / All. Type filter, name search, "Include subfolders".
+- **Live:** changes made in Explorer show within about a second.
+- **Adding:** double-click, Enter, drag onto the wall, right-click "Add to wall", "Add all". Right-click also has "Show in Explorer" (the plan's Reveal in Explorer) and "Copy path". Ctrl/Shift-click and Ctrl+A select several.
+- **Play folder in a tile:** one tile that plays the shown files in the shown order, moving on at the end of each (the tile's Next, PageUp/PageDown also follow it). The queue isn't saved in playlists yet.
+- **Thumbnails:** video frame at 10 % (else the first frame), first frame of a GIF, scaled copy of an image. Made in the background, visible files first, kept on disk under `%LOCALAPPDATA%\Diva Video Player\thumbs` (keyed by path, modified time and size). Settings > Library: size limit (default 1 GB; least recently seen go first) and "Clear thumbnail cache".
+- Remembered: view, thumbnail size, sort and direction, type filter, Recent window, subfolders, visible columns and widths, library and pinned folders, the last folder.
+
+**Acceptance (plan 2.7)**
+| Test | Result |
+|---|---|
+| Opens/closes with videos playing, no stutter | **Mostly.** 6 tiles, 10 toggles, 4 runs: video frame rate held (218–224 frames/s across tiles, vs 210 steady). Two of the four runs had one hitch each (78 ms, 93 ms) in 10 toggles; the other two were as smooth as steady play (longest gap 32 ms). Resizing the window by the same width hitches the same way (up to 141 ms). |
+| 5,000 files list and scroll in Grid and List, UI never freezes | **Partly verified.** The library's own UI-thread work stays small: re-sort of 5,000 files ≤ 32 ms, any cell paint ≤ 16 ms, listing on a background thread, only on-screen thumbnails made (99–138 per run). But the whole UI sometimes pauses 0.3–1.3 s; see the open item below. |
+| Grid/List switch and sort apply at once and persist | Pass (GUI test; saved and read back) |
+| Sort by Name, Modified, Size, Duration, Resolution | Pass (unit tests, both directions, unknown values last). **Not compared against Explorer by eye.** |
+| Recent: newest first, time filter | Pass (unit tests for the windows; the view sorts newest first) |
+| Create, rename, delete in the folder updates within ~2 s | Pass: added after 0.4 s, rename and delete after 0.75 s |
+| Thumbnail cache reused, stays under its cap | Pass: second visit made 0 new thumbnails; trim test removes the oldest down to 90 % of the cap |
+| Add by double-click, Enter, drag | Pass (GUI test); dropping back on the library adds nothing |
+| Play folder in a tile | Pass: queue in the shown order, end of clip moves on and wraps, PageUp goes back, a hand-placed file ends the queue |
+
+**Open item: occasional 0.3–1.3 s UI pauses on desktop 2.** With the window on virtual desktop 2, a repaint of the window sometimes takes 0.3–1.3 s: once to a few times in a minute of listing and scrolling. Logging every Qt event shows each pause inside one paint (the file view's, and once a plain label's) while every Python call in it is fast. That points to Qt presenting the window, which is OpenGL-composited because the wall is an OpenGL widget. Ruled out: folder size (50 files pause as well), the item layout (wrapped list and icon mode alike), sorting, Python garbage collection, the thumbnail players (starting one and making thumbnails doesn't pause the UI), and the previous test's window. It happens with a video playing too. **Not checked on a visible screen** (the tests never use yours). If it shows there, the fix is to give the wall its own native window (`QOpenGLWindow` in a container) so the library paints without OpenGL composition; that is a larger change, so I'd ask first. The GUI test checks the library's own time strictly and only fails on a pause over 2 s.
+
+**Also:** animated WebP shows an IMG badge in the library (on the wall it plays like a GIF). The grid uses a wrapped list mode (icon mode looked the same and was slower to lay out).
+
+**Suite (app tests on desktop 2):** pyflakes clean; GUI 63 passed (6 new); unit 135 passed (21 new), 2 skipped, 1 xfailed, 1 xpassed. The GUI tests now free each window when it closes, which also cut the run from about 8 to 5 minutes.
 
 ## Phase 2.6: window modes (R6), done 2026-11-22
 **What changed**
