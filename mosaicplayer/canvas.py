@@ -632,6 +632,14 @@ class Canvas(QOpenGLWidget):
     # --- painting -----------------------------------------------------------
 
     def initializeGL(self):
+        # For the diagnostics overlay (plan 2.12): which GPU and driver draw the wall.
+        f = self.context().functions()
+        GL_VENDOR, GL_RENDERER, GL_VERSION = 0x1F00, 0x1F01, 0x1F02
+        self.gl_info = {k: (f.glGetString(v) or "?") for k, v in
+                        (("vendor", GL_VENDOR), ("renderer", GL_RENDERER),
+                         ("version", GL_VERSION))}
+        log.info("OpenGL: %s, %s, %s", self.gl_info["vendor"], self.gl_info["renderer"],
+                 self.gl_info["version"])
         self._blitter = QOpenGLTextureBlitter()
         self._blitter.create()
         self.pool = RenderPool(self.context(), self.cfg.render_threads)
@@ -973,9 +981,14 @@ class Canvas(QOpenGLWidget):
         p.drawText(bar.adjusted(8, 0, -8, -3), Qt.AlignVCenter | Qt.AlignLeft, elided)
 
     def _paint_hud(self, p: QPainter):
+        """Diagnostics (F3 or H; plan 2.12): proof of what the GPU does."""
         gpu = sum(1 for t in self.tiles if t.on_gpu)
         info = self.layout_info
+        gl = getattr(self, "gl_info", {})
         lines = [
+            f"GPU: {gl.get('renderer', '?')}   driver: {gl.get('version', '?')}",
+            f"renderer: mpv render API → OpenGL framebuffers, drawn by Qt's OpenGL widget"
+            f"   hwdec: {self.policy.gpu_hwdec}",
             f"{len(self.tiles)} videos   {gpu} on GPU   {len(self.tiles) - gpu} on CPU"
             f"   decoder mode: {self.policy.mode}",
             f"GPU decode budget: {self.policy.used_mpx():.0f} / {self.policy.budget_mpx:.0f} Mpx/s"
@@ -985,11 +998,21 @@ class Canvas(QOpenGLWidget):
                f"   max crop {info.max_crop * 100:.0f}%" if info and info.rects else ""),
             f"redraws/s: {len(self._frame_times)}   video frames/s per tile: {self.tile_fps():.1f}",
         ]
-        box = QRectF(10, 10, 620, 18 * len(lines) + 12)
+        for i, t in enumerate(self.tiles, 1):
+            switch = (f"{'open' if t.last_switch_cold else 'switch'} {t.last_switch_ms:.0f} ms"
+                      if t.last_switch_ms is not None else "opening…")
+            dec = "—" if t.entry.kind != VIDEO else (t._hwdec_current if t.on_gpu else "CPU")
+            lines.append(f"{i}. {t.title[:28]:28}  {dec:12} dropped {t.dropped_frames:<5} "
+                         f"{switch}")
+        p.save()
+        p.setFont(QFont("Consolas", 9))  # columns line up
+        width = max(p.fontMetrics().horizontalAdvance(line) for line in lines) + 20
+        box = QRectF(10, 10, min(width, self.width() - 20), 18 * len(lines) + 12)
         p.fillRect(box, QColor(0, 0, 0, 170))
         p.setPen(QColor(200, 255, 200))
         for i, line in enumerate(lines):
             p.drawText(QPointF(box.left() + 10, box.top() + 20 + 18 * i), line)
+        p.restore()
 
     # --- input --------------------------------------------------------------
 

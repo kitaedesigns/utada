@@ -1,8 +1,50 @@
 # Progress
 
-## Status: Phase 2.11 done (2026-12-11). Next: 2.12. R22 (playlists and tags) follows 2.13, as its spec says.
+## Status: Phase 2.12 done (2026-12-11). Next: 2.13 end of media (Loop / Next, queues). R22 (playlists and tags) follows 2.13, as its spec says.
 
 **App name: Diva Video Player** (decided 2026-11-20). It's in the window title, dialogs and About box, which credits MosaicPlayer. The Python package and internal identifiers keep the name `mosaicplayer`. Settings, thumbnails and logs move to `%APPDATA%` / `%LOCALAPPDATA%\Diva Video Player` with the JSON settings in 2.8.
+
+## Phase 2.12: GPU decoding, fast switching, autoplay (R14), done 2026-12-11
+**What changed**
+- **Frames stay on the GPU (zero-copy).** The new default GPU API "Automatic" uses NVIDIA's decoder (NVDEC) with frames handed straight to OpenGL through CUDA when the NVIDIA driver is installed. mpv falls back per file to Direct3D 11 with copy-back (`nvdec,d3d11va-copy`), then to the CPU (the "SW decode" notice and hover fact). Direct3D 11 has no OpenGL interop, so on other GPUs it stays copy-back. Settings at the old defaults move over once (config v5); your own choices stay. This is a setting inside the same engine (libmpv's render API in Qt's OpenGL widget), not an engine change.
+- **Why it matters:** the copy-back decoder tears down and rebuilds its Direct3D device for every file. That was about 300 ms of each switch. Zero-copy keeps the decoder device alive.
+- **No black flash.** While a tile switches files, mpv keeps rendering (it needs that to make progress) but those frames aren't shown. The previous file's last frame stays until the new file's first frame is ready (at most 3 s). My first try simply stopped rendering during the switch, and that stalled mpv itself (switches took 0.7–1 s). The measurements caught it.
+- **Players are reused:** a tile keeps one mpv player and loads the next file into it. That was already the case.
+- **Switch timing is measured:** from the request (key, click, a video ending) to the first frame shown. It goes to the log and the diagnostics overlay.
+- **Diagnostics overlay: F3 (H still works).** It shows:
+  - the GPU and driver (from OpenGL), the renderer and the decoder chain;
+  - each tile's decoder (`nvdec`, `d3d11va-copy`, CPU), dropped frames, and its last open or switch time;
+  - the existing layout and frame-rate lines.
+- **Autoplay:** new tiles play at once ("Autoplay new tiles", default on; off: they open paused on the first frame; images just show). "Sound for new tiles" offers First new tile only (default), Every new tile, or None. "First" means the first file of a drop, and only if nothing on the wall is heard already. This replaces "Start new videos muted": if you had turned that off, you get "Every new tile". Applies to drag and drop, the library, File > Open and Play folder in a tile. Saved playlists and the restored session keep their own mute states.
+
+**Switch latency** (one tile, 3 other videos playing, local SSD, cold: no preloading; 10–12 switches each; first frame on screen)
+| File | Median | 95th pct | Before (copy-back) |
+|---|---|---|---|
+| 1080p H.264 | 68 ms | 117 ms | 42 ms* |
+| 1080p HEVC | 111 ms | 131 ms | 254 ms |
+| 4K HEVC | 120 ms | 142 ms | 193 ms (p95 770 ms) |
+| Animated GIF | 28 ms | 74 ms | 74 ms |
+| 20 MP JPG | 178 ms | 193 ms | 186 ms |
+
+\*Before, H.264 1080p30 often decoded on the CPU. Targets: about 150 ms median for a *preloaded* item, about 500 ms for a *cold* 4K HEVC item. Cold switching already meets the preloaded target for every video type. The 20 MP JPG misses it (178 ms); that's CPU JPEG decoding.
+
+**Preloading the next file is not built.** With these numbers it would save at most about 100 ms, and it costs a second decoder and player per tile. Say if you want it anyway, for example for large photos.
+
+**UI rendering (asked for in 2.12 A):** the wall is OpenGL: video frames, scaling, zoom and pan all run on the GPU in mpv's renderer. Qt draws the sidebar, menus, dialogs and overlay text with its raster painter (CPU), and the window is composited through OpenGL because it contains the OpenGL wall. That's normal for Qt widgets and cheap here (longest UI pause 13–32 ms with 6 videos). Moving the widgets to a GPU painter would mean rewriting the UI in Qt Quick, so I'm not suggesting it.
+
+**Acceptance (plan 2.12)**
+| Test | Result |
+|---|---|
+| Diagnostics show hardware decode and GPU rendering for HEVC and H.264 | Pass: `nvdec` on all 6 tiles (HEVC 1080p60, 4K30, 10-bit, H.264, VP9, portrait) on an RTX 5070 Ti, driver 610.88. SW decode shows only after a real fallback. Task Manager's graphs not watched (tests never look at your screen). |
+| No black frame when switching; latency table | Pass (GUI test: nothing is shown during a switch until the new first frame; table above) |
+| 20 rapid switches: no freeze, last request wins | Pass |
+| Drop several files: all autoplay, only the first heard | Pass |
+| 6 videos zero-copy: smooth, no artifacts | Pass: 60/30 fps on every tile while zooming and panning; longest UI pause 32 ms; screenshots of the app's own window clean (no green lines, which MosaicPlayer's notes mention from long ago) |
+| GPU memory | 3.3 GB with 6 videos zero-copy, against 2.6 GB copy-back (a CUDA context per tile) |
+| Slow source doesn't block the UI | Not tested: no network drive here. Loading is asynchronous in mpv; probing and thumbnails were already on background threads (2.7). |
+| Volume changes during a switch: no glitches | Not verified by ear (tests are silent). Volume is a player property that carries over; nothing restarts the audio output. |
+
+**Suite:** app suite 82 passed on desktop 2 (2 new; guard seen_elsewhere=0 focus_taken=0); unit tests 172 passed (3 new). One unit run in nine failed once with the name not captured; six reruns were clean. The likely cause, a cross-drive test folder reused between runs, is now cleared first.
 
 ## Phase 2.11: send to folder (R13), done 2026-12-11
 **What changed**

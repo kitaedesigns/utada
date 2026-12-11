@@ -12,17 +12,18 @@ from dataclasses import dataclass, field, fields
 from PySide6.QtCore import QSettings
 
 from . import settings_file
-from .options import AUTO, GPU_COPY, LOOP
+from .options import AUTO, GPU_COPY, GPU_ZERO_COPY, LOOP
 
-CONFIG_VERSION = 4
+CONFIG_VERSION = 5
 
 # Allowed values for the settings that pick from a fixed set.
 CHOICES = {
     "layout_mode": {"puzzle", "rows", "columns", "grid", "fixed-grid"},
     "size_balance": {"equal", "balanced", "fill"},
     "end_action": {"loop", "next", "random", "stop"},
+    "autoplay_audio": {"first", "all", "none"},
     "decoder_mode": {"auto", "gpu-copy", "gpu-zero-copy", "cpu"},
-    "hwdec_api": {"nvdec", "vaapi", "vulkan", "d3d11va"},
+    "hwdec_api": {"auto", "nvdec", "vaapi", "vulkan", "d3d11va"},
     "scaling": {"balanced", "quality", "fast"},
     "titles": {"hover", "always", "never"},
     "transparency": {"dark", "checker"},
@@ -120,7 +121,11 @@ class Config:
     layout_effort: float = 2.5  # seconds the puzzle may spend refining in the background
 
     # Playback
-    start_muted: bool = True
+    start_muted: bool = True  # before plan 2.12; read once to set autoplay_audio
+    # Plan 2.12 C: new tiles play at once (off: paused on the first frame), and
+    # only the first of a batch is heard ("first"; or "all", "none").
+    autoplay: bool = True
+    autoplay_audio: str = "first"
     end_action: str = LOOP
     start_random: bool = False
     pause_when_minimized: bool = True
@@ -139,9 +144,12 @@ class Config:
     # Decoding. Every video decodes on the GPU (plan 2.2): with at most 6 tiles
     # the GPU never runs out (6 x 4K30 HEVC: no dropped frames, measured in
     # Phase 1), while CPU-decoding a 4K tile would drop frames.
-    decoder_mode: str = GPU_COPY
-    # D3D11 works with any GPU on Windows; elsewhere NVDEC suits NVIDIA cards.
-    hwdec_api: str = "d3d11va" if sys.platform == "win32" else "nvdec"
+    # Plan 2.12: frames stay on the GPU where the driver allows it (measured:
+    # switching files 3-4x faster than the copy-back path, see PROGRESS.md).
+    decoder_mode: str = GPU_ZERO_COPY
+    # "auto": NVIDIA's decoder (zero-copy into OpenGL) when the NVIDIA driver is
+    # there, else Direct3D 11 (copy back; it has no OpenGL interop).
+    hwdec_api: str = "auto"
     gpu_budget_mpx: float = 6000.0  # 6 x 4K60 is ~3000 Mpx/s
     max_gpu_tiles: int = 24
     auto_threshold_mpx: float = 70.0
@@ -234,6 +242,16 @@ class Config:
                 cfg.layout_mode = "grid"
             if abs(cfg.max_crop - 0.15) < 1e-9:
                 cfg.max_crop = 0.0
+        if version < 5:
+            # v5 (plan 2.12): zero-copy decoding with an automatic API. Values
+            # still at the v3/v4 defaults move; your own choices stay.
+            if cfg.decoder_mode == GPU_COPY:
+                cfg.decoder_mode = GPU_ZERO_COPY
+            if cfg.hwdec_api == ("d3d11va" if sys.platform == "win32" else "nvdec"):
+                cfg.hwdec_api = "auto"
+            # "Start new videos muted" turned off: every new tile was heard.
+            if not cfg.start_muted:
+                cfg.autoplay_audio = "all"
         cfg._defaults = cfg.playlist_settings()
         return cfg
 

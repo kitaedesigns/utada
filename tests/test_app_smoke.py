@@ -50,7 +50,7 @@ def pump(app, seconds):
 def window(app, tmp_path, monkeypatch):
     from mosaicplayer.config import Config
     from mosaicplayer.window import MainWindow
-    cfg = Config()
+    cfg = Config(autoplay_audio="none")  # tests stay silent (the default hears the first)
     monkeypatch.setattr(cfg, "save", lambda: None)
     settings_file.write_section("window", {})  # not the mode the last test closed in
     win = MainWindow(cfg)
@@ -1994,6 +1994,7 @@ def sendwall(app, window, clips, tmp_path):
     other = None
     if os.stat(REPO_BUILD).st_dev != os.stat(tmp_path).st_dev:
         other = os.path.join(REPO_BUILD, tmp_path.name)
+        shutil.rmtree(other, ignore_errors=True)  # pytest reuses these names between runs
         os.makedirs(other)
         window.destinations.append(D.Destination("Other drive", other, "#ff9f0a"))
     window._sync_send()
@@ -2145,3 +2146,51 @@ def test_recent_moves_and_the_destinations_dialog(app, window, sendwall, monkeyp
     window.cfg.send_chips = False
     window._settings_changed()
     assert not any(n.startswith("chip") for n in _hover(app, c, wide).controls)
+
+
+# --- Phase 2.12: switching, autoplay, diagnostics ----------------------------------------
+
+def test_autoplay_hears_only_the_first_new_tile(app, window, clips, media):
+    c = window.canvas
+    window.cfg.autoplay_audio = "first"
+    window.load([str(clips / f"c{i}.mp4") for i in range(3)])
+    assert _wait(app, lambda: len(c.tiles) == 3 and all(t.frames_drawn for t in c.tiles))
+    assert [t.entry.muted for t in c.tiles] == [False, True, True]
+    assert not any(t.paused for t in c.tiles)  # all play at once
+    window.load([str(clips / "c3.mp4")])  # something is heard already: this one is muted
+    assert _wait(app, lambda: len(c.tiles) == 4)
+    assert c.tiles[3].entry.muted
+    window.cfg.autoplay = False  # off: open paused on the first frame; images just show
+    window.load([str(clips / "c4.mp4"), str(media / "still.jpg")])
+    assert _wait(app, lambda: len(c.tiles) == 6 and all(t.frames_drawn for t in c.tiles))
+    assert c.tiles[4].paused and c.tiles[4].frames_drawn >= 1
+    for t in c.tiles:
+        t.set_muted(True)  # quiet again before the next test
+
+
+def test_switching_files_keeps_the_old_frame_and_reports_latency(app, window, clips, media):
+    c = window.canvas
+    window.load([str(clips / "c0.mp4")])
+    assert _wait(app, lambda: c.tiles and c.tiles[0].frames_drawn > 0)
+    tile = c.tiles[0]
+    assert tile.last_switch_cold and tile.last_switch_ms is not None
+    shown = []
+    real_swap = tile.swap_buffers
+
+    def swap(*a, **k):
+        shown.append((tile._switch_started is not None, tile._restarted))
+        return real_swap(*a, **k)
+
+    tile.swap_buffers = swap
+    # 20 quick requests in a row: no freeze, and the last one wins
+    files = [str(clips / f"c{i % 6}.mp4") for i in range(1, 21)] + [str(media / "still.jpg")]
+    for f in files:
+        c.replace_tile(tile, f)
+        pump(app, 0.02)
+    assert _wait(app, lambda: tile._switch_started is None and tile.entry.path == files[-1])
+    assert tile.last_switch_ms is not None and not tile.last_switch_cold and not tile.error
+    # nothing was shown while a switch waited for its first frame (no black flash)
+    assert all(restarted for switching, restarted in shown if switching)
+    window.set_hud(True)  # the diagnostics overlay draws without errors
+    pump(app, 0.3)
+    window.set_hud(False)

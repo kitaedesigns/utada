@@ -6,6 +6,7 @@ import logging
 import math
 import os
 import random
+import sys
 import time
 from pathlib import Path
 
@@ -22,6 +23,9 @@ from .render import TileTarget
 log = logging.getLogger(__name__)
 
 DEFAULT_ASPECT = 16 / 9
+# Switching files (plan 2.12 B): the old frame stays up until the new file's
+# first frame is ready (no black flash), but never longer than this.
+SWITCH_HOLD_S = 3.0
 
 from .options import AUTO, CPU, GPU_COPY, GPU_ZERO_COPY, LOOP
 
@@ -64,6 +68,23 @@ def _get_proc_address(_ctx, name):
 _PROC_ADDRESS_FN = mpv.MpvGlGetProcAddressFn(_get_proc_address)
 
 
+ZERO_COPY_APIS = ("nvdec", "vaapi", "vulkan")
+_nvidia: bool | None = None
+
+
+def has_nvidia() -> bool:
+    """Is the NVIDIA driver (with its CUDA library, which NVDEC needs) installed?"""
+    global _nvidia
+    if _nvidia is None:
+        import ctypes
+        try:
+            ctypes.CDLL("nvcuda.dll" if sys.platform == "win32" else "libcuda.so.1")
+            _nvidia = True
+        except OSError:
+            _nvidia = False
+    return _nvidia
+
+
 class DecoderPolicy:
     """Decides which tiles decode on the GPU (NVDEC) and which on the CPU.
 
@@ -87,14 +108,28 @@ class DecoderPolicy:
         self._gpu: dict[int, float] = {}
 
     @property
+    def apis(self) -> list[str]:
+        """Hardware decoders to try, in order (mpv falls back along the list)."""
+        if self.hwdec_api != "auto":
+            return [self.hwdec_api]
+        if sys.platform == "win32":
+            return ["nvdec", "d3d11va"] if has_nvidia() else ["d3d11va"]
+        return ["nvdec", "vaapi"] if has_nvidia() else ["vaapi"]
+
+    @property
     def gpu_hwdec(self) -> str:
-        return self.hwdec_api if self.mode == GPU_ZERO_COPY else f"{self.hwdec_api}-copy"
+        """mpv's hwdec value. Zero-copy only where OpenGL can take the frames
+        (NVDEC through CUDA, VA-API, Vulkan); Direct3D 11 always copies back."""
+        zero = self.mode == GPU_ZERO_COPY
+        return ",".join(api if zero and api in ZERO_COPY_APIS else f"{api}-copy"
+                        for api in self.apis)
 
     @property
     def interop(self) -> str:
         # Interop is only needed for zero-copy; creating it costs a CUDA
         # context per tile even when the tile decodes on the CPU.
-        return "auto" if self.mode == GPU_ZERO_COPY else "no"
+        zero = self.mode == GPU_ZERO_COPY and any(a in ZERO_COPY_APIS for a in self.apis)
+        return "auto" if zero else "no"
 
     def used_mpx(self) -> float:
         return sum(self._gpu.values())
@@ -161,6 +196,11 @@ class Tile(QObject):
         self.pan_x = 0.0
         self.pan_y = 0.0
         self.zoom_changed_at = 0.0  # when the zoom badge should show from
+        # Switch latency (plan 2.12 B): from the request to the first frame shown.
+        self._switch_started: float | None = time.perf_counter()  # the first open too
+        self._restarted = False
+        self.last_switch_ms: float | None = None
+        self.last_switch_cold = True  # the first open of a tile, not a switch
 
         # GPU modes start on the GPU (if there's room) before the size is known;
         # auto/CPU start on the CPU and move up once the video turns out large.
@@ -213,8 +253,12 @@ class Tile(QObject):
         self.player.observe_property("eof-reached", self._on_eof)
         self.player.observe_property("track-list", self._on_tracks)
         self.player.observe_property("container-fps", self._on_fps)
+        self._drops = {"frame-drop-count": 0, "decoder-frame-drop-count": 0}
+        for name in self._drops:
+            self.player.observe_property(name, self._on_drops)
         self.player.event_callback("end-file")(self._on_end_file)
         self.player.event_callback("file-loaded")(lambda _event: self._loaded.emit())
+        self.player.event_callback("playback-restart")(self._on_restart)
         self._loaded.connect(self._after_load)  # queued: runs on the UI thread
         # Playback starts in init_gl(): libmpv's video output fails to open
         # unless the render context already exists.
@@ -241,6 +285,12 @@ class Tile(QObject):
             self._video_pixels = w * h
             self.aspect_changed.emit()
 
+    def _on_restart(self, _event):
+        """mpv: the (new) file's first frame is ready; stop holding the old one."""
+        if self._switch_started is not None and not self._restarted:
+            self._restarted = True
+            self._on_render_update()
+
     def _on_pause(self, _name, value):
         self._paused = bool(value)
 
@@ -249,6 +299,14 @@ class Tile(QObject):
         if value != self._hwdec_current:
             log.info("%s: decoding with %s", self.title, "CPU" if value == "no" else value)
         self._hwdec_current = value
+
+    def _on_drops(self, name, value):
+        self._drops[name] = int(value or 0)
+
+    @property
+    def dropped_frames(self) -> int:
+        """Frames mpv dropped (at output plus in the decoder), for this file."""
+        return sum(self._drops.values())
 
     def _on_fps(self, _name, value):
         self._fps = value or None
@@ -386,6 +444,12 @@ class Tile(QObject):
             return False
         back = self.target.back
         resized = back is None or back.width() != width or back.height() != height
+        # Switching files: mpv must keep rendering to make progress, but what it
+        # draws before the new file's first frame (black) isn't shown: the
+        # previous file's last frame stays up instead (no black flash).
+        hold = (self._switch_started is not None and not self._restarted
+                and self.frames_drawn > 0
+                and time.perf_counter() - self._switch_started < SWITCH_HOLD_S)
         has_frame = self._ctx.update()
         if not (has_frame or resized or self._dirty):
             return False
@@ -401,11 +465,16 @@ class Tile(QObject):
         # waits add up and the whole wall drops frames.
         self._ctx.render(flip_y=False, block_for_target_time=False,
                          opengl_fbo={"w": width, "h": height, "fbo": back.handle()})
-        return True
+        return not hold
 
     def swap_buffers(self, written=None):
         """Show the frame just rendered; ``written`` is the fence after rendering it."""
         self.frames_drawn += 1
+        if self._switch_started is not None and self._restarted:
+            self.last_switch_ms = (time.perf_counter() - self._switch_started) * 1000
+            self._switch_started = None
+            log.info("%s: first frame after %.0f ms (%s)", self.title, self.last_switch_ms,
+                     "open" if self.last_switch_cold else "switch")
         with self.target.lock:
             self.target.front, self.target.back = self.target.back, self.target.front
             old, self.target.write_fence = self.target.write_fence, (
@@ -591,6 +660,9 @@ class Tile(QObject):
         self.has_audio = None
         self.created = time.monotonic()
         self.reset_zoom()  # a new file starts at fit
+        self._switch_started = time.perf_counter()
+        self._restarted = False
+        self.last_switch_cold = False
         self.player.play(path)
 
     def close(self):

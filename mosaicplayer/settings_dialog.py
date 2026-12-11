@@ -75,7 +75,11 @@ class SettingsDialog(QDialog):
 
         # Playback
         self.end_action = _combo(END_ACTIONS, c.end_action)
-        self.start_muted = QCheckBox("Start new videos muted", checked=c.start_muted)
+        self.autoplay = QCheckBox("Autoplay new tiles (off: they open paused on the first frame)",
+                                  checked=c.autoplay)
+        self.autoplay_audio = _combo({"first": "First new tile only (the rest start muted)",
+                                      "all": "Every new tile", "none": "None (all start muted)"},
+                                     c.autoplay_audio)
         self.start_random = QCheckBox("Start new videos at a random position", checked=c.start_random)
         self.pause_min = QCheckBox("Pause everything when minimised", checked=c.pause_when_minimized)
         self.duplicates = QCheckBox("Allow the same file on the wall more than once",
@@ -90,7 +94,8 @@ class SettingsDialog(QDialog):
                                     "focused one) is heard", checked=c.solo_audio)
         form = QFormLayout()
         form.addRow("When a video ends", self.end_action)
-        form.addRow(self.start_muted)
+        form.addRow(self.autoplay)
+        form.addRow("Sound for new tiles", self.autoplay_audio)
         form.addRow(self.start_random)
         form.addRow(self.pause_min)
         form.addRow(self.duplicates)
@@ -102,7 +107,8 @@ class SettingsDialog(QDialog):
 
         # Decoding
         self.decoder_mode = _combo(DECODER_MODES, c.decoder_mode)
-        apis = {"nvdec": "NVIDIA (NVDEC)", "vaapi": "VA-API (Intel/AMD on Linux)",
+        apis = {"auto": "Automatic — NVIDIA zero-copy when available, else Direct3D 11",
+                "nvdec": "NVIDIA (NVDEC)", "vaapi": "VA-API (Intel/AMD on Linux)",
                 "vulkan": "Vulkan video", "d3d11va": "Direct3D 11 (any GPU on Windows)"}
         self.hwdec_api = _combo(apis, c.hwdec_api)
         self.budget = QSpinBox(minimum=50, maximum=20000, singleStep=100,
@@ -251,7 +257,8 @@ class SettingsDialog(QDialog):
                            (self.end_action, d.end_action), (self.decoder_mode, d.decoder_mode),
                            (self.hwdec_api, d.hwdec_api), (self.scaling, d.scaling),
                            (self.titles, d.titles), (self.transparency, d.transparency),
-                           (self.after_move, d.after_move)):
+                           (self.after_move, d.after_move),
+                           (self.autoplay_audio, d.autoplay_audio)):
             box.setCurrentIndex(max(0, box.findData(value)))
         for spin, value in ((self.gap, d.gap), (self.max_crop, round(d.max_crop * 100)),
                             (self.fixed_cols, d.fixed_cols), (self.fixed_rows, d.fixed_rows),
@@ -264,7 +271,7 @@ class SettingsDialog(QDialog):
                             (self.cache_cap, d.thumb_cache_mb),
                             (self.verify_mb, d.verify_mb)):
             spin.setValue(value)
-        for check, value in ((self.start_muted, d.start_muted), (self.start_random, d.start_random),
+        for check, value in ((self.autoplay, d.autoplay), (self.start_random, d.start_random),
                              (self.pause_min, d.pause_when_minimized),
                              (self.duplicates, d.allow_duplicates),
                              (self.recursive, d.recursive_folders),
@@ -295,7 +302,8 @@ class SettingsDialog(QDialog):
             size_balance=self.balance.currentData(),
             layout_effort=self.effort.value(),
             end_action=self.end_action.currentData(),
-            start_muted=self.start_muted.isChecked(),
+            autoplay=self.autoplay.isChecked(),
+            autoplay_audio=self.autoplay_audio.currentData(),
             start_random=self.start_random.isChecked(),
             pause_when_minimized=self.pause_min.isChecked(),
             allow_duplicates=self.duplicates.isChecked(),

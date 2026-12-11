@@ -17,7 +17,8 @@ def other_drive(tmp_path):
     REPO_BUILD.mkdir(parents=True, exist_ok=True)
     if os.stat(REPO_BUILD).st_dev == os.stat(tmp_path).st_dev:
         pytest.skip("the repository and the temp folder are on the same drive")
-    folder = REPO_BUILD / tmp_path.name
+    folder = REPO_BUILD / tmp_path.name  # pytest reuses these names between runs
+    shutil.rmtree(folder, ignore_errors=True)
     folder.mkdir()
     yield folder
     shutil.rmtree(folder, ignore_errors=True)

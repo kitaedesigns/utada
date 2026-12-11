@@ -54,7 +54,7 @@ HELP = f"""<h3>{APP_NAME} keys</h3><table cellspacing=4>
 <tr><td><b>S</b></td><td>random positions for all</td><td></td><td></td></tr>
 <tr><td><b>Y</b></td><td>sync all to current video's time</td><td><b>Home</b></td><td>restart all</td></tr>
 <tr><td><b>F</b>, <b>F11</b></td><td>full screen</td><td><b>F10</b></td><td>maximize / restore</td></tr>
-<tr><td><b>Ctrl+T</b></td><td>always on top</td><td><b>H</b></td><td>stats overlay</td></tr>
+<tr><td><b>Ctrl+T</b></td><td>always on top</td><td><b>F3</b>, <b>H</b></td><td>diagnostics (GPU, decoders, drops, switch times)</td></tr>
 <tr><td><b>Ctrl+O</b></td><td>open videos</td><td><b>Ctrl+Shift+O</b></td><td>add folder (with subfolders)</td></tr>
 <tr><td><b>Ctrl+L</b></td><td>open playlist</td><td></td><td></td></tr>
 <tr><td><b>Ctrl+S</b></td><td>save playlist</td><td><b>Ctrl+Shift+S</b></td><td>save playlist as</td></tr>
@@ -429,7 +429,7 @@ class MainWindow(QMainWindow):
                                     checkable=True, checked=self.cfg.stay_on_top)
         self.menubar_action = self._act(m, "Show menu bar", self.set_menubar,
                                         checkable=True, checked=self.cfg.show_menubar)
-        self._act(m, "Stats overlay", self.set_hud, ["H"], checkable=True)
+        self._act(m, "Diagnostics overlay", self.set_hud, ["F3", "H"], checkable=True)
         m.addSeparator()
         self.library_action = self._act(m, "Library", self.toggle_library, ["Ctrl+B"])
         self.library_action.setCheckable(True)
@@ -554,6 +554,7 @@ class MainWindow(QMainWindow):
         was_empty = not c.tiles
         playlists = []
         entries: list[Entry] = []
+        new_files: list[Entry] = []  # not from playlists: autoplay rules apply
         skipped = _Skipped()
         for item in inputs:
             path = local_path(str(item))
@@ -582,8 +583,8 @@ class MainWindow(QMainWindow):
                 if p.is_dir() and not found:
                     skipped.add("No videos, GIFs or images in", name)
                 for e in found:
-                    e.muted = self.cfg.start_muted
                     e.start_random = self.cfg.start_random
+                new_files += found
             entries += found
         # Playlists may name web addresses or files that are gone.
         complete = True  # every playlist entry makes it onto the wall
@@ -598,6 +599,7 @@ class MainWindow(QMainWindow):
                 continue
             complete = False
         entries = usable
+        self._autoplay([e for e in entries if any(e is f for f in new_files)])
         if not self.cfg.allow_duplicates:
             seen = {_path_key(t.entry.path) for t in c.tiles}
             fresh = []
@@ -1395,13 +1397,23 @@ class MainWindow(QMainWindow):
             if first is None:
                 self.toast("Every file in this list is already on the wall")
                 return
-        entry = Entry(first, muted=self.cfg.start_muted, start_random=self.cfg.start_random,
-                      queue=paths)
+        entry = Entry(first, start_random=self.cfg.start_random, queue=paths)
+        self._autoplay([entry])
         if self.canvas.room:
             self.canvas.add_entries([entry])
             self.toast(f"Playing {len(paths)} file{'s' * (len(paths) > 1)} in one tile")
         else:
             self._ask_replace(entry, None)
+
+    def _autoplay(self, entries: list[Entry]):
+        """Plan 2.12 C: new tiles play at once (or open paused), and with "first
+        tile only" just the first of them is heard, and only if nothing on the
+        wall is heard already."""
+        heard = any(not t.entry.muted for t in self.canvas.tiles)
+        mode = self.cfg.autoplay_audio
+        for i, e in enumerate(entries):
+            e.paused = not self.cfg.autoplay and e.kind != IMAGE
+            e.muted = not (mode == "all" or (mode == "first" and i == 0 and not heard))
 
     def _replace_config(self, new: Config):
         for f in fields(Config):

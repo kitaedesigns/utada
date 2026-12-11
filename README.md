@@ -120,7 +120,7 @@ Right-click anywhere for all options.
 | Ctrl+1–9, Ctrl+Shift+1–9 | move, copy the file to destination 1–9 (undo with Ctrl+Z) |
 | Shift+Del | send the file to the Recycle Bin (only if turned on in Settings; always asks) |
 | Alt+1–5, B, R, C, [ ] | layout, tile sizes, reshuffle, crop, gap |
-| F11 or F, F10, Ctrl+T, H | full screen, maximize, always on top, stats |
+| F11 or F, F10, Ctrl+T, F3 or H | full screen, maximize, always on top, diagnostics |
 | Ctrl+B, Ctrl+Shift+G, Ctrl+Shift+L | library on/off, thumbnails, details |
 | Double-click or Enter in the library | add the selected files to the wall |
 | Ctrl+O, Ctrl+Shift+O, Ctrl+L | open videos, folder, playlist |

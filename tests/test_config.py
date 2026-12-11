@@ -88,7 +88,7 @@ def test_command_line_overrides_are_not_saved(isolated_settings):
     assert Config.load().layout_mode == "puzzle"
     apply_overrides(cfg, {"decoder_mode": "cpu"})
     cfg.save()
-    assert Config.load().decoder_mode == "gpu-copy"  # a global setting override isn't saved either
+    assert Config.load().decoder_mode == "gpu-zero-copy"  # a global setting override isn't saved either
 
 
 def test_settings_from_the_old_name_are_imported_once(isolated_settings):
@@ -135,7 +135,7 @@ def test_settings_from_a_playlist_are_checked():
     assert cfg.layout_mode == "columns" and cfg.end_action == "next"
     assert cfg.gap == 40  # clamped
     assert cfg.max_crop == 0.0 and cfg.size_balance == "equal" and cfg.fixed_cols == 0
-    assert cfg.decoder_mode == "gpu-copy"  # not a playlist setting
+    assert cfg.decoder_mode == "gpu-zero-copy"  # not a playlist setting
     cfg.apply_playlist_settings("not a dict")
 
 
@@ -143,7 +143,7 @@ def test_v3_moves_old_decoder_defaults_to_the_gpu(isolated_settings):
     _store(decoder_mode="auto", gpu_budget_mpx=1200.0,  # MosaicPlayer's defaults, saved
            config_version=2)                             # by an earlier run
     cfg = Config.load()
-    assert (cfg.decoder_mode, cfg.gpu_budget_mpx) == ("gpu-copy", 6000.0)
+    assert (cfg.decoder_mode, cfg.gpu_budget_mpx) == ("gpu-zero-copy", 6000.0)  # v3, then v5
     cfg.decoder_mode = "auto"  # chosen again in Settings: kept from now on
     cfg.save()
     assert Config.load().decoder_mode == "auto"
@@ -158,6 +158,34 @@ def test_v4_shows_whole_pictures_in_a_grid(isolated_settings):
     assert cfg.is_default()  # and they are the defaults now, not playlist changes
     _store(layout_mode="rows", max_crop=0.2, config_version=3)  # your own choice stays
     assert (Config.load().layout_mode, Config.load().max_crop) == ("rows", 0.2)
+
+def test_v5_moves_to_zero_copy_with_an_automatic_api(isolated_settings):
+    import sys
+    old_api = "d3d11va" if sys.platform == "win32" else "nvdec"
+    _store(decoder_mode="gpu-copy", hwdec_api=old_api, config_version=4)  # v4 defaults
+    cfg = Config.load()
+    assert (cfg.decoder_mode, cfg.hwdec_api) == ("gpu-zero-copy", "auto")
+    _store(decoder_mode="cpu", hwdec_api="vulkan", config_version=4)  # your own choices
+    assert (Config.load().decoder_mode, Config.load().hwdec_api) == ("cpu", "vulkan")
+
+
+def test_decoder_policy_picks_zero_copy_only_where_opengl_takes_it(monkeypatch):
+    import pytest
+    import sys
+    try:
+        from mosaicplayer import tile as T
+    except (ImportError, OSError):
+        pytest.skip("needs libmpv")
+    monkeypatch.setattr(T, "has_nvidia", lambda: True)
+    p = T.DecoderPolicy(mode="gpu-zero-copy", hwdec_api="auto")
+    if sys.platform == "win32":
+        assert p.gpu_hwdec == "nvdec,d3d11va-copy" and p.interop == "auto"
+    monkeypatch.setattr(T, "has_nvidia", lambda: False)
+    if sys.platform == "win32":
+        assert p.gpu_hwdec == "d3d11va-copy" and p.interop == "no"  # no D3D11-OpenGL interop
+    assert T.DecoderPolicy(mode="gpu-copy", hwdec_api="nvdec").gpu_hwdec == "nvdec-copy"
+    assert T.DecoderPolicy(mode="gpu-copy", hwdec_api="nvdec").interop == "no"
+
 
 # --- settings.json (plan 2.8) ------------------------------------------------
 
