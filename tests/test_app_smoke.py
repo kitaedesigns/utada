@@ -1969,3 +1969,179 @@ def test_library_dot_closes_the_tile(app, window, clips):
     assert not c.tiles
     window.undo()
     assert len(c.tiles) == 1
+
+
+# --- Phase 2.11: send to folder ----------------------------------------------------
+
+REPO_BUILD = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                          "build", "test-moves")
+
+
+@pytest.fixture
+def sendwall(app, window, clips, tmp_path):
+    """Three copies of clips on the wall, a destination on the same drive and,
+    when the repository is on another drive than the temp folder, one there."""
+    from types import SimpleNamespace
+    from mosaicplayer import destinations as D
+    src = tmp_path / "src"
+    src.mkdir()
+    for i in range(3):
+        shutil.copy(clips / f"c{i}.mp4", src / f"s{i}.mp4")
+    out = tmp_path / "out"
+    out.mkdir()
+    window.destinations = [D.Destination("Keep", str(out), "#30d158")]
+    os.makedirs(REPO_BUILD, exist_ok=True)
+    other = None
+    if os.stat(REPO_BUILD).st_dev != os.stat(tmp_path).st_dev:
+        other = os.path.join(REPO_BUILD, tmp_path.name)
+        os.makedirs(other)
+        window.destinations.append(D.Destination("Other drive", other, "#ff9f0a"))
+    window._sync_send()
+    window.resize(1500, 800)
+    window.load([str(src)])
+    c = window.canvas
+    assert _wait(app, lambda: len(c._layout_tiles) == 3 and all(t.aspect_known for t in c.tiles))
+    pump(app, 0.3)
+    yield SimpleNamespace(c=c, src=src, out=out, other=other)
+    if window._job is not None:
+        window._job.cancel()
+        window._job.wait(10)
+    if other:
+        shutil.rmtree(other, ignore_errors=True)
+    settings_file.write_section("destinations", {})
+    settings_file.write_section("recent_moves", {})
+
+
+def _tile_for(c, name):
+    return next((t for t in c.tiles if os.path.basename(t.entry.path) == name), None)
+
+
+def _run(window, key):
+    return next(a for a in window.actions() if key in [k.toString() for k in a.shortcuts()])
+
+
+def test_chip_moves_a_playing_file_and_ctrl_z_puts_it_back(app, window, sendwall):
+    s, c = sendwall, sendwall.c
+    narrow = _hover(app, c, _tile_for(c, "s1.mp4"))  # a portrait tile: the button, no chips
+    assert "move" in narrow.controls and "chip0" not in narrow.controls
+    bars = _hover(app, c, _tile_for(c, "s0.mp4"))
+    assert "move" in bars.controls and "chip0" in bars.controls  # one chip per destination
+    assert [label for label, _ in bars.chips][:1] == ["Keep"]
+    _click(app, c, bars.controls["chip0"].center())
+    assert _wait(app, lambda: window._job is None and (s.out / "s0.mp4").exists())
+    assert not (s.src / "s0.mp4").exists()
+    assert _tile_for(c, "s0.mp4") is None and len(c.tiles) == 2  # default: the tile goes
+    assert "Moved “s0.mp4” to Keep" in window._toast.text()
+    assert window._toast_action.text() == "Undo"
+    assert window.recent_moves[0].target == str(s.out / "s0.mp4")
+    window.undo()  # Ctrl+Z
+    assert _wait(app, lambda: window._job is None and (s.src / "s0.mp4").exists())
+    assert not (s.out / "s0.mp4").exists()
+    assert _wait(app, lambda: _tile_for(c, "s0.mp4") is not None)
+    assert len(c.tiles) == 3 and window.recent_moves[0].undone
+    window.redo()
+    assert _wait(app, lambda: window._job is None and (s.out / "s0.mp4").exists())
+    assert _tile_for(c, "s0.mp4") is None
+    from PySide6.QtWidgets import QMenu
+    menu = QMenu(window)
+    window._fill_send_menu(menu, lambda: [], True)
+    texts = [a.text() for a in menu.actions()]
+    assert texts[0] == "Keep\tCtrl+Shift+1" and "Manage destinations…" in texts
+
+
+def test_keys_move_across_drives_and_copy_keep_the_tile_playing(app, window, sendwall):
+    s, c = sendwall, sendwall.c
+    window.cfg.after_move = "keep"
+    c.hovered = tile = _tile_for(c, "s0.mp4")
+    if s.other:  # Ctrl+2: the other drive (copy, verify, delete)
+        _run(window, "Ctrl+2").trigger()
+        target = os.path.join(s.other, "s0.mp4")
+        assert _wait(app, lambda: window._job is None and os.path.exists(target), 15)
+        assert not (s.src / "s0.mp4").exists()
+        assert not [n for n in os.listdir(s.other) if n.endswith(".diva-partial")]
+        moved = next(t for t in c.tiles if t.entry.path == target)  # kept, new path
+        t0 = moved.player.time_pos or 0
+        assert _wait(app, lambda: (moved.player.time_pos or 0) != t0 and not moved.error)
+        c.hovered = tile = moved
+    # Ctrl+Shift+1: copy; the original and its tile stay as they are
+    before = tile.entry.path
+    _run(window, "Ctrl+Shift+1").trigger()
+    name = os.path.basename(before)
+    assert _wait(app, lambda: window._job is None and (s.out / name).exists())
+    assert os.path.exists(before) and tile in c.tiles and tile.entry.path == before
+    assert "Copied" in window._toast.text()
+    window.undo()  # the copy goes to the Recycle Bin
+    assert _wait(app, lambda: window._job is None and not (s.out / name).exists())
+    assert os.path.exists(before)
+    # a key without a destination says so
+    _run(window, "Ctrl+5").trigger()
+    assert "There is no destination 5" in window._toast.text()
+
+
+def test_name_collisions_and_failures_change_nothing(app, window, sendwall, monkeypatch):
+    from mosaicplayer import fileops, sendto
+    s, c = sendwall, sendwall.c
+    (s.out / "s2.mp4").write_bytes(b"already here")
+    answers = [(fileops.SKIP, False)]
+    monkeypatch.setattr(sendto, "ask_collision", lambda *a, **k: answers.pop(0))
+    window.send_paths([str(s.src / "s2.mp4")], 0, False)
+    assert _wait(app, lambda: window._job is None and _tile_for(c, "s2.mp4") is not None)
+    assert "Skipped 1" in window._toast.text() and (s.src / "s2.mp4").exists()
+    assert (s.out / "s2.mp4").read_bytes() == b"already here"
+    answers.append((fileops.KEEP_BOTH, False))
+    window.send_paths([str(s.src / "s2.mp4")], 0, False)
+    assert _wait(app, lambda: window._job is None and (s.out / "s2 (2).mp4").exists())
+    assert (s.out / "s2.mp4").read_bytes() == b"already here"
+    window.undo()
+    assert _wait(app, lambda: window._job is None and (s.src / "s2.mp4").exists())
+    # A failure (a locked file, a full disk): the file and its tile stay
+    monkeypatch.setattr(fileops, "transfer", lambda *a, **k: (_ for _ in ()).throw(
+        fileops.OperationError("the file is in use by another program")))
+    window.send_paths([str(s.src / "s0.mp4")], 0, False)
+    assert _wait(app, lambda: window._job is None and _tile_for(c, "s0.mp4") is not None)
+    assert "in use by another program" in window._toast.text()
+    assert (s.src / "s0.mp4").exists() and len(c.tiles) == 3
+    # same folder: nothing happens
+    from mosaicplayer import destinations as D
+    window.destinations.append(D.Destination("Here", str(s.src)))
+    window.send_paths([str(s.src / "s0.mp4")], len(window.destinations) - 1, False)
+    assert "already in “Here”" in window._toast.text() and window._job is None
+
+
+def test_recent_moves_and_the_destinations_dialog(app, window, sendwall, monkeypatch):
+    from mosaicplayer import destinations as D, sendto
+    s, c = sendwall, sendwall.c
+    window.send_paths([str(s.src / "s0.mp4"), str(s.src / "s1.mp4")], 0, False)
+    assert _wait(app, lambda: window._job is None and (s.out / "s1.mp4").exists())
+    assert "Moved 2 files to Keep" in window._toast.text()
+
+    def pick_first(dlg):
+        assert dlg.list.count() == 2
+        dlg.list.item(1).setSelected(True)  # the older one: s0
+        dlg._undo()
+        return dlg.result()
+
+    monkeypatch.setattr(sendto.RecentMovesDialog, "exec", pick_first)
+    window.show_recent_moves()
+    assert _wait(app, lambda: window._job is None and (s.src / "s0.mp4").exists())
+    assert (s.out / "s1.mp4").exists()
+    assert _wait(app, lambda: _tile_for(c, "s0.mp4") is not None)
+    # The manager: a missing folder is flagged; reorder; saved on OK
+    dlg = sendto.DestinationsDialog(window.destinations + [
+        D.Destination("Gone", str(s.out / "missing"))], window)
+    assert "⚠ the folder is missing or offline" in dlg.list.item(dlg.list.count() - 1).text()
+    dlg.list.setCurrentRow(dlg.list.count() - 1)
+    dlg._move(-1)
+    assert dlg.items[-2].label == "Gone"
+    monkeypatch.setattr(sendto.DestinationsDialog, "exec", lambda self: 1)
+    monkeypatch.setattr(sendto, "DestinationsDialog", lambda items, parent: dlg)
+    window.manage_destinations()
+    assert [d.label for d in D.load()][-2] == "Gone"
+    assert _wait(app, lambda: len(c._layout_tiles) == len(c.tiles) == 2)
+    wide = _tile_for(c, "s2.mp4")
+    bars = _hover(app, c, wide)
+    assert bars.chips and [label for label, _ in bars.chips] == \
+        [d.label for d in dlg.items[:len(bars.chips)]]
+    window.cfg.send_chips = False
+    window._settings_changed()
+    assert not any(n.startswith("chip") for n in _hover(app, c, wide).controls)

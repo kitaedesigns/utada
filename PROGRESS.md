@@ -1,8 +1,46 @@
 # Progress
 
-## Status: Phase 2.10 done (2026-12-11). Next: 2.11 send to folder. R22 (playlists and tags) follows 2.13, as its spec says.
+## Status: Phase 2.11 done (2026-12-11). Next: 2.12. R22 (playlists and tags) follows 2.13, as its spec says.
 
 **App name: Diva Video Player** (decided 2026-11-20). It's in the window title, dialogs and About box, which credits MosaicPlayer. The Python package and internal identifiers keep the name `mosaicplayer`. Settings, thumbnails and logs move to `%APPDATA%` / `%LOCALAPPDATA%\Diva Video Player` with the JSON settings in 2.8.
+
+## Phase 2.11: send to folder (R13), done 2026-12-11
+**What changed**
+- **Destinations:** Edit > Move to > Manage destinations. Each has a name, a folder, a color and "create the folder if it is missing". Add, edit, remove, reorder (buttons or drag), drop folders from Explorer onto the list, and import or export the list as JSON. A folder that is missing, offline or read-only gets a warning mark with the reason; system folders (Windows, Program Files, ProgramData) can't be chosen. Kept in settings.json ("destinations").
+- **Ways to send:**
+  - A folder button on every tile's top bar opens a menu of destinations (Copy to as a submenu).
+  - The first three destinations also show as colored chips on the bar when there is room (Settings > Files, on by default); Shift+click copies.
+  - **Ctrl+1–9** moves to destination 1–9 and **Ctrl+Shift+1–9** copies.
+  - Move to / Copy to are also in the tile right-click menu, the Edit menu and the library's right-click menu.
+  - Keys and menus act on the selected tiles (or the current one), or on the library's selected files when the library has the keyboard.
+- **Safely:**
+  - Never overwrites by accident. When the name is taken it asks: Keep both ("name (2).mp4"), Replace (a second confirmation; the old file goes to the Recycle Bin, not overwritten), Skip or Cancel, with "do this for the others".
+  - Same drive: a rename. Another drive: copy to a temporary name, check the size and a SHA-256 checksum (files up to 2 GB, adjustable), rename into place, and only then delete the original. Any failure removes the partial copy and leaves the original.
+  - Refuses the same folder ("already in that folder"), system folders, and offline or missing destinations.
+  - A locked file or a full disk fails safely with the reason.
+  - Long paths over 260 characters work. Every operation is logged.
+- **Tiles:** a tile showing a file being moved closes first (Windows won't move an open file). Afterwards it is removed (default), or set to keep playing from the new place (Settings > Files). If the move fails or is skipped, it comes back as it was.
+- **Background with progress:** the work runs on its own thread. A notice shows "Moving 2 of 5: name — 43%" with a Cancel button, and playback isn't disturbed. More than 25 files asks first. Sidecar files (subtitles, .nfo, the same name) can go along (Settings > Files, off by default).
+- **Undo:** every move or copy is a step in the same Ctrl+Z / Ctrl+Shift+Z history as closing tiles, with an Undo button on the notice. Undoing a move puts the file back and its tile back on the wall. Undoing a copy sends the copy to the Recycle Bin. Edit > Recent moves lists the last 50 (kept across restarts) and undoes any of them.
+
+**Acceptance (plan 2.11)**
+| Test | Result |
+|---|---|
+| Chip on the bar moves the playing file; tile goes; Undo puts file and tile back; redo | Pass (GUI test) |
+| Ctrl+2 to another drive (C: → D:) with "keep the tile": file verified and moved, tile keeps playing from D:, no partial file left | Pass |
+| Ctrl+Shift+1 copies; original and tile untouched; undo removes the copy | Pass |
+| Name taken: Skip changes nothing; Keep both makes "s2 (2).mp4"; existing file untouched | Pass |
+| Failure (file in use): file and tile stay, reason shown | Pass (GUI test with a simulated failure; a real locked file is refused in the unit test) |
+| Same folder, missing destination, no destination 5 | Pass (notices, nothing moved) |
+| Disk full half way through a cross-drive copy: original intact, no partial file | Pass (unit test, simulated) |
+| Checksum mismatch deletes nothing | Pass (unit test) |
+| Recent moves: undo an older move from the list | Pass |
+| Destinations manager: warning mark, reorder, saved; chips follow the setting | Pass |
+| 2 GB move C: → D: while 5 videos play | Pass: 26.5 s including the checksum; longest UI pause 24 ms; every tile held 60/30 fps. Undo back to C: 10.6 s, longest pause 54 ms. Cancel half way: the original stayed, nothing left on D:. |
+
+**Not verified:** a real network share and a USB stick as destinations (offline detection is by folder check; untested on that hardware). Ctrl+Shift+digit on non-US keyboard layouts (the tests trigger the actions directly; Qt matches the digit key). The dialogs' look and dropping folders from Explorer, by eye on your screen.
+
+**Suite:** app suite 80 passed on desktop 2 (4 new; guard seen_elsewhere=0 focus_taken=0); unit tests 169 passed (13 new, file operations).
 
 ## Phase 2.10: quick remove and delete (R12), done 2026-12-11
 **Interpretation:** "quick controls for deleting" means closing tiles fast (part A). Deleting files from disk (part B) is separate and off by default.

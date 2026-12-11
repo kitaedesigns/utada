@@ -15,7 +15,7 @@ All kinds get focus and close (X) in the top bar, as in the mockup.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
@@ -64,7 +64,11 @@ TIPS = {
     "unfocus": "Show all tiles (double-click, Esc)",
     "close": "Close this tile (Del)",
     "zoom": "Reset zoom and pan (0)",
+    "move": "Move or copy the file to a folder",
 }
+CHIP_PAD = 9.0  # text padding inside a destination chip (plan 2.11)
+CHIP_MAX = 110.0
+MIN_TITLE = 70.0  # chips only show while the title keeps this much room
 
 # Bottom-bar items left out, in this order, until the bar fits the tile.
 _DROP_ORDER = ("volume", "times", "mode_label", "prevnext", "mute", "mode")
@@ -79,6 +83,7 @@ class Bars:
     title: QRectF | None = None
     times: tuple | None = None  # (elapsed QRectF, total QRectF)
     mode_label: bool = True
+    chips: list = field(default_factory=list)  # (label, color) of the chips shown
 
     def control_at(self, pos: QPointF) -> str | None:
         for name, rect in self.controls.items():
@@ -119,11 +124,13 @@ def _bottom_width(items: set[str], time_w: float) -> float:
 
 
 def layout_bars(tile_rect: QRectF, kind: str, time_w: float = 34.0,
-                zoomed: bool = False) -> Bars | None:
+                zoomed: bool = False, chips=(), move=False) -> Bars | None:
     """Bars and controls for a tile on screen; None if the tile is too small.
 
     ``time_w`` is the width of one time label ("12:34"), measured by the caller.
     ``zoomed``: the top bar gets a reset-zoom button (plan 2.9).
+    ``move``: a "Move to…" button; ``chips``: (label, color, width) of destination
+    buttons next to it, as many as fit (plan 2.11). Controls "chip0", "chip1", …
     """
     r = tile_rect
     inner_w = r.width() - 2 * INSET - 2 * PAD
@@ -178,6 +185,7 @@ def layout_bars(tile_rect: QRectF, kind: str, time_w: float = 34.0,
 
     top = None
     title = None
+    shown = []
     if r.height() >= 2 * BAR_H + 3 * INSET + 8:  # room for both bars and some picture
         top = QRectF(r.left() + INSET, r.top() + INSET, r.width() - 2 * INSET, BAR_H)
         ty = top.top() + (BAR_H - BTN) / 2
@@ -186,8 +194,17 @@ def layout_bars(tile_rect: QRectF, kind: str, time_w: float = 34.0,
         leftmost = controls["focus"]
         if zoomed and top.width() >= 5 * BTN + 2 * PAD:
             leftmost = controls["zoom"] = QRectF(leftmost.left() - BTN - 2 * GAP, ty, BTN, BTN)
+        if move and leftmost.left() - top.left() - PAD >= BTN + 2 * GAP + MIN_TITLE:
+            leftmost = controls["move"] = QRectF(leftmost.left() - BTN - 2 * GAP, ty, BTN, BTN)
+            for i, (label, color, width) in enumerate(chips):
+                width = min(width + 2 * CHIP_PAD, CHIP_MAX)
+                left = leftmost.left() - 2 * GAP - width
+                if left - top.left() - PAD < MIN_TITLE:
+                    break
+                leftmost = controls[f"chip{i}"] = QRectF(left, ty + 3, width, BTN - 6)
+                shown.append((label, color))
         title = QRectF(top.left() + PAD + 6, ty, leftmost.left() - top.left() - PAD - 10, BTN)
-    return Bars(top, bottom, controls, title, times, "mode_label" in items)
+    return Bars(top, bottom, controls, title, times, "mode_label" in items, shown)
 
 
 def seek_fraction(bars: Bars, x: float) -> float:
@@ -267,6 +284,18 @@ def paint_bars(p: QPainter, bars: Bars, tile, opacity: float, hot: str | None,
         _icon(p, "close", c["close"])
     if "zoom" in c:
         _icon(p, "zoom", c["zoom"])
+    if "move" in c:
+        _icon(p, "move", c["move"])
+    for i, (label, color) in enumerate(bars.chips):
+        r = c[f"chip{i}"]
+        tint = QColor(color)
+        tint.setAlpha(110 if hot == f"chip{i}" else 60)
+        p.setPen(QPen(QColor(color), 1))
+        p.setBrush(tint)
+        p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
+        p.setPen(TEXT)
+        text = p.fontMetrics().elidedText(label, Qt.ElideRight, int(r.width() - 2 * CHIP_PAD))
+        p.drawText(r, Qt.AlignCenter, text)
     p.restore()
 
 
@@ -378,6 +407,14 @@ def _icon(p: QPainter, name: str, box: QRectF):
         p.drawEllipse(QRectF(pt(4, 4), pt(16, 16)))
         p.drawLine(pt(14.5, 14.5), pt(20, 20))
         p.drawLine(pt(7, 10), pt(13, 10))
+    elif name == "move":  # a folder with an arrow into it
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        p.drawPath(poly((3, 6), (9, 6), (11, 8.5), (21, 8.5), (21, 19), (3, 19)))
+        path = QPainterPath()
+        line(path, (8, 14), (15, 14))
+        line(path, (12.5, 11.5), (15, 14), (12.5, 16.5))
+        p.drawPath(path)
     elif name == "close":
         p.setPen(pen)
         p.drawLine(pt(6, 6), pt(18, 18))
@@ -405,6 +442,8 @@ def tip_for(name: str | None, tile, focused: bool) -> str:
         return MODE_TIPS.get(tile.end_action, MODE_TIPS[LOOP])
     if name == "focus":
         return TIPS["unfocus" if focused else "focus"]
+    if name.startswith("chip"):
+        return "Move the file to this folder (Shift+click: copy)"
     if name == "play" and tile.entry.kind == GIF:
         return "Play or pause the GIF (Space)"
     return TIPS.get(name, "")

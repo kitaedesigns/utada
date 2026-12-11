@@ -95,6 +95,11 @@ class Canvas(QOpenGLWidget):
         self._selection_bar: dict[str, QRectF] = {}  # "remove", "clear" -> where to click
         # Set by the window: closing tiles goes through it so it can be undone.
         self.remove_handler = None
+        # Plan 2.11, set by the window: the bar's "Move to…" button and the
+        # destination chips ((label, color), the first three destinations).
+        self.send_handler = None  # (tiles, destination index, copy)
+        self.move_menu_handler = None  # (tiles, global QPoint)
+        self.chips: list[tuple[str, str]] = []
         self._wheel_scrub_end = QTimer(self, singleShot=True, interval=350)
         self._wheel_scrub_end.timeout.connect(self._end_wheel_scrub)
         # "Remember zoom per file" (plan 2.9): path -> [zoom, pan x, pan y].
@@ -1107,7 +1112,14 @@ class Canvas(QOpenGLWidget):
         r = self._rect_of(tile)
         if r is None or tile.error:
             return None
-        return hoverbar.layout_bars(r, tile.entry.kind, self._time_width(), zoomed=tile.zoomed)
+        chips = ()
+        if self.chips and "://" not in tile.entry.path:
+            fm = QFontMetricsF(self._overlay_font())
+            chips = [(label, color, fm.horizontalAdvance(label)) for label, color in self.chips]
+        return hoverbar.layout_bars(r, tile.entry.kind, self._time_width(), zoomed=tile.zoomed,
+                                    chips=chips,
+                                    move=self.move_menu_handler is not None
+                                    and "://" not in tile.entry.path)
 
     def _time_width(self) -> float:
         return QFontMetricsF(self._overlay_font()).horizontalAdvance("00:00") + 4
@@ -1173,13 +1185,16 @@ class Canvas(QOpenGLWidget):
         if hot != self._bar_hot:
             self._bar_hot = hot
             tip = hoverbar.tip_for(hot, live[0], self.solo is live[0]) if live else ""
+            if hot and hot.startswith("chip") and live:
+                label = live[1].chips[int(hot[4:])][0]
+                tip = f"Move to “{label}” (Shift+click: copy there)"
             if tip:
                 QToolTip.showText(global_pos, tip, self)
             else:
                 QToolTip.hideText()
             self.update()
 
-    def _bar_press(self, tile: Tile, bars: hoverbar.Bars, pos: QPointF):
+    def _bar_press(self, tile: Tile, bars: hoverbar.Bars, pos: QPointF, mods=Qt.NoModifier):
         name = bars.control_at(pos)
         if name == "play":
             tile.toggle_pause()
@@ -1204,8 +1219,22 @@ class Canvas(QOpenGLWidget):
         elif name == "close":
             self.request_remove([tile])
             return
+        elif name == "move" and self.move_menu_handler is not None:
+            r = bars.controls["move"]
+            self._bar_hot = None
+            self.move_menu_handler(self._send_targets(tile),
+                                   self.mapToGlobal(r.bottomLeft().toPoint()))
+            return
+        elif name and name.startswith("chip") and self.send_handler is not None:
+            copy = bool(mods & Qt.ShiftModifier)
+            self.send_handler(self._send_targets(tile), int(name[4:]), copy)
+            return
         self.show_bar(tile)
         self.update()
+
+    def _send_targets(self, tile: Tile) -> list[Tile]:
+        """A bar's Move acts on the whole selection when the tile is part of it."""
+        return list(self.selected) if tile in self.selected else [tile]
 
     def _bar_slide(self, pos: QPointF, done=False):
         what, tile = self._bar_drag
@@ -1304,7 +1333,7 @@ class Canvas(QOpenGLWidget):
             live = self._live_bars(pos)
             if live is not None:
                 # The bars are controls: no pause toggle, no tile drag from here.
-                self._bar_press(*live, pos)
+                self._bar_press(*live, pos, event.modifiers())
                 return
         if self.pick is not None:
             # Choosing a tile to replace: a left click on a tile answers;

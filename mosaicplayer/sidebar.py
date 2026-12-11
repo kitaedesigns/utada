@@ -586,6 +586,8 @@ class Sidebar(QWidget):
     play_folder_requested = Signal(list)  # one tile, these files as its queue
     remove_from_wall_requested = Signal(str)  # the dot on a file that is in a tile
     delete_requested = Signal(list)  # send to the Recycle Bin (only if turned on)
+    send_requested = Signal(list, int, bool)  # paths, destination index, copy (plan 2.11)
+    manage_destinations_requested = Signal()
 
     def __init__(self, config: Config, parent=None, service: ThumbService | None = None):
         super().__init__(parent)
@@ -604,6 +606,7 @@ class Sidebar(QWidget):
         self.complete = True
         self.on_wall: set[str] = set()  # normcased paths shown in tiles
         self.disk_delete = False  # Settings: "Enable delete-from-disk commands"
+        self.destinations: list[tuple[str, str]] = []  # (label, color), plan 2.11
         self._listing_gen = 0
         self._watcher = QFileSystemWatcher(self)
         self._watcher.directoryChanged.connect(lambda _d: self._relist.start())
@@ -1104,6 +1107,27 @@ class Sidebar(QWidget):
     def set_disk_delete(self, on: bool):
         self.disk_delete = on
 
+    def set_destinations(self, items: list[tuple[str, str]]):
+        self.destinations = list(items)
+
+    def library_selection(self) -> list[str]:
+        """Selected files when a file view has the keyboard focus (Ctrl+1…9 act on
+        them then), else nothing."""
+        view = self._view()
+        return self.selected_paths() if view.hasFocus() else []
+
+    def _send_menu(self, menu: QMenu, paths: list[str], copy: bool):
+        sub = menu.addMenu("Copy to" if copy else "Move to")
+        for i, (label, color) in enumerate(self.destinations):
+            keys = f"\tCtrl+{'Shift+' if copy else ''}{i + 1}" if i < 9 else ""
+            pm = QPixmap(12, 12)
+            pm.fill(QColor(color))
+            sub.addAction(QIcon(pm), f"{label}{keys}",
+                          lambda i=i: self.send_requested.emit(paths, i, copy))
+        if self.destinations:
+            sub.addSeparator()
+        sub.addAction("Manage destinations…", self.manage_destinations_requested.emit)
+
     def _file_menu(self, pos):
         view = self._view()
         index = view.indexAt(pos)
@@ -1129,6 +1153,8 @@ class Sidebar(QWidget):
             if on_wall:
                 menu.addAction("Close on the wall", lambda: [
                     self.remove_from_wall_requested.emit(p) for p in on_wall])
+            self._send_menu(menu, paths, copy=False)
+            self._send_menu(menu, paths, copy=True)
             if self.disk_delete:
                 menu.addAction("Delete file…\tShift+Del", lambda: self.delete_requested.emit(paths))
             menu.addSeparator()

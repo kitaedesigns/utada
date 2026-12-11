@@ -158,6 +158,26 @@ class SettingsDialog(QDialog):
         form.addRow(self.disk_delete)
         tabs.addTab(_page(form), "Interface")
 
+        # Files (plan 2.11)
+        self.send_chips = QCheckBox("Show the first 3 destinations as buttons on a tile's bar",
+                                    checked=c.send_chips)
+        self.after_move = _combo({"remove": "Remove the tile from the wall",
+                                  "keep": "Keep the tile, playing from the new place"},
+                                 c.after_move)
+        self.move_sidecars = QCheckBox("Move subtitles and other files with the same name too",
+                                       checked=c.move_sidecars)
+        self.verify_mb = QSpinBox(minimum=0, maximum=1_000_000, singleStep=512,
+                                  value=c.verify_mb, suffix=" MB",
+                                  specialValueText="never (size only)")
+        form = QFormLayout()
+        form.addRow("After moving a file", self.after_move)
+        form.addRow(self.send_chips)
+        form.addRow(self.move_sidecars)
+        form.addRow("Checksum copies to another drive up to", self.verify_mb)
+        form.addRow(_note("Destinations are set up in Edit > Move to > Manage destinations. "
+                          "Moves to another drive copy, check, then delete the original."))
+        tabs.addTab(_page(form), "Files")
+
         # Playlists
         self.restore_session = QCheckBox("Reopen the last session's videos at start",
                                          checked=c.restore_session)
@@ -230,7 +250,8 @@ class SettingsDialog(QDialog):
         for box, value in ((self.layout_mode, d.layout_mode), (self.balance, d.size_balance),
                            (self.end_action, d.end_action), (self.decoder_mode, d.decoder_mode),
                            (self.hwdec_api, d.hwdec_api), (self.scaling, d.scaling),
-                           (self.titles, d.titles), (self.transparency, d.transparency)):
+                           (self.titles, d.titles), (self.transparency, d.transparency),
+                           (self.after_move, d.after_move)):
             box.setCurrentIndex(max(0, box.findData(value)))
         for spin, value in ((self.gap, d.gap), (self.max_crop, round(d.max_crop * 100)),
                             (self.fixed_cols, d.fixed_cols), (self.fixed_rows, d.fixed_rows),
@@ -240,7 +261,8 @@ class SettingsDialog(QDialog):
                             (self.render_threads, d.render_threads),
                             (self.hide_cursor, d.hide_cursor_ms),
                             (self.recent_limit, d.recent_limit),
-                            (self.cache_cap, d.thumb_cache_mb)):
+                            (self.cache_cap, d.thumb_cache_mb),
+                            (self.verify_mb, d.verify_mb)):
             spin.setValue(value)
         for check, value in ((self.start_muted, d.start_muted), (self.start_random, d.start_random),
                              (self.pause_min, d.pause_when_minimized),
@@ -253,6 +275,8 @@ class SettingsDialog(QDialog):
                              (self.menubar, d.show_menubar), (self.start_fs, d.start_fullscreen),
                              (self.remember_zoom, d.remember_zoom),
                              (self.disk_delete, d.allow_disk_delete),
+                             (self.send_chips, d.send_chips),
+                             (self.move_sidecars, d.move_sidecars),
                              (self.restore_session, d.restore_session),
                              (self.save_positions, d.save_positions),
                              (self.save_paused, d.save_paused)):
@@ -293,6 +317,10 @@ class SettingsDialog(QDialog):
             start_fullscreen=self.start_fs.isChecked(),
             remember_zoom=self.remember_zoom.isChecked(),
             allow_disk_delete=self.disk_delete.isChecked(),
+            send_chips=self.send_chips.isChecked(),
+            after_move=self.after_move.currentData(),
+            move_sidecars=self.move_sidecars.isChecked(),
+            verify_mb=self.verify_mb.value(),
             background=self._background.name(),
             transparency=self.transparency.currentData(),
             restore_session=self.restore_session.isChecked(),

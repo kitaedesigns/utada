@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QFileDialog, QInputDialog, QL
                                QMainWindow, QMenu, QMessageBox, QPushButton, QSplitter,
                                QVBoxLayout, QWidget)
 
-from . import APP_NAME, __version__, settings_file, trash, winmode
+from . import APP_NAME, __version__, destinations, fileops, sendto, settings_file, trash, winmode
 from .canvas import MAX_TILES, Canvas
 from .undo import Step, UndoStack
 from .zoom import KEY_STEP as ZOOM_KEY_STEP
@@ -46,6 +46,7 @@ HELP = f"""<h3>{APP_NAME} keys</h3><table cellspacing=4>
 <tr><td><b>Alt+drag</b> a tile</td><td>swap it with another</td><td><b>Del</b>, <b>Backspace</b></td><td>close the current (or selected) tiles</td></tr>
 <tr><td><b>Ctrl+Z</b>, <b>Ctrl+Shift+Z</b></td><td>undo, redo closing tiles</td><td><b>Ctrl+Shift+Del</b></td><td>clear all (asks above 3)</td></tr>
 <tr><td><b>Ctrl+click</b>, <b>Shift+click</b></td><td>select tiles</td><td><b>Ctrl+A</b>, <b>Esc</b></td><td>select all, clear selection</td></tr>
+<tr><td><b>Ctrl+1</b>–<b>Ctrl+9</b></td><td>move the file to destination 1–9</td><td><b>Ctrl+Shift+1</b>–<b>9</b></td><td>copy it there</td></tr>
 <tr><td><b>Alt+1</b>–<b>Alt+5</b></td><td>puzzle, rows, columns, grid, fixed grid</td><td><b>R</b></td><td>reshuffle puzzle</td></tr>
 <tr><td><b>C</b></td><td>allow cropping on / off</td><td><b>[ ]</b></td><td>gap smaller / bigger</td></tr>
 <tr><td><b>B</b></td><td>puzzle tile sizes: equal / balanced / fill</td><td></td><td></td></tr>
@@ -129,6 +130,8 @@ class MainWindow(QMainWindow):
         self.sidebar.play_folder_requested.connect(self.play_queue)
         self.sidebar.remove_from_wall_requested.connect(self._remove_path_from_wall)
         self.sidebar.delete_requested.connect(self.delete_from_disk)
+        self.sidebar.send_requested.connect(self.send_paths)
+        self.sidebar.manage_destinations_requested.connect(self.manage_destinations)
         self.body = QSplitter(Qt.Horizontal)
         self.body.setChildrenCollapsible(False)
         self.body.setHandleWidth(3)
@@ -162,6 +165,13 @@ class MainWindow(QMainWindow):
         self.history = UndoStack()
         self.canvas.remove_handler = self.remove_tiles
         self._ask_before_disk_delete = True  # "Don't ask again this session"
+        # Plan 2.11: destination folders, the recent moves, the running file job.
+        self.destinations = destinations.load()
+        self.recent_moves = destinations.load_recent()
+        self._job: sendto.Worker | None = None
+        self.canvas.send_handler = lambda tiles, i, copy: self.send_paths(
+            [t.entry.path for t in tiles], i, copy)
+        self.canvas.move_menu_handler = self._move_menu_at
         self.footer.clear_clicked.connect(self.clear_all)
         self.canvas.tiles_changed.connect(
             lambda: self.footer.set_has_tiles(bool(self.canvas.tiles)))
@@ -293,6 +303,21 @@ class MainWindow(QMainWindow):
         self.disk_delete_action = self._act(m, "Delete file to the Recycle Bin…",
                                             self.delete_targets_from_disk, ["Shift+Del"])
         self._sync_disk_delete()
+        # Plan 2.11: send to folder. The menus are filled when shown; the keys
+        # live on the window so they work with the menu bar hidden.
+        m.addSeparator()
+        for copy in (False, True):
+            sub = m.addMenu("Copy to" if copy else "Move to")
+            # What it acts on is taken as the menu opens (focus moves to the menu).
+            sub.aboutToShow.connect(lambda sub=sub, copy=copy: self._fill_send_menu(
+                sub, (lambda paths: lambda: paths)(self._send_paths_now()), copy))
+        self._act(m, "Recent moves…", self.show_recent_moves)
+        for n in range(1, destinations.MAX_HOTKEYS + 1):
+            self._act(None, f"Move to destination {n}",
+                      lambda _=False, i=n - 1: self.send_targets(i, False), [f"Ctrl+{n}"])
+            self._act(None, f"Copy to destination {n}",
+                      lambda _=False, i=n - 1: self.send_targets(i, True), [f"Ctrl+Shift+{n}"])
+        self._sync_send()
 
         m = self.play_menu = bar.addMenu("&Playback")
         # Space and M act on the current tile (plan 2.4); with Shift, on all.
@@ -490,6 +515,11 @@ class MainWindow(QMainWindow):
                            lambda: self.remove_tiles(targets))
             menu.addAction("Remove all others", lambda: self.remove_others(tile)).setEnabled(
                 len(c.tiles) > 1)
+            paths = [t.entry.path for t in targets if "://" not in t.entry.path]
+            if paths:
+                for copy in (False, True):
+                    self._fill_send_menu(menu.addMenu("Copy to" if copy else "Move to"),
+                                         lambda paths=paths: paths, copy)
             if self.cfg.allow_disk_delete:
                 menu.addAction("Delete file…\tShift+Del",
                                lambda: self.delete_from_disk([t.entry.path for t in targets]))
@@ -854,10 +884,16 @@ class MainWindow(QMainWindow):
         self.canvas.select_all()
 
     def undo(self):
+        if self._job is not None:
+            self.toast("Wait for the files being moved first.", 2500)
+            return
         step = self.history.undo()
         self.toast(f"Undone: {step.label}" if step else "Nothing to undo", 2500)
 
     def redo(self):
+        if self._job is not None:
+            self.toast("Wait for the files being moved first.", 2500)
+            return
         step = self.history.redo()
         self.toast(f"Redone: {step.label}" if step else "Nothing to redo", 2500)
 
@@ -956,6 +992,267 @@ class MainWindow(QMainWindow):
         if again.isChecked():
             self._ask_before_disk_delete = False
         return True
+
+    # --- send to folder (plan 2.11) --------------------------------------------------
+
+    def _sync_send(self):
+        chips = self.destinations[:3] if self.cfg.send_chips else []
+        self.canvas.chips = [(d.label, d.color) for d in chips]
+        self.sidebar.set_destinations([(d.label, d.color) for d in self.destinations])
+        self.canvas.update()
+
+    def _send_paths_now(self) -> list[str]:
+        """What the Edit menu's Move to / Copy to act on: the library's selected
+        files when it has the keyboard, else the selected (or current) tiles."""
+        return self.sidebar.library_selection() or [
+            t.entry.path for t in self.canvas.targets if "://" not in t.entry.path]
+
+    def _fill_send_menu(self, menu: QMenu, paths, copy: bool):
+        """``paths``: a callable giving the files, asked when an item is chosen."""
+        menu.clear()
+        for i, dest in enumerate(self.destinations):
+            problem = dest.problem()
+            keys = (f"\tCtrl+{'Shift+' if copy else ''}{i + 1}"
+                    if i < destinations.MAX_HOTKEYS else "")
+            act = menu.addAction(sendto.swatch(dest.color, warn=bool(problem)),
+                                 f"{dest.label}{keys}",
+                                 lambda i=i: self.send_paths(paths(), i, copy))
+            act.setToolTip(f"{dest.path} ({problem})" if problem else dest.path)
+        menu.setToolTipsVisible(True)
+        if self.destinations:
+            menu.addSeparator()
+        menu.addAction("Manage destinations…", self.manage_destinations)
+        menu.addAction("Recent moves…", self.show_recent_moves)
+
+    def _move_menu_at(self, tiles: list[Tile], where):
+        """The tile bar's Move button: a menu of destinations (Shift: copy)."""
+        paths = [t.entry.path for t in tiles if "://" not in t.entry.path]
+        menu = QMenu(self)
+        self._fill_send_menu(menu, lambda: paths, False)
+        if self.destinations:
+            self._fill_send_menu(menu.addMenu("Copy to"), lambda: paths, True)
+        menu.exec(where)
+
+    def manage_destinations(self):
+        dlg = sendto.DestinationsDialog(self.destinations, self)
+        if dlg.exec() == QDialog.Accepted:
+            self.destinations = dlg.items
+            destinations.save(self.destinations)
+            self._sync_send()
+
+    def show_recent_moves(self):
+        dlg = sendto.RecentMovesDialog(self.recent_moves, self)
+        if dlg.exec() == QDialog.Accepted and dlg.chosen:
+            self._undo_moves(dlg.chosen)
+
+    def send_targets(self, index: int, copy: bool):
+        """Ctrl+1…9 (move), Ctrl+Shift+1…9 (copy)."""
+        self.send_paths(self._send_paths_now(), index, copy)
+
+    def send_paths(self, paths: list[str], index: int, copy: bool):
+        """Move or copy files to destination ``index`` in the background; tiles
+        showing a moved file close first (Windows won't move an open file)."""
+        if self._job is not None:
+            self.toast("Wait for the files being moved first.", 2500)
+            return
+        if not 0 <= index < len(self.destinations):
+            self.toast(f"There is no destination {index + 1}: add folders in "
+                       "Edit > Move to > Manage destinations.", NOTICE_MS)
+            return
+        dest = self.destinations[index]
+        problem = dest.problem()
+        if problem:
+            self.toast(f"Can't use “{dest.label}”: {problem}.", NOTICE_MS)
+            return
+        paths = list(dict.fromkeys(p for p in paths if p and "://" not in p))
+        notes = [f"{os.path.basename(p)} is already in “{dest.label}”."
+                 for p in paths if fileops.same_folder(p, dest.path)]
+        paths = [p for p in paths if not fileops.same_folder(p, dest.path)]
+        notes += [f"{os.path.basename(p)}: the file is gone." for p in paths
+                  if not os.path.isfile(fileops.long_path(p))]
+        paths = [p for p in paths if os.path.isfile(fileops.long_path(p))]
+        if not paths:
+            self.toast("\n".join(notes) or "Nothing to move.", NOTICE_MS)
+            return
+        verb = "Copy" if copy else "Move"
+        if len(paths) > trash.BATCH_CONFIRM:
+            answer = QMessageBox.question(
+                self, f"{verb} files", f"{verb} {len(paths)} files to “{dest.label}”?\n\n"
+                f"{dest.path}", QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel)
+            if answer != QMessageBox.Yes:
+                return
+        policies, every = {}, None
+        clashes = [p for p in paths if os.path.exists(fileops.long_path(
+            os.path.join(dest.path, os.path.basename(p))))]
+        for n, p in enumerate(clashes):
+            if every is None:
+                policy, apply_all = sendto.ask_collision(self, os.path.basename(p), dest.path,
+                                                         more=n < len(clashes) - 1)
+                if policy is None:
+                    return
+                if apply_all:
+                    every = policy
+            policies[p] = every or policy
+        states = [] if copy else self.canvas.remove_tiles(self._tiles_showing(paths))
+        options = (self.cfg.move_sidecars, self.cfg.verify_mb * 1024 * 1024)
+        folder = dest.path
+        tasks = [(os.path.basename(p),
+                  lambda progress, p=p: fileops.send(p, folder, copy,
+                                                     policies.get(p, fileops.KEEP_BOTH),
+                                                     options[0], progress, options[1]))
+                 for p in paths]
+        self._run_job(tasks, "Copying" if copy else "Moving",
+                      lambda results: self._send_done(paths, results, states, dest, copy, notes))
+
+    def _tiles_showing(self, paths) -> list[Tile]:
+        keys = {_key(p) for p in paths}
+        return [t for t in self.canvas.tiles if _key(t.entry.path) in keys]
+
+    def _run_job(self, tasks, verb: str, on_done):
+        job = self._job = sendto.Worker(tasks, self)
+        count = len(tasks)
+
+        def progress(i, n, fraction, name):
+            if job.cancelled or self._job is not job:
+                return
+            what = f"{verb} {i + 1} of {n}: {name}" if n > 1 else f"{verb} {name}"
+            self.toast(f"{what} — {int(fraction * 100)}%", 60000, action=("Cancel", job.cancel))
+
+        def done(results):
+            self._job = None
+            self._hide_toast()
+            on_done(results)
+
+        job.progress.connect(progress)
+        job.done.connect(done)
+        if count:
+            job.start()
+        else:
+            done([])
+
+    def _place_tiles(self, states, new_paths: dict, follow: bool) -> list:
+        """After files moved: tiles whose file didn't move come back where they
+        were; those whose file moved come back at the new place when ``follow``.
+        Returns the states left off the wall (undo brings them back)."""
+        back, left = [], []
+        for s in states:
+            new = new_paths.get(_key(s.entry.path))
+            if new is None:
+                back.append(s)
+            elif follow:
+                s.entry.path = new
+                back.append(s)
+            else:
+                left.append(s)
+        if back:
+            self.canvas.restore_tiles(back)
+        return left
+
+    def _send_done(self, paths, results, states, dest, copy, notes):
+        moves, failed, skipped = [], [], []
+        for p, r in zip(paths, results):
+            if isinstance(r, fileops.Result):
+                moves.append(destinations.Move(r.source, r.target, copy, r.copied,
+                                               [list(s) for s in r.sidecars]))
+            elif r is None:
+                skipped.append(p)
+            else:
+                failed.append((p, r))
+        new_paths = {_key(m.source): m.target for m in moves}
+        left = self._place_tiles(states, new_paths, self.cfg.after_move == "keep")
+        verb = "Copied" if copy else "Moved"
+        lines = []
+        if moves:
+            self.recent_moves = destinations.add_recent(self.recent_moves, moves)
+            destinations.save_recent(self.recent_moves)
+            n = len(moves)
+            label = (f"{verb} “{os.path.basename(moves[0].source)}” to {dest.label}" if n == 1
+                     else f"{verb} {n} files to {dest.label}")
+            self._keep_states(moves, left)
+            self.history.push(Step(label, lambda: self._undo_moves(moves),
+                                   lambda: self._redo_moves(moves)))
+            lines.append(label + ".")
+        if skipped:
+            lines.append(f"Skipped {len(skipped)} (a file of that name is there).")
+        lines += notes
+        cancelled = [p for p, why in failed if why == "cancelled"]
+        if cancelled:
+            lines.append(f"Cancelled: {len(cancelled)} file{'s' * (len(cancelled) != 1)} "
+                         f"not {verb.lower()} (left where {'they were' if len(cancelled) > 1 else 'it was'}).")
+        lines += [f"Not {verb.lower()}: {os.path.basename(p)}: {why}" for p, why in failed
+                  if why != "cancelled"]
+        self.toast("\n".join(lines), NOTICE_MS, action=("Undo", self.undo) if moves else None)
+
+    @staticmethod
+    def _keep_states(moves, states):
+        """Each move holds the tiles that closed with it (undo brings them back,
+        from the history or from Recent moves)."""
+        for m in moves:
+            m.closed_tiles = [s for s in states if _key(s.entry.path) == _key(m.source)]
+
+    def _undo_moves(self, moves):
+        """Put moved files back (copies go to the Recycle Bin), and their tiles."""
+        if self._job is not None:
+            self.toast("Wait for the files being moved first.", 2500)
+            return
+        moves = [m for m in moves if not m.undone]
+        if not moves:
+            self.toast("Already undone.", 2500)
+            return
+        # Tiles playing a moved file at its new place close, then come back at the old.
+        moved_targets = [m.target for m in moves if not m.copy]
+        closed = self.canvas.remove_tiles(self._tiles_showing(moved_targets))
+        tasks = [(os.path.basename(m.target),
+                  lambda progress, m=m: fileops.undo(m.source, m.target, m.copy, m.sidecars))
+                 for m in moves]
+
+        def done(results):
+            ok = [m for m, r in zip(moves, results) if not isinstance(r, str)]
+            bad = [(m, r) for m, r in zip(moves, results) if isinstance(r, str)]
+            for m in ok:
+                m.undone = True
+            destinations.save_recent(self.recent_moves)
+            back_paths = {_key(m.target): m.source for m in ok}
+            self._place_tiles(closed, back_paths, True)
+            states = [s for m in ok for s in getattr(m, "closed_tiles", [])]
+            for m in ok:
+                m.closed_tiles = []
+            if states:
+                self.canvas.restore_tiles(states)
+            lines = [f"Put back {len(ok)} file{'s' * (len(ok) != 1)}."] if ok else []
+            lines += [f"Couldn't undo {os.path.basename(m.target)}: {why}" for m, why in bad]
+            self.toast("\n".join(lines), NOTICE_MS)
+
+        self._run_job(tasks, "Putting back", done)
+
+    def _redo_moves(self, moves):
+        if self._job is not None:
+            self.toast("Wait for the files being moved first.", 2500)
+            return
+        moves = [m for m in moves if m.undone]
+        if not moves:
+            return
+        closed = self.canvas.remove_tiles(self._tiles_showing(
+            [m.source for m in moves if not m.copy]))
+        tasks = [(os.path.basename(m.source),
+                  lambda progress, m=m: fileops.redo(m.source, m.target, m.copy, m.sidecars,
+                                                     progress))
+                 for m in moves]
+
+        def done(results):
+            ok = [m for m, r in zip(moves, results) if not isinstance(r, str)]
+            for m in ok:
+                m.undone = False
+            destinations.save_recent(self.recent_moves)
+            left = self._place_tiles(closed, {_key(m.source): m.target for m in ok},
+                                     self.cfg.after_move == "keep")
+            self._keep_states(ok, left)
+            lines = [f"Moved {len(ok)} file{'s' * (len(ok) != 1)} again."] if ok else []
+            lines += [f"Couldn't redo {os.path.basename(m.source)}: {why}"
+                      for m, why in zip(moves, results) if isinstance(why, str)]
+            self.toast("\n".join(lines), NOTICE_MS)
+
+        self._run_job(tasks, "Moving", done)
 
     # --- drag and drop ------------------------------------------------------
 
@@ -1128,6 +1425,7 @@ class MainWindow(QMainWindow):
         self.canvas.set_all_end_action(self.cfg.end_action)
         self.canvas.set_solo_audio(self.cfg.solo_audio)
         self._sync_disk_delete()
+        self._sync_send()
         self.canvas.apply_look()
         if self.canvas.solo is not None and not self._paused_by_minimize:
             self.canvas.resume_after_minimize()  # "pause others while focused" may have changed
@@ -1411,11 +1709,18 @@ class MainWindow(QMainWindow):
             "window", fullscreen=full and not self._forced_fullscreen,
             geometry=bytes((geometry or self.saveGeometry()).toBase64()).decode("ascii"))
         self._remember_library_width()
+        if self._job is not None:  # a copy in progress: stop it cleanly (the original stays)
+            self._job.cancel()
+            self._job.wait(10)
         self.cfg.save()
         self.save_session()
         self.sidebar.shutdown()
         self.canvas.shutdown()
         super().closeEvent(event)
+
+
+def _key(path: str) -> str:
+    return os.path.normcase(os.path.abspath(path))
 
 
 def _copy(text: str):

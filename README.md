@@ -38,6 +38,9 @@ or at 60 fps.
 - **Random start times** so similar videos don't play in sync, or **sync
   them all** to one video.
 - **Loop, next file in the folder, or a random file** when a video ends.
+- **Sort as you watch.** Move or copy the file you're watching to one of your
+  folders with one key or click, safely (nothing is overwritten, moves to
+  another drive are checked before the original goes) and undoable.
 - **Playlists** that remember positions, sizes and the layout. Opens
   GridPlayer `.gpls` and VLC `.m3u` playlists.
 - **Free and open source.** No ads, no account, works offline.
@@ -85,7 +88,10 @@ Prefer to run it from source? See the [technical notes](docs/TECHNICAL.md).
 2. Point at a video and turn the mouse wheel to zoom in where you point;
    hold the middle button to move around. Drag left or right to scrub.
 3. Press **Alt+1–5** to switch layouts. Alt+drag a video onto another to swap them.
-4. Press **Ctrl+S** to save everything as a playlist.
+4. Sort files into folders: set up destinations in **Edit > Move to > Manage
+   destinations**, then press **Ctrl+1–9** (or click a destination on the video's
+   bar) to move the file there. **Ctrl+Z** puts it back.
+5. Press **Ctrl+S** to save everything as a playlist.
 
 Right-click anywhere for all options.
 
@@ -111,6 +117,7 @@ Right-click anywhere for all options.
 | Ctrl+Z, Ctrl+Shift+Z | undo, redo closing tiles |
 | Ctrl+click, Shift+click, Ctrl+A, Esc | select tiles, select all, clear selection |
 | Ctrl+Shift+Del, "Clear all" in the footer | close every tile (asks above 3; undoable) |
+| Ctrl+1–9, Ctrl+Shift+1–9 | move, copy the file to destination 1–9 (undo with Ctrl+Z) |
 | Shift+Del | send the file to the Recycle Bin (only if turned on in Settings; always asks) |
 | Alt+1–5, B, R, C, [ ] | layout, tile sizes, reshuffle, crop, gap |
 | F11 or F, F10, Ctrl+T, H | full screen, maximize, always on top, stats |

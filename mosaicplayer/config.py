@@ -150,9 +150,15 @@ class Config:
 
     # Interface
     titles: str = "hover"  # never / hover / always
-    remember_zoom: bool = False
+    remember_zoom: bool = False  # plan 2.9: zoom and pan per file, kept in settings.json
     # Plan 2.10 B: "Delete file" commands (to the Recycle Bin only). Off: none show.
-    allow_disk_delete: bool = False  # plan 2.9: zoom and pan per file, kept in settings.json
+    allow_disk_delete: bool = False
+    # Plan 2.11: sending files to destination folders (the folders themselves are
+    # in settings.json's "destinations" section).
+    send_chips: bool = True  # the first 3 destinations as buttons on the tile's bar
+    after_move: str = "remove"  # remove the tile, or "keep" it playing from the new place
+    move_sidecars: bool = False  # subtitles etc. with the same name go along
+    verify_mb: int = 2048  # checksum copies across drives up to this size
     hide_cursor_ms: int = 2500
     stay_on_top: bool = False
     show_menubar: bool = True
