@@ -57,7 +57,7 @@ class TileState:
 
 ZOOM_MEMORY_LIMIT = 2000  # files whose zoom is remembered (oldest forgotten first)
 ZOOM_BADGE_S = 1.5  # the "250%" badge stays this long after a change
-MAX_TILES = 6  # the wall never holds more (decided 2026-11-20, see PROGRESS.md)
+MAX_TILES = 8  # the wall never holds more (6 decided 2026-11-20; 8 asked for 2026-12-11)
 ACCENT = QColor(76, 141, 255)  # the plan's single blue accent (#4C8DFF)
 
 
@@ -84,6 +84,7 @@ class Canvas(QOpenGLWidget):
         self._frame_times: list[float] = []
         self._press: tuple[QPointF, Tile] | None = None
         self._dragging = False
+        self._press_on_title = False  # the press was on a tile's title (drag to swap)
         # What a left-drag does (plan 2.9): "scrub" a video, "swap" with Alt, or "none".
         self._press_mode = "none"
         self._scrub: dict | None = None  # tile, start, target, x0, width, wheel
@@ -591,6 +592,8 @@ class Canvas(QOpenGLWidget):
         c = self.cfg
         gap = c.gap * dpr
         mode = "grid" if len(tiles) == 1 else c.layout_mode
+        if mode in ("grid", "rows", "columns") and any(w != 1.0 for w in weights):
+            mode = "puzzle"  # a tile made bigger or smaller: lay out by size
         if mode == "grid":
             result = grid_layout(aspects, w, h, gap)
         elif mode == "fixed-grid":
@@ -746,6 +749,8 @@ class Canvas(QOpenGLWidget):
                     released.append(written)
                 target = QRectF(round(shown.x), round(shown.y), round(shown.w), round(shown.h))
                 transform = QOpenGLTextureBlitter.targetTransform(target, viewport)
+                if tile.entry.flip:
+                    transform.scale(-1.0, 1.0)  # mirrored about the tile's middle
                 blitter.blit(fbo.texture(), transform, QOpenGLTextureBlitter.OriginTopLeft)
                 tile.target.reading = True
                 drawn.append((tile.target, fbo))
@@ -916,7 +921,7 @@ class Canvas(QOpenGLWidget):
             p.setFont(font)
             text = f"{zoommath.percent(tile.zoom)}%"
             w = p.fontMetrics().horizontalAdvance(text) + 16
-            top = r.top() + (hoverbar.BAR_H + 2 * hoverbar.INSET + 4 if tile is bar_tile else 10)
+            top = r.top() + 10
             box = QRectF(r.left() + 10, top, w, 24)
             p.setPen(Qt.NoPen)
             p.setBrush(QColor(16, 16, 18, 200))
@@ -927,29 +932,46 @@ class Canvas(QOpenGLWidget):
         if not self._badge_live():
             self._sync_overlay_timer()
 
-    def _paint_scrub(self, p: QPainter):
-        """The large time readout in the middle of a tile while scrubbing."""
+    def scrub_marks(self) -> tuple[QRectF, QRectF, str] | None:
+        """While drag-scrubbing: (progress line, time chip, chip text). Both sit on
+        the picture's bottom edge; nothing covers the middle of the video."""
+        if self._scrub is None:
+            return None
         tile = self._scrub["tile"]
         r = self._rect_of(tile)
         if r is None or tile not in self.tiles:
-            return
+            return None
+        vr = self.video_rect(tile)
+        pic = r if vr is None else vr.intersected(r)
         _, dur = tile.progress()
         target = self._scrub["target"]
-        arrow = ">>" if target >= self._scrub["start"] else "<<"
-        text = f"{arrow} {zoommath.clock(target)} / {zoommath.clock(dur)}"
-        font = QFont(self.font())
-        font.setPointSizeF(18 if r.width() > 320 else 13)
-        font.setBold(True)
+        text = f"{zoommath.clock(target)} / {zoommath.clock(dur)}"
+        line = QRectF(pic.left(), pic.bottom() - 3, pic.width(), 3)
+        metrics = QFontMetricsF(self._overlay_font())
+        w = min(metrics.horizontalAdvance(text) + 16, pic.width() - 8)
+        chip = QRectF(pic.left() + 8, line.top() - 8 - (metrics.height() + 8), w,
+                      metrics.height() + 8)
+        return line, chip, text
+
+    def _paint_scrub(self, p: QPainter):
+        marks = self.scrub_marks()
+        if marks is None:
+            return
+        line, chip, text = marks
+        tile = self._scrub["tile"]
+        _, dur = tile.progress()
+        fraction = max(0.0, min(self._scrub["target"] / dur, 1.0)) if dur else 0.0
         p.save()
-        p.setFont(font)
-        w = min(p.fontMetrics().horizontalAdvance(text) + 36, r.width() - 8)
-        h = p.fontMetrics().height() + 18
-        box = QRectF(r.center().x() - w / 2, r.center().y() - h / 2, w, h)
         p.setPen(Qt.NoPen)
-        p.setBrush(QColor(16, 16, 18, 210))
-        p.drawRoundedRect(box, 10, 10)
+        p.setBrush(QColor(255, 255, 255, 60))
+        p.drawRect(line)
+        p.setBrush(ACCENT)
+        p.drawRect(QRectF(line.left(), line.top(), line.width() * fraction, line.height()))
+        p.setBrush(QColor(16, 16, 18, 200))
+        p.drawRoundedRect(chip, 7, 7)
+        p.setFont(self._overlay_font())
         p.setPen(QColor(245, 245, 247))
-        p.drawText(box, Qt.AlignCenter, text)
+        p.drawText(chip, Qt.AlignCenter, text)
         p.restore()
 
     def _paint_target(self, p: QPainter, tile: Tile | None, label: str):
@@ -1202,14 +1224,20 @@ class Canvas(QOpenGLWidget):
         r = self._rect_of(tile)
         if r is None or tile.error:
             return None
-        chips = ()
-        if self.chips and "://" not in tile.entry.path:
-            fm = QFontMetricsF(self._overlay_font())
-            chips = [(label, color, fm.horizontalAdvance(label)) for label, color in self.chips]
-        return hoverbar.layout_bars(r, tile.entry.kind, self._time_width(), zoomed=tile.zoomed,
-                                    chips=chips,
-                                    move=self.move_menu_handler is not None
-                                    and "://" not in tile.entry.path)
+        return hoverbar.layout_bars(self._bars_frame(tile, r), tile.entry.kind,
+                                    self._time_width(), zoomed=tile.zoomed)
+
+    def _bars_frame(self, tile: Tile, r: QRectF) -> QRectF:
+        """The pill sits over the bottom centre of the picture (not the letterbox)."""
+        vr = self.video_rect(tile)
+        picture = r if vr is None else vr.intersected(r)
+        return r if picture.isEmpty() else picture
+
+    def _tile_under(self, pos: QPointF) -> Tile | None:
+        """The tile under the mouse; on the shown bars, theirs (they can lie over
+        a neighbouring tile)."""
+        live = self._live_bars(pos)
+        return live[0] if live is not None else self.tile_at(pos)
 
     def _time_width(self) -> float:
         return QFontMetricsF(self._overlay_font()).horizontalAdvance("00:00") + 4
@@ -1272,6 +1300,8 @@ class Canvas(QOpenGLWidget):
     def _bar_hover(self, pos: QPointF, global_pos):
         live = self._live_bars(pos)
         hot = live[1].control_at(pos) if live else None
+        if live is not None and self._on_title(live[1], pos):
+            self.setCursor(Qt.OpenHandCursor)  # drag to rearrange
         if hot != self._bar_hot:
             self._bar_hot = hot
             tip = hoverbar.tip_for(hot, live[0], self.solo is live[0]) if live else ""
@@ -1287,8 +1317,21 @@ class Canvas(QOpenGLWidget):
                 QToolTip.hideText()
             self.update()
 
+    def _on_title(self, bars: hoverbar.Bars, pos: QPointF) -> bool:
+        """On the pill's grip, or the pill between controls: a handle to drag the tile."""
+        return bars.contains(pos) and bars.control_at(pos) in (None, "grip")
+
     def _bar_press(self, tile: Tile, bars: hoverbar.Bars, pos: QPointF, mods=Qt.NoModifier):
         name = bars.control_at(pos)
+        if self._on_title(bars, pos):
+            # Drag the title onto another tile to swap them (like Alt+drag);
+            # a click there does nothing.
+            self._press = (pos, tile)
+            self._dragging = False
+            self._press_mode = "swap"
+            self._press_on_title = True
+            self.setCursor(Qt.ClosedHandCursor)
+            return
         if name == "play":
             tile.toggle_pause()
         elif name in ("prev", "next"):
@@ -1378,7 +1421,7 @@ class Canvas(QOpenGLWidget):
             elif self._press_mode == "scrub":
                 self._scrub_to(pos.x())
                 return  # the bars stay hidden and the tile under the mouse doesn't change
-        tile = self.tile_at(pos)
+        tile = self._tile_under(pos)
         if tile is not None:
             self.last_hovered = tile
             self.show_bar(tile)
@@ -1421,7 +1464,7 @@ class Canvas(QOpenGLWidget):
 
     def mousePressEvent(self, event):
         pos = event.position()
-        tile = self.tile_at(pos)
+        tile = self._tile_under(pos)
         if self.pick is None and event.button() == Qt.LeftButton:
             live = self._live_bars(pos)
             if live is not None:
@@ -1489,8 +1532,9 @@ class Canvas(QOpenGLWidget):
             elif self._press_mode == "scrub":
                 self._finish_scrub()
             self.unsetCursor()
-        elif target is source:
+        elif target is source and not self._press_on_title:
             source.toggle_pause()
+        self._press_on_title = False
         self._press = None
         self._press_mode = "none"
         self._dragging = False
@@ -1545,13 +1589,14 @@ class Canvas(QOpenGLWidget):
             self.set_solo(None if self.solo else tile)
 
     def wheelEvent(self, event):
-        """Wheel zooms toward the cursor; a sideways swipe scrubs (plan 2.9).
-
-        Over the hover bars the wheel works the control under it (volume, seek)
-        and never zooms. Shift+wheel seeks, Alt+wheel resizes a puzzle tile.
+        """The wheel makes the tile under the mouse bigger or smaller on the wall
+        (the others move around it; the whole picture always shows). Ctrl+wheel
+        magnifies inside the tile toward the cursor (plan 2.9); a sideways swipe
+        scrubs. Over the hover bars the wheel works the control under it (volume,
+        seek). Shift+wheel seeks.
         """
         pos = event.position()
-        tile = self.tile_at(pos)
+        tile = self._tile_under(pos)
         if tile is None:
             return
         mods = event.modifiers()
@@ -1559,22 +1604,22 @@ class Canvas(QOpenGLWidget):
         live = self._live_bars(pos)
         if live is not None:
             control = live[1].control_at(pos)
-            action = {"volume": "volume", "seek": "seek"}.get(control)
+            action = {"volume": "volume", "mute": "volume", "seek": "seek"}.get(control)
             if action is None:
                 return  # elsewhere on the bars the wheel does nothing
-        elif mods & Qt.AltModifier:
-            action = "size"
         elif mods & Qt.ShiftModifier:
             action = "seek"
-        elif dx and abs(dx) > abs(dy):
+        elif dx and abs(dx) > abs(dy) and not mods & Qt.AltModifier:
             self._wheel_scrub(tile, event)
             return
-        else:
-            # Smooth: touchpads and fine wheels zoom a little per event.
+        elif mods & Qt.ControlModifier:
+            # Smooth: touchpads and fine wheels magnify a little per event.
             if dy:
                 tile.zoom_at(dy / 120 * zoommath.WHEEL_STEP, *self._fractions(tile, pos))
                 self._zoom_changed(tile)
             return
+        else:
+            action = "size"  # plain wheel (and Alt+wheel, as before)
         self.show_bar(tile)
         # Touchpads and high-resolution wheels send many small deltas per notch
         # (often 15 of the usual 120); act once per full notch, not per event.
@@ -1616,9 +1661,16 @@ class Canvas(QOpenGLWidget):
 
     # --- commands -----------------------------------------------------------
 
+    def sized_layout(self) -> bool:
+        """The puzzle places the tiles: chosen, or because a tile was made bigger
+        or smaller in the grid, rows or columns layout."""
+        mode = self.cfg.layout_mode
+        return mode == "puzzle" or (mode in ("grid", "rows", "columns") and any(
+            t.entry.size_weight != 1.0 for t in self.tiles))
+
     def swap(self, a: Tile, b: Tile):
         """Swap two videos' places in the playlist order and the layout."""
-        if self.cfg.layout_mode == "puzzle":
+        if self.sized_layout():
             # The puzzle picks positions itself, so a swap trades slots in the
             # current arrangement. That only looks right for similar shapes.
             if max(a.aspect, b.aspect) / min(a.aspect, b.aspect) > 1.3:
@@ -1638,7 +1690,7 @@ class Canvas(QOpenGLWidget):
         self.schedule_relayout()
 
     def resize_tile(self, tile: Tile, steps: int):
-        """Make a video bigger (steps > 0) or smaller in puzzle layouts."""
+        """Make a video bigger (steps > 0) or smaller on the wall."""
         current = tile.entry.size_weight
         index = min(range(len(SIZE_STEPS)), key=lambda i: abs(SIZE_STEPS[i] - current))
         index = max(0, min(index + steps, len(SIZE_STEPS) - 1))
@@ -1656,8 +1708,8 @@ class Canvas(QOpenGLWidget):
         if tile.entry.size_weight == weight:
             return
         tile.entry.size_weight = weight
-        if self.cfg.layout_mode != "puzzle":
-            self.message.emit("Video sizes apply in the puzzle layout (key 1)")
+        if self.cfg.layout_mode == "fixed-grid":
+            self.message.emit("The fixed grid keeps every cell the same size")
             return
         self.message.emit(f"{tile.title}: size ×{weight:g}")
         self.schedule_relayout()

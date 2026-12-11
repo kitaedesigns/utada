@@ -169,6 +169,24 @@ def test_v5_moves_to_zero_copy_with_an_automatic_api(isolated_settings):
     assert (Config.load().decoder_mode, Config.load().hwdec_api) == ("cpu", "vulkan")
 
 
+def test_v6_new_tiles_are_heard(isolated_settings):
+    assert Config().autoplay_audio == "all"
+    _store(autoplay_audio="first", config_version=5)  # the old default
+    assert Config.load().autoplay_audio == "all"
+    _store(autoplay_audio="none", config_version=5)  # a deliberate choice stays
+    assert Config.load().autoplay_audio == "none"
+    _store(autoplay_audio="first", config_version=6)  # chosen after the change: kept
+    assert Config.load().autoplay_audio == "first"
+
+
+def test_v7_library_widens_by_the_folder_tree(isolated_settings):
+    _store(library_width=300, config_version=6)  # the files column was 300 wide
+    cfg = Config.load()
+    assert cfg.library_width == 300 + cfg.library_tree_width and cfg.library_tree_open
+    _store(library_width=700, config_version=7)
+    assert Config.load().library_width == 700
+
+
 def test_decoder_policy_picks_zero_copy_only_where_opengl_takes_it(monkeypatch):
     import pytest
     import sys

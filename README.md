@@ -27,14 +27,22 @@ or at 60 fps.
 
 ## Features
 
-- **Many videos, smooth playback.** 60+ videos at once on a regular gaming
-  PC, using the graphics card where it helps.
+- **Up to 8 videos at once, smooth.** Every video decodes on the graphics card.
+  New videos start playing with sound; one button in the footer pauses or plays
+  them all, next to the master volume.
 - **Automatic puzzle layout.** Vertical (phone) and horizontal videos fit
   together with almost no gaps. Choose equal sizes, balanced, or fill every
   pixel, or switch to rows, columns or a classic grid.
-- **Make any video bigger or smaller.** The others move around it.
-- **Drag to swap, double-click to focus** one video full screen, then come
-  back to the exact same arrangement.
+- **Make any video bigger or smaller** with the mouse wheel. The others move
+  around it.
+- **Drag a video by its grip to swap it with another, double-click to focus** one
+  video full screen, then come back to the exact same arrangement. The
+  controls are one small bar at the bottom of the picture.
+- **Right-click ring:** move the file to one of your folders, tag it, rotate or
+  flip it, or open it in LosslessCut. "More" in the middle has every option.
+- **Browse mode** (the switch at the top, or Ctrl+E): big thumbnails on the
+  left, the file you pick plays on the right. Hover a video's thumbnail to
+  scrub through it.
 - **Random start times** so similar videos don't play in sync, or **sync
   them all** to one video.
 - **Loop, Next or Stop** when a file ends: Next plays through the folder in the
@@ -46,6 +54,10 @@ or at 60 fps.
   `2025`, `best-of`), browse by tag, filter by tags, and keep playlists: one
   file can be in many. Smart playlists follow a tag rule such as
   `keynote AND 2025`. Tags and playlists follow files you move with the app.
+- **Ctrl+K finds anything:** files by name (in any word order, typo-tolerant,
+  accents ignored), tags (`#keynote`), playlists, folders and every command.
+- **A library that's easy on the eyes:** dark throughout, folder icons, and
+  favorite folders (click the star).
 - **Wall layouts** that remember positions, sizes and the layout. Opens
   GridPlayer `.gpls` and VLC `.m3u` files.
 - **Free and open source.** No ads, no account, works offline.
@@ -90,20 +102,22 @@ Prefer to run it from source? See the [technical notes](docs/TECHNICAL.md).
 ## How to use
 
 1. Drag videos or a whole folder onto the window (or press **Ctrl+O**).
-2. Point at a video and turn the mouse wheel to zoom in where you point;
-   hold the middle button to move around. Drag left or right to scrub.
+2. Point at a video and turn the mouse wheel to make it bigger or smaller;
+   Ctrl+wheel zooms in where you point, and the middle button moves around.
+   Drag left or right to scrub.
 3. Press **Alt+1–5** to switch layouts. Alt+drag a video onto another to swap them.
 4. Sort files into folders: set up destinations in **Edit > Move to > Manage
-   destinations**, then press **Ctrl+1–9** (or click a destination on the video's
-   bar) to move the file there. **Ctrl+Z** puts it back. With the tile in **Next**
-   mode (the mode button on its bar, or "All" in the footer), the next file in
+   destinations**, then press **Ctrl+1–9** (or right-click the video and pick a
+   destination in the ring) to move the file there. **Ctrl+Z** puts it back. With the tile in **Next**
+   mode ("All" in the footer, or the Playback menu), the next file in
    the folder shows at once, so you can sort a folder one key at a time.
 5. Press **T** to tag the file you're watching (or the files selected in the
    library), **Ctrl+P** to add it to a playlist. Your playlists and tags are in
    the library on the left; click one to see its files.
 6. Press **Ctrl+S** to save the whole wall (layout, volumes, positions).
 
-Right-click anywhere for all options.
+Right-click a video for the ring of main actions; Shift+right-click (or "More"
+in the middle of the ring) for all options.
 
 <details>
 <summary><b>All keyboard and mouse shortcuts</b></summary>
@@ -111,29 +125,33 @@ Right-click anywhere for all options.
 | | |
 |---|---|
 | Click / double-click | pause one video / show it full screen |
-| Mouse wheel, +, − | zoom in or out where the mouse points |
+| Mouse wheel | make the video bigger or smaller (the others move around it) |
+| Ctrl+wheel, +, − | zoom in or out where the mouse points |
 | Middle-drag, Shift+arrows | move around a zoomed video |
 | 0 or Z, 1 | back to fit, 100 % (one video pixel per screen pixel) |
 | Drag a video left or right | scrub forward or back (a sideways touchpad swipe too) |
 | ← →, Shift+wheel | jump 5 s back or forward |
-| Alt+drag a video onto another | swap them |
+| Drag a video's grip (the dots on its bar, or Alt+drag the video) onto another | swap them |
+| Right-click, Shift+right-click | the ring (move, tags, rotate, flip, LosslessCut, close), the full menu |
+| Ctrl+E, the switch at the top | Playback (the wall) or Browse (big thumbnails, preview on the right) |
 | Alt++, Alt+−, Alt+0, Alt+wheel | bigger, smaller, normal size (puzzle layouts) |
 | Space, M, ↑ ↓ | pause, mute, volume of the current tile |
-| Shift+Space, Shift+M | pause all, mute all |
+| Shift+Space (or the round button in the footer), Shift+M | pause or play all, mute all |
 | Ctrl+↑ ↓, Ctrl+M, Ctrl+Shift+M | master volume, master mute, hear only the current tile |
 | S, Y, Home | random times, sync all to this video, restart all |
 | PageDown or N, PageUp or P | next, previous file in the folder (library sort order) |
-| Del or Backspace, the X on a tile | close it (or the selected tiles) |
+| Del or Backspace, Close in the ring | close it (or the selected tiles) |
 | Ctrl+Z, Ctrl+Shift+Z | undo, redo closing tiles |
 | Ctrl+click, Shift+click, Ctrl+A, Esc | select tiles, select all, clear selection |
-| Ctrl+Shift+Del, "Clear all" in the footer | close every tile (asks above 3; undoable) |
+| Ctrl+Shift+Del, "Close all" at the bottom right | close every tile (asks above 3; undoable) |
 | Ctrl+1–9, Ctrl+Shift+1–9 | move, copy the file to destination 1–9 (undo with Ctrl+Z) |
 | T, Ctrl+P | tags of the file (or the selected files), add to a playlist |
 | Del in a playlist (library) | take the file out of the playlist (the file stays) |
 | Shift+Del | send the file to the Recycle Bin (only if turned on in Settings; always asks) |
 | Alt+1–5, B, R, C, [ ] | layout, tile sizes, reshuffle, crop, gap |
 | F11 or F, F10, Ctrl+T, F3 or H | full screen, maximize, always on top, diagnostics |
-| Ctrl+B, Ctrl+Shift+G, Ctrl+Shift+L | library on/off, thumbnails, details |
+| Ctrl+K or Ctrl+F | search files, tags (#tag), playlists, folders, commands; Enter adds a file, Ctrl+Enter shows it in the library |
+| Ctrl+B, Ctrl+Shift+G, Ctrl+Shift+L | library on/off, thumbnails, details (drag column headings to reorder them) |
 | Double-click or Enter in the library | add the selected files to the wall |
 | Ctrl+O, Ctrl+Shift+O, Ctrl+L | open videos, folder, wall layout |
 | Ctrl+N, Ctrl+S, Ctrl+Shift+S | new, save wall layout, save as |

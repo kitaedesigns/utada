@@ -211,9 +211,9 @@ def _have_mpv():
 
 @pytest.mark.skipif(not shutil.which("ffmpeg") or not _have_mpv(), reason="needs ffmpeg and libmpv")
 def test_service_makes_thumbnails_once(tmp_path):
-    from PySide6.QtCore import QCoreApplication
+    from PySide6.QtWidgets import QApplication
     from mosaicplayer.thumbs import ThumbService
-    app = QCoreApplication.instance() or QCoreApplication([])
+    app = QApplication.instance() or QApplication([])  # (a full one: later files make widgets)
     media = tmp_path / "media"
     media.mkdir()
     for name, args in (("clip.mp4", ["-t", "3", "-c:v", "libx264", "-pix_fmt", "yuv420p"]),

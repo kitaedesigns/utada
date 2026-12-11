@@ -39,6 +39,7 @@ DEFAULT_CAP_MB = 1024
 JOB_TIMEOUT_S = 10.0
 TRIM_EVERY = 100  # new thumbnails between checks of the size cap
 MAX_PENDING = 400  # older requests (scrolled past) are dropped beyond this
+STRIP_N = 8  # hover preview (2.14): frames across a video, made when it is hovered
 FAILED = -1  # index "thumb" value: no thumbnail can be made (corrupt file)
 _cache_dir_override: str | None = None
 
@@ -90,6 +91,10 @@ class ThumbCache:
 
     def jpg_path(self, key: str) -> str:
         return os.path.join(self.folder, key[:2], key + ".jpg")
+
+    def strip_path(self, key: str, i: int) -> str:
+        """Frame ``i`` of the hover filmstrip, next to the thumbnail (trimmed with it)."""
+        return self.jpg_path(key)[:-4] + f".s{i}.jpg"
 
     def lookup(self, key: str):
         """(duration, width, height, thumb) or None if the file was never seen."""
@@ -163,10 +168,11 @@ class ThumbCache:
         for key, nbytes in rows:
             if total <= goal:
                 break
-            try:
-                os.remove(self.jpg_path(key))
-            except OSError:
-                pass
+            for path in [self.jpg_path(key)] + [self.strip_path(key, i) for i in range(STRIP_N)]:
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
             with self._lock:
                 self._db.execute("UPDATE items SET thumb=0, bytes=0 WHERE key=?", (key,))
             total -= nbytes
@@ -320,6 +326,7 @@ class ThumbService(QObject):
 
     thumb_ready = Signal(str, object)  # key, QImage (None if none can be made)
     info_ready = Signal(str, object)  # key, (duration, width, height)
+    strip_frame = Signal(str, int, object)  # key, frame index, QImage (None: can't)
 
     def __init__(self, cache: ThumbCache | None = None, workers=3, parent=None):
         super().__init__(parent)
@@ -329,12 +336,14 @@ class ThumbService(QObject):
         self._thumb_jobs: dict[str, tuple] = {}  # key -> (path, kind); insertion = age
         self._info_jobs: dict[str, str] = {}
         self._busy: set[str] = set()
+        self._strip_job: tuple | None = None  # (key, path): only the hovered file
         self._stop = False
         self.made = 0  # thumbnails generated (not read from the cache), for tests
         self.probed = 0
         self._threads = [threading.Thread(target=self._thumb_loop, name=f"thumbs-{i}", daemon=True)
                          for i in range(workers)]
         self._threads.append(threading.Thread(target=self._info_loop, name="probe", daemon=True))
+        self._threads.append(threading.Thread(target=self._strip_loop, name="strip", daemon=True))
         for t in self._threads:
             t.start()
 
@@ -359,6 +368,13 @@ class ThumbService(QObject):
                 self._info_jobs[key] = path
             else:  # behind everything else (a whole folder for sorting)
                 self._info_jobs = {key: path, **self._info_jobs}
+            self._lock.notify_all()
+
+    def request_strip(self, key: str, path: str):
+        """Make the hover filmstrip of ``path`` (STRIP_N frames), replacing any
+        unfinished one: only the file under the mouse is worth the work."""
+        with self._lock:
+            self._strip_job = (key, path)
             self._lock.notify_all()
 
     def cancel_all(self):
@@ -460,6 +476,46 @@ class ThumbService(QObject):
                 self.thumb_ready.emit(key, None)
             finally:
                 self._done(key)
+        if worker is not None:
+            worker.close()
+
+    def _strip_loop(self):
+        worker = None
+        while True:
+            with self._lock:
+                while not self._stop and self._strip_job is None:
+                    self._lock.wait()
+                if self._stop:
+                    break
+                key, path = job = self._strip_job
+            for i in range(STRIP_N):
+                with self._lock:
+                    if self._stop or self._strip_job != job:
+                        break  # another file is hovered now
+                out = self.cache.strip_path(key, i)
+                try:
+                    if not os.path.exists(out):
+                        if worker is None:
+                            worker = _MpvWorker(thumbs=True)
+                        _info, made = worker.run(path, f"{(i + 0.5) * 100 / STRIP_N:.2f}%")
+                        if not made:
+                            self.strip_frame.emit(key, i, None)
+                            continue
+                        os.makedirs(os.path.dirname(out), exist_ok=True)
+                        os.replace(made, out)
+                    image = QImage(out)
+                    self.strip_frame.emit(key, i, None if image.isNull() else image)
+                except TimeoutError:
+                    if worker is not None:
+                        worker.close()
+                        worker = None
+                    self.strip_frame.emit(key, i, None)
+                except Exception:  # noqa: BLE001 - a bad file must not stop the thread
+                    log.exception("hover preview failed: %s", path)
+                    self.strip_frame.emit(key, i, None)
+            with self._lock:
+                if self._strip_job == job:
+                    self._strip_job = None
         if worker is not None:
             worker.close()
 

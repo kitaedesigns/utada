@@ -13,8 +13,8 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QFileDialog, QInputDialog, QL
                                QMainWindow, QMenu, QMessageBox, QPushButton, QSplitter,
                                QVBoxLayout, QWidget)
 
-from . import (APP_NAME, __version__, destinations, fileops, librarydb, sendto, settings_file,
-               tagui, trash, winmode)
+from . import (APP_NAME, __version__, browse, destinations, fileops, librarydb, sendto, settings_file,
+               losslesscut, quickopen, radial, tagui, theme, trash, winmode)
 from .canvas import MAX_TILES, Canvas
 from .undo import Step, UndoStack
 from .zoom import KEY_STEP as ZOOM_KEY_STEP
@@ -27,7 +27,7 @@ from .playlist import (GIF, IMAGE, MEDIA_EXTENSIONS, PLAYLIST_EXTENSIONS, Entry,
                        session_to_dict, write_gpls)
 from .tile import Tile
 from .settings_dialog import RELOAD_FIELDS, SettingsDialog
-from .sidebar import Sidebar
+from .sidebar import PLAYLIST as LIBRARY_PLAYLIST, TAG as LIBRARY_TAG, Sidebar
 from .thumbs import ThumbCache, ThumbService
 from .support import log_dir
 from .options import END_ACTIONS, LOOP, NEXT, STOP
@@ -38,13 +38,14 @@ HELP = f"""<h3>{APP_NAME} keys</h3><table cellspacing=4>
 <tr><td><b>M</b></td><td>mute / unmute current tile</td><td><b>Drag</b> a video</td><td>scrub (left = forward)</td></tr>
 <tr><td><b>↑ ↓</b></td><td>volume of current tile</td><td><b>Shift+Space</b>, <b>Shift+M</b></td><td>pause, mute all</td></tr>
 <tr><td><b>Ctrl+↑ ↓</b></td><td>master volume</td><td><b>Ctrl+M</b></td><td>master mute</td></tr>
-<tr><td><b>Ctrl+Shift+M</b></td><td>hear only the current tile</td><td></td><td></td></tr>
+<tr><td><b>Ctrl+Shift+M</b></td><td>hear only the current tile</td><td><b>Ctrl+K</b>, <b>Ctrl+F</b></td><td>search files, #tags, playlists, folders, commands</td></tr>
+<tr><td><b>Right-click</b>, <b>Shift+right-click</b></td><td>the ring (move, tags, rotate, flip, LosslessCut), the full menu</td><td><b>Ctrl+E</b></td><td>Playback or Browse mode</td></tr>
 <tr><td><b>PgDn</b>, <b>N</b></td><td>next file in the folder</td><td><b>PgUp</b>, <b>P</b></td><td>previous file in the folder</td></tr>
-<tr><td><b>Wheel</b></td><td>zoom toward the mouse</td><td><b>← →</b></td><td>seek current video (GIF, image: previous / next in folder)</td></tr>
+<tr><td><b>Wheel</b>, <b>Ctrl+wheel</b></td><td>tile bigger / smaller, zoom toward the mouse</td><td><b>← →</b></td><td>seek current video (GIF, image: previous / next in folder)</td></tr>
 <tr><td><b>+ / −</b></td><td>zoom in / out</td><td><b>0</b>, <b>Z</b></td><td>reset zoom (fit); <b>1</b>: 100 %</td></tr>
 <tr><td><b>Middle-drag</b>, <b>Shift+arrows</b></td><td>pan a zoomed tile</td><td><b>Shift+wheel</b></td><td>seek ±5 s</td></tr>
 <tr><td><b>Double-click</b>, <b>Enter</b></td><td>focus one video</td><td><b>Esc</b></td><td>show all / leave fullscreen</td></tr>
-<tr><td><b>Alt+drag</b> a tile</td><td>swap it with another</td><td><b>Del</b>, <b>Backspace</b></td><td>close the current (or selected) tiles</td></tr>
+<tr><td><b>Drag the grip</b>, <b>Alt+drag</b> a tile</td><td>swap it with another</td><td><b>Del</b>, <b>Backspace</b></td><td>close the current (or selected) tiles</td></tr>
 <tr><td><b>Ctrl+Z</b>, <b>Ctrl+Shift+Z</b></td><td>undo, redo closing tiles</td><td><b>Ctrl+Shift+Del</b></td><td>clear all (asks above 3)</td></tr>
 <tr><td><b>Ctrl+click</b>, <b>Shift+click</b></td><td>select tiles</td><td><b>Ctrl+A</b>, <b>Esc</b></td><td>select all, clear selection</td></tr>
 <tr><td><b>Ctrl+1</b>–<b>Ctrl+9</b></td><td>move the file to destination 1–9</td><td><b>Ctrl+Shift+1</b>–<b>9</b></td><td>copy it there</td></tr>
@@ -118,6 +119,7 @@ class MainWindow(QMainWindow):
         self._syncing_menus = False  # True while menus are updated from the settings
         self._drag_single_file = False  # what is being dragged over the window
 
+        theme.apply()  # the one dark look (plan 2.14), before the widgets are made
         self.canvas = Canvas(config, self)
         self.footer = Footer(self.canvas.master, self)
         self.footer.maximize_clicked.connect(self.toggle_maximized)
@@ -137,11 +139,22 @@ class MainWindow(QMainWindow):
         self.body = QSplitter(Qt.Horizontal)
         self.body.setChildrenCollapsible(False)
         self.body.setHandleWidth(3)
-        self.body.setStyleSheet("QSplitter::handle { background: #2a2a2c; }")
+        self.body.setStyleSheet(f"QSplitter::handle {{ background: {theme.BORDER}; }}")
         self.body.addWidget(self.sidebar)
         self.body.addWidget(self.canvas)
+        # Browse mode (2.14): the library wide on the left, one file playing here.
+        self.preview = browse.PreviewPane(config, self)
+        self.preview.hide()
+        self.preview.add_requested.connect(self.load)
+        self.preview.cut_requested.connect(self.open_in_losslesscut)
+        self.preview.canvas.message.connect(self.toast)
+        self.body.addWidget(self.preview)
         self.body.setStretchFactor(0, 0)
         self.body.setStretchFactor(1, 1)
+        self.body.setStretchFactor(2, 1)
+        self.app_mode = browse.PLAYBACK
+        self._browse_paused: list[Tile] = []  # wall tiles paused for Browse mode
+        self.sidebar.current_changed.connect(self._browse_current)
         self.body.splitterMoved.connect(self._library_resized)
         self.sidebar.setVisible(config.library_open)
         self.body.setSizes([config.library_width, 10_000])
@@ -187,6 +200,20 @@ class MainWindow(QMainWindow):
                 "The tags and playlists file was damaged, so a new one was started. "
                 f"The old one was kept as {self.library_db.recovered_from}.", 15000))
         self.footer.mode_clicked.connect(self.cycle_all_end_action)
+        self.footer.play_clicked.connect(self.toggle_play_all)
+        # Ctrl+K: search files, tags, playlists, folders and commands.
+        self.file_index = quickopen.FileIndex(self)
+        self.quick_open = quickopen.QuickOpen(self._quick_entries, self)
+        self.quick_open.activated.connect(self._quick_activated)
+        # Right-click: a ring of the main actions (moving, tags, turning the picture).
+        self.radial = radial.RadialMenu(self)
+        self.sidebar.ring_handler = self.file_ring
+        self.file_index.updated.connect(self.quick_open.refresh_entries)
+        # The footer's play/pause shows whether anything plays; tiles pause and
+        # play from many places (keys, bars, ends of clips), so it looks often.
+        self._play_state = QTimer(self, interval=250)
+        self._play_state.timeout.connect(self._sync_play_button)
+        self._play_state.start()
         self.canvas.tiles_changed.connect(
             lambda: self.footer.set_has_tiles(bool(self.canvas.tiles)))
         # The wall is saved a moment after it changes as well as on closing, so
@@ -199,14 +226,15 @@ class MainWindow(QMainWindow):
         self._toast = QLabel(self)
         self._toast.setTextFormat(Qt.PlainText)  # file names may contain "<", "&", …
         self._toast.setStyleSheet(
-            "background: rgba(0,0,0,200); color: white; padding: 10px 16px; border-radius: 6px;")
+            f"background: {theme.RAISED}; color: {theme.TEXT}; padding: 10px 16px;"
+            f" border: 1px solid {theme.BORDER}; border-radius: 10px;")
         self._toast.hide()
         # An action next to the notice ("Undo"), shown only with notices that have one.
         self._toast_action = QPushButton(self)
         self._toast_action.setCursor(Qt.PointingHandCursor)
         self._toast_action.setStyleSheet(
             "QPushButton { background: rgba(76,141,255,230); color: white; border: none;"
-            " padding: 9px 14px; border-radius: 6px; font-weight: bold; }"
+            " padding: 9px 14px; border-radius: 8px; font-weight: 600; }"
             "QPushButton:hover { background: rgb(100,160,255); }")
         self._toast_action.hide()
         self._toast_action_slot = None
@@ -224,6 +252,13 @@ class MainWindow(QMainWindow):
         QVBoxLayout(self.canvas).addWidget(self._empty)  # always fills the canvas
 
         self._build_menus()
+        # Playback | Browse, in the middle of the menu bar.
+        self.mode_switch = browse.ModeSwitch(self.menuBar())
+        self.mode_switch.changed.connect(self.set_app_mode)
+        self.menuBar().installEventFilter(self)
+        QTimer.singleShot(0, self._place_mode_switch)
+        if config.app_mode == browse.BROWSE:
+            QTimer.singleShot(0, lambda: self.set_app_mode(browse.BROWSE))
         self._apply_window_config()
         geometry = self._store.get("geometry")
         if isinstance(geometry, str) and geometry:
@@ -238,8 +273,12 @@ class MainWindow(QMainWindow):
 
     # --- menus --------------------------------------------------------------
 
-    def _act(self, menu: QMenu | None, text, slot, shortcuts=(), checkable=False, checked=False):
+    def _act(self, menu: QMenu | None, text, slot, shortcuts=(), checkable=False, checked=False,
+             icon: str | None = None):
         act = QAction(text, self)
+        if icon:  # a line icon in the menu and in Ctrl+K
+            act.setIcon(theme.icon(icon, theme.MUTED))
+            act.setProperty("icon_name", icon)
         if shortcuts:
             act.setShortcuts([QKeySequence(s) for s in shortcuts])
             # Main window only: in dialogs, Space/M/Del must reach the dialog.
@@ -288,8 +327,9 @@ class MainWindow(QMainWindow):
         m = self.file_menu = bar.addMenu("&File")
         self._act(m, "New (clear all videos)", self.close_all, ["Ctrl+N"])
         m.addSeparator()
-        self._act(m, "Open videos…", self.open_files, ["Ctrl+O"])
-        self._act(m, "Add folder (with subfolders)…", self.open_folder, ["Ctrl+Shift+O"])
+        self._act(m, "Open videos…", self.open_files, ["Ctrl+O"], icon="film")
+        self._act(m, "Add folder (with subfolders)…", self.open_folder, ["Ctrl+Shift+O"],
+                  icon="folder")
         # The wall's own file (layout, volumes, positions; GridPlayer's .gpls).
         # Playlists of files are the library's (R22): one playlist concept.
         self._act(m, "Open wall layout…", self.open_playlist, ["Ctrl+L"])
@@ -310,6 +350,8 @@ class MainWindow(QMainWindow):
         self.undo_action = self._act(m, "Undo", self.undo, ["Ctrl+Z"])
         self.redo_action = self._act(m, "Redo", self.redo, ["Ctrl+Shift+Z", "Ctrl+Y"])
         m.aboutToShow.connect(self._update_undo_actions)
+        m.addSeparator()
+        self._act(m, "Search…", self.show_quick_open, ["Ctrl+K", "Ctrl+F"], icon="search")
         m.addSeparator()
         self._act(m, "Remove tile (or the selected tiles)", self.remove_targets,
                   ["Del", "Backspace"])
@@ -333,9 +375,10 @@ class MainWindow(QMainWindow):
                 sub, (lambda paths: lambda: paths)(self._send_paths_now()), copy))
         self._act(m, "Recent moves…", self.show_recent_moves)
         m.addSeparator()
-        self._act(m, "Tags…", lambda: self.tagging.edit_tags(self._send_paths_now()), ["T"])
+        self._act(m, "Tags…", lambda: self.tagging.edit_tags(self._send_paths_now()), ["T"],
+                  icon="tag")
         self._act(m, "Add to playlist…", lambda: self.tagging.pick_playlist(
-            self._send_paths_now()), ["Ctrl+P"])
+            self._send_paths_now()), ["Ctrl+P"], icon="playlist")
         for n in range(1, destinations.MAX_HOTKEYS + 1):
             self._act(None, f"Move to destination {n}",
                       lambda _=False, i=n - 1: self.send_targets(i, False), [f"Ctrl+{n}"])
@@ -353,7 +396,7 @@ class MainWindow(QMainWindow):
                   ["Up"])
         self._act(m, "Current tile quieter",
                   self._current(lambda t: self._volume_step(t, -0.1)), ["Down"])
-        self._act(m, "Pause / play all", lambda: c.set_all_paused(not c.all_paused()),
+        self._act(m, "Pause / play all", self.toggle_play_all,
                   ["Shift+Space"])
         self._act(m, "Mute / unmute all", self.toggle_mute_all, ["Shift+M"])
         m.addSeparator()
@@ -455,9 +498,16 @@ class MainWindow(QMainWindow):
                                         checkable=True, checked=self.cfg.show_menubar)
         self._act(m, "Diagnostics overlay", self.set_hud, ["F3", "H"], checkable=True)
         m.addSeparator()
+        self.browse_action = self._act(m, "Browse mode", self.toggle_app_mode, ["Ctrl+E"],
+                                       icon="image")
+        self.browse_action.setCheckable(True)
         self.library_action = self._act(m, "Library", self.toggle_library, ["Ctrl+B"])
         self.library_action.setCheckable(True)
         self.library_action.setChecked(self.cfg.library_open)
+        self.tree_action = self._act(m, "Folder tree", self.toggle_folder_tree,
+                                     ["Ctrl+Shift+B"], icon="folder")
+        self.tree_action.setCheckable(True)
+        self.tree_action.setChecked(self.cfg.library_tree_open)
         self._act(m, "Library: thumbnails", lambda: self.library_view("grid"), ["Ctrl+Shift+G"])
         self._act(m, "Library: details", lambda: self.library_view("list"), ["Ctrl+Shift+L"])
         titles = m.addMenu("Titles")
@@ -503,7 +553,115 @@ class MainWindow(QMainWindow):
         c = self.canvas
         if c.cancel_pick():
             return  # right-click while choosing a tile to replace: cancel
+        if (self.app_mode == browse.BROWSE and self.preview.path
+                and self.preview.rect().contains(self.preview.mapFromGlobal(event.globalPos()))):
+            path = self.preview.path
+            self.file_ring([path], event.globalPos(),
+                           lambda: self.sidebar._full_file_menu(
+                               [i for i in [self.sidebar.current_item()] if i], event.globalPos()))
+            return
         tile = c.tile_at(c.mapFromGlobal(event.globalPos()).toPointF())
+        if tile is None or event.modifiers() & Qt.ShiftModifier:
+            self.classic_menu(tile, event.globalPos())  # Shift+right-click: the full menu
+            return
+        self.tile_ring(tile, event.globalPos())
+
+    def tile_ring(self, tile: Tile, where):
+        """The radial menu for ``tile`` (and the selection it belongs to)."""
+        c = self.canvas
+        targets = list(c.selected) if tile in c.selected else [tile]
+        paths = [t.entry.path for t in targets if "://" not in t.entry.path]
+        items = self._file_ring_items(paths)
+        items += [
+            radial.Item("rotate", "Rotate", "rotate", stay=True,
+                        run=lambda m: [t.rotate_by(-90 if m & Qt.ShiftModifier else 90)
+                                       for t in targets],
+                        tip="Turn 90° clockwise (Shift: anticlockwise)"),
+            radial.Item("flip", "Flip", "flip", stay=True,
+                        run=lambda m: ([t.toggle_flip() for t in targets], c.update()),
+                        tip="Mirror left to right"),
+            radial.Item("focus", "Show all" if c.solo is tile else "Focus", "focus",
+                        run=lambda m: c.set_solo(None if c.solo is tile else tile)),
+            radial.Item("close", "Close" if len(targets) == 1 else f"Close {len(targets)}",
+                        "x", danger=True, run=lambda m: self.remove_tiles(targets),
+                        tip="Close the tile (Del)"),
+        ]
+        hub = radial.Item("more", "More", run=lambda m: self.classic_menu(tile, where),
+                          tip="All actions (Shift+right-click)")
+        self.radial.popup(self.mapFromGlobal(where), items, hub)
+
+    def file_ring(self, paths: list[str], where, full_menu):
+        """The radial menu for files chosen in the library."""
+        fresh = [p for p in paths if not self._tiles_showing([p])]
+        items = [radial.Item("add", "Add to wall", "plus", enabled=bool(fresh),
+                             run=lambda m: self.load(fresh),
+                             tip="Add to the wall (Enter)" if fresh else "Already on the wall")]
+        items += self._file_ring_items(paths)
+        hub = radial.Item("more", "More", run=lambda m: full_menu(),
+                          tip="All actions (Shift+right-click)")
+        self.radial.popup(self.mapFromGlobal(where), items, hub)
+
+    def _file_ring_items(self, paths: list[str]) -> list[radial.Item]:
+        """Ring items for files: the first destinations, Move to…, Tags, LosslessCut."""
+        if not paths:
+            return []
+        items = []
+        for i, dest in enumerate(self.destinations[:3] if self.cfg.send_chips else []):
+            problem = dest.problem()
+            items.append(radial.Item(
+                f"dest{i}", dest.label, color=dest.color, enabled=not problem,
+                run=lambda m, i=i: self.send_paths(paths, i, bool(m & Qt.ShiftModifier)),
+                tip=f"Move to {dest.path} (Shift+click: copy)" if not problem
+                else f"{dest.path} ({problem})"))
+        items.append(radial.Item("move", "Move to…", "move",
+                                 run=lambda m: self._move_paths_menu(paths),
+                                 tip="Move or copy to any folder"))
+        items.append(radial.Item("tags", "Tags", "tag",
+                                 run=lambda m: self.tagging.edit_tags(paths)))
+        items.append(radial.Item("cut", "LosslessCut", "scissors",
+                                 run=lambda m: self.open_in_losslesscut(paths[0]),
+                                 tip="Open the file in LosslessCut"))
+        return items
+
+    def _move_paths_menu(self, paths: list[str]):
+        from PySide6.QtGui import QCursor
+        menu = QMenu(self)
+        other = QAction("Other folder…", menu)
+        other.triggered.connect(lambda: self.send_to_folder(paths))
+        self._fill_send_menu(menu, lambda: paths, False)
+        menu.insertAction(menu.actions()[0], other)
+        if self.destinations:
+            self._fill_send_menu(menu.addMenu("Copy to"), lambda: paths, True)
+        self._show_menu(menu, QCursor.pos())
+
+    def send_to_folder(self, paths: list[str], copy: bool = False):
+        """Move (or copy) to a folder picked now, not one of the destinations."""
+        folder = QFileDialog.getExistingDirectory(self, "Copy to folder" if copy else
+                                                  "Move to folder")
+        if folder:
+            label = os.path.basename(folder.rstrip("/\\")) or folder
+            self.send_paths(paths, -1, copy, dest=destinations.Destination(label, folder))
+
+    def open_in_losslesscut(self, path: str):
+        exe = losslesscut.find(self.cfg.losslesscut_path)
+        if not exe:
+            exe, _ = QFileDialog.getOpenFileName(
+                self, "Where is LosslessCut?", os.environ.get("ProgramFiles", ""),
+                "LosslessCut (LosslessCut.exe);;Programs (*.exe)")
+            if not exe:
+                return
+        if exe != self.cfg.losslesscut_path:
+            self.cfg.losslesscut_path = exe
+            self.cfg.save()
+        try:
+            losslesscut.launch(exe, path)
+        except OSError as e:
+            self.toast(f"Couldn't start LosslessCut: {e}", NOTICE_MS)
+            return
+        self.toast(f"Opened {os.path.basename(path)} in LosslessCut.", 2500)
+
+    def classic_menu(self, tile: Tile | None, where):
+        c = self.canvas
         menu = QMenu(self)
         if tile:
             menu.addAction("Unmute" if tile.entry.muted else "Mute",
@@ -532,6 +690,12 @@ class MainWindow(QMainWindow):
             menu.addAction("Focus" if c.solo is None else "Show all",
                            lambda: c.set_solo(None if c.solo else tile))
             menu.addAction("Copy file path", lambda: _copy(tile.entry.path))
+            turn = menu.addMenu("Rotate / flip")
+            turn.addAction("Rotate clockwise", lambda: tile.rotate_by(90))
+            turn.addAction("Rotate anticlockwise", lambda: tile.rotate_by(-90))
+            flip = turn.addAction("Flip horizontally", lambda: (tile.toggle_flip(), c.update()))
+            flip.setCheckable(True)
+            flip.setChecked(tile.entry.flip)
             menu.addSeparator()
             targets = c.selected if tile in c.selected else [tile]
             menu.addAction("Close tile\tDel" if len(targets) == 1 else
@@ -558,7 +722,10 @@ class MainWindow(QMainWindow):
         for sub in (self.file_menu, self.edit_menu, self.play_menu, self.layout_menu, self.view_menu,
                     self.settings_menu, self.help_menu):
             menu.addMenu(sub)
-        menu.exec(event.globalPos())
+        self._show_menu(menu, where)
+
+    def _show_menu(self, menu: QMenu, where):
+        menu.exec(where)  # (one place, so tests can look at a menu without showing it)
 
     # --- open / save --------------------------------------------------------
 
@@ -1080,17 +1247,17 @@ class MainWindow(QMainWindow):
         """Ctrl+1…9 (move), Ctrl+Shift+1…9 (copy)."""
         self.send_paths(self._send_paths_now(), index, copy)
 
-    def send_paths(self, paths: list[str], index: int, copy: bool):
+    def send_paths(self, paths: list[str], index: int, copy: bool, dest=None):
         """Move or copy files to destination ``index`` in the background; tiles
         showing a moved file close first (Windows won't move an open file)."""
         if self._job is not None:
             self.toast("Wait for the files being moved first.", 2500)
             return
-        if not 0 <= index < len(self.destinations):
+        if dest is None and not 0 <= index < len(self.destinations):
             self.toast(f"There is no destination {index + 1}: add folders in "
                        "Edit > Move to > Manage destinations.", NOTICE_MS)
             return
-        dest = self.destinations[index]
+        dest = dest or self.destinations[index]
         problem = dest.problem()
         if problem:
             self.toast(f"Can't use “{dest.label}”: {problem}.", NOTICE_MS)
@@ -1439,10 +1606,99 @@ class MainWindow(QMainWindow):
 
     # --- library (plan 2.7) ---------------------------------------------------
 
+    # --- Playback / Browse (2.14) ------------------------------------------------
+
+    def _place_mode_switch(self):
+        bar = self.menuBar()
+        sw = self.mode_switch
+        menus = [bar.actionGeometry(a).right() for a in bar.actions() if a.isVisible()]
+        x = max((bar.width() - sw.width()) // 2, max(menus, default=0) + 16)
+        sw.move(x, max(0, (bar.height() - sw.height()) // 2))
+        sw.setVisible(x + sw.width() <= bar.width() - 4)  # never over the menus
+        sw.raise_()
+
+    def toggle_app_mode(self, *_):
+        self.set_app_mode(browse.PLAYBACK if self.app_mode == browse.BROWSE else browse.BROWSE)
+
+    def set_app_mode(self, mode: str):
+        """Playback: the wall (and the library if open). Browse: the library's
+        big thumbnails on the left, the chosen file playing on the right; the
+        wall waits, paused, and plays on where it was when you come back."""
+        if mode == self.app_mode or mode not in browse.MODES:
+            self._sync_mode_controls()
+            return
+        c, s = self.canvas, self.sidebar
+        if mode == browse.BROWSE:
+            self._remember_library_width()
+            self._browse_paused = [t for t in c.tiles if not t.paused]
+            for t in self._browse_paused:
+                t.set_paused(True)
+            self.app_mode = mode
+            c.hide()
+            s.show()
+            s.set_browse(True)
+            self.preview.show()
+            total = max(2, sum(self.body.sizes()))
+            self.body.setSizes([int(total * 0.62), 0, total - int(total * 0.62)])
+            item = s.current_item()
+            if item is not None:
+                self._browse_current(item)
+            s.setFocus()
+        else:
+            self.app_mode = mode
+            self.preview.stop()
+            self.preview.hide()
+            s.set_browse(False)
+            c.show()
+            s.setVisible(self.cfg.library_open)
+            rest = max(1, sum(self.body.sizes()) - self.cfg.library_width)
+            self.body.setSizes([self.cfg.library_width, rest, 0])
+            for t in self._browse_paused:
+                if t in c.tiles:
+                    t.set_paused(False)
+            self._browse_paused = []
+            c.setFocus()
+        self.cfg.app_mode = mode
+        self._save_audio.start()
+        self._sync_mode_controls()
+        self._sync_library()
+
+    def _sync_mode_controls(self):
+        browsing = self.app_mode == browse.BROWSE
+        self.mode_switch.set_mode(self.app_mode)
+        self.browse_action.setChecked(browsing)
+        self.footer.setEnabled(True)
+
+    def _browse_current(self, item):
+        """The library's current file changed: in Browse mode, preview it."""
+        if self.app_mode != browse.BROWSE:
+            return
+        if item is None or item.missing:
+            self.preview.show_file("")
+            return
+        from .library import format_duration, format_size
+        facts = []
+        if item.width and item.height:
+            facts.append(f"{item.width}×{item.height}")
+        if item.kind == "video" and item.duration:
+            facts.append(format_duration(item.duration))
+        facts.append(format_size(item.size))
+        tags = self.library_db.tags_of(item.path)
+        if tags:
+            facts.append("  ".join(f"#{t}" for t in tags))
+        facts.append(os.path.dirname(item.path))
+        self.preview.show_file(item.path, "  •  ".join(facts[:-1]) + "\n" + facts[-1])
+
     def toggle_library(self, *_):
+        if self.app_mode == browse.BROWSE:
+            self.set_app_mode(browse.PLAYBACK)  # the library button: back to the wall
+            return
         self.set_library_open(not self.sidebar.isVisible())
 
     def set_library_open(self, on: bool):
+        if self.app_mode == browse.BROWSE:
+            self._sync_library()
+            return
         if on == self.sidebar.isVisible():
             self._sync_library()
             return
@@ -1457,6 +1713,23 @@ class MainWindow(QMainWindow):
         self.cfg.library_open = on
         self._save_audio.start()  # the same short delay before saving
         self._sync_library()
+
+    def toggle_folder_tree(self, *_):
+        """Ctrl+Shift+B: the folder tree column; the library gets narrower or
+        wider by its width, so the files and the wall don't jump."""
+        s = self.sidebar
+        on = not (s.tree_panel.isVisible() and s.isVisible())
+        if on and not s.isVisible():
+            self.set_library_open(True)
+        sizes = self.body.sizes()
+        tree_w = s.tree_panel.width() if s.tree_panel.isVisible() else self.cfg.library_tree_width
+        s.set_tree_open(on)
+        if s.isVisible():
+            delta = tree_w if on else -tree_w
+            width = max(s.minimumWidth(), sizes[0] + delta)
+            self.body.setSizes([width, max(1, sum(sizes) - width)])
+            self._remember_library_width()
+        self.tree_action.setChecked(on)
 
     def _sync_library(self):
         on = self.sidebar.isVisible()
@@ -1473,6 +1746,8 @@ class MainWindow(QMainWindow):
         self._save_audio.start()
 
     def _remember_library_width(self):
+        if self.app_mode == browse.BROWSE:
+            return  # Browse's wide grid isn't the library's own width
         width = self.sidebar.width()
         if self.sidebar.isVisible() and width >= self.sidebar.minimumWidth():
             self.cfg.library_width = width
@@ -1585,6 +1860,11 @@ class MainWindow(QMainWindow):
         self.fullscreen_action.setChecked(mode == FULLSCREEN)
         self.footer.set_mode(mode)
 
+    def eventFilter(self, obj, event):
+        if obj is self.menuBar() and event.type() in (QEvent.Resize, QEvent.Show):
+            self._place_mode_switch()
+        return super().eventFilter(obj, event)
+
     def showEvent(self, event):
         super().showEvent(event)
         if sys.platform == "win32":
@@ -1687,6 +1967,100 @@ class MainWindow(QMainWindow):
         self.canvas.set_hud(on)
 
     # --- misc ---------------------------------------------------------------
+
+    # --- Ctrl+K ---------------------------------------------------------------
+
+    def show_quick_open(self, text: str = ""):
+        roots = list(dict.fromkeys(self.cfg.library_roots + self.cfg.library_pinned))
+        self.file_index.refresh(roots)  # in the background; results update when it's done
+        self.quick_open.open(text)
+
+    def _quick_entries(self) -> list:
+        """What Ctrl+K searches, in the order shown before anything is typed."""
+        Q = quickopen
+        db = self.library_db
+        tagged = db.all_tagged()
+        tags_by_key = {os.path.normcase(p): t for p, t in tagged.items()}
+        entries = []
+        for t in db.tags():
+            entries.append(Q.Entry(Q.TAG, t.name, f"{t.count} file{'s' * (t.count != 1)}",
+                                   (t.id, t.color), icon="tag").prepare())
+        for pl in db.playlists():
+            smart = pl.kind == librarydb.SMART
+            entries.append(Q.Entry(Q.PLAYLIST, pl.name,
+                                   f"Smart: {pl.rule}" if smart else f"{pl.count} files",
+                                   pl.id, icon="smart" if smart else "playlist").prepare())
+        seen_folders = set()
+        for folder in (self.cfg.library_pinned + self.cfg.library_roots
+                       + self.file_index.folders):
+            key = os.path.normcase(folder)
+            if key in seen_folders:
+                continue
+            seen_folders.add(key)
+            star = folder in self.cfg.library_pinned
+            entries.append(Q.Entry(Q.FOLDER, os.path.basename(folder.rstrip("\\/")) or folder,
+                                   folder, folder, icon="star" if star else "folder").prepare())
+        seen = set()
+        for key, entry in self.file_index.entries:  # made once, on the index's thread
+            seen.add(key)
+            tags = tags_by_key.get(key)
+            entries.append(Q.file_entry(entry.payload, tags) if tags else entry)
+        for path, tags in tagged.items():  # tagged files outside the library folders
+            if os.path.normcase(path) not in seen:
+                seen.add(os.path.normcase(path))
+                entries.append(Q.file_entry(path, tags))
+        for act in self.actions():
+            text = act.text().replace("&", "").strip()
+            if not text or act.isSeparator() or not act.isVisible() or act.menu() is not None:
+                continue
+            keys = act.shortcut().toString(QKeySequence.NativeText)
+            entries.append(Q.Entry(Q.COMMAND, text, "", act, icon=act.property("icon_name")
+                                   or "command", hint=keys).prepare())
+        return entries
+
+    def _quick_activated(self, entry, alt: bool):
+        Q = quickopen
+        if entry.kind == Q.COMMAND:
+            if entry.payload.isEnabled():
+                entry.payload.trigger()
+            return
+        if entry.kind == Q.FILE and not alt:
+            self.load([entry.payload])
+            return
+        self.set_library_open(True)
+        s = self.sidebar
+        if entry.kind == Q.FILE:
+            self._reveal_in_library(entry.payload)
+        elif entry.kind == Q.TAG:
+            s.show_location(f"{LIBRARY_TAG}{entry.payload[0]}")
+        elif entry.kind == Q.PLAYLIST:
+            s.show_location(f"{LIBRARY_PLAYLIST}{entry.payload}")
+        elif entry.kind == Q.FOLDER:
+            s.show_location(entry.payload)
+
+    def _reveal_in_library(self, path: str, tries: int = 20):
+        """Show the file's folder in the library and select it once it is listed."""
+        s = self.sidebar
+        folder = os.path.dirname(path)
+        if tries == 20:
+            s.show_location(folder)
+        if s.model.row_of_path(path) >= 0:
+            s.select_paths([path])
+            row = s.model.row_of_path(path)
+            s._view().scrollTo(s.model.index(row, 0))
+        elif tries > 0:
+            QTimer.singleShot(100, lambda: self._reveal_in_library(path, tries - 1))
+
+    def toggle_play_all(self):
+        """Footer play/pause and Shift+Space: pause everything that plays, or
+        play every tile when all are paused."""
+        c = self.canvas
+        c.set_all_paused(not c.all_paused())
+        self._sync_play_button()
+
+    def _sync_play_button(self):
+        c = self.canvas
+        self.footer.set_playing(bool(c.tiles) and not c.all_paused())
 
     def _master_step(self, step: float):
         master = self.canvas.master

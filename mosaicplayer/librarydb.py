@@ -38,8 +38,10 @@ FILE_NAME = "library.db"
 SCHEMA_VERSION = 1
 FINGERPRINT_CHUNK = 1 << 20  # hash of the first and last 1 MB, plus the size
 MANUAL, SMART = "manual", "smart"
-TAG_COLORS = ["#e57373", "#ffb74d", "#fff176", "#81c784", "#4dd0e1", "#64b5f6",
-              "#9575cd", "#f06292", "#a1887f", "#90a4ae"]
+# New tags' colours, in turn. No red, orange or yellow: the plan keeps red for
+# destructive actions and has no orange or yellow anywhere (2.14).
+TAG_COLORS = ["#64b5f6", "#81c784", "#4dd0e1", "#9575cd", "#4db6ac", "#7986cb",
+              "#f06292", "#ba68c8", "#a1887f", "#90a4ae"]
 
 _SCHEMA = """
 CREATE TABLE media (
@@ -613,6 +615,17 @@ class LibraryDB:
             return set()
         ids = set.intersection(*sets)
         return self._keys_of(ids)
+
+    def all_tagged(self) -> dict[str, list[str]]:
+        """Every tagged file: path -> its tag names (for Ctrl+K search)."""
+        out: dict[str, list[str]] = {}
+        with self._lock:
+            rows = self.con.execute(
+                "SELECT m.path, t.name FROM media_tag mt JOIN media m ON m.id = mt.media_id "
+                "JOIN tag t ON t.id = mt.tag_id ORDER BY t.name").fetchall()
+        for path, name in rows:
+            out.setdefault(path, []).append(name)
+        return out
 
     def _keys_of(self, ids) -> set[str]:
         if not ids:

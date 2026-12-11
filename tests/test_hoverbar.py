@@ -14,41 +14,44 @@ def names(bars):
 
 def test_controls_per_kind():
     video = hoverbar.layout_bars(BIG, "video")
-    assert names(video) == {"play", "prev", "next", "seek", "mute", "volume", "mode",
-                            "focus", "close"}
-    assert video.times is not None and video.mode_label
+    assert names(video) == {"grip", "play", "seek", "mute"}
+    assert video.times is not None and video.top is None and video.title is None
     gif = hoverbar.layout_bars(BIG, "gif")
-    assert names(gif) == {"play", "prev", "next", "mode", "focus", "close"}
+    assert names(gif) == {"grip", "play", "prev", "next"}
     image = hoverbar.layout_bars(BIG, "image")
-    assert names(image) == {"prev", "next", "mode", "focus", "close"}
+    assert names(image) == {"grip", "prev", "next"}
+    assert "zoom" in names(hoverbar.layout_bars(BIG, "video", zoomed=True))
 
 
-def test_controls_do_not_overlap_and_stay_in_their_bar():
+def test_one_small_pill_at_the_bottom_centre():
     for kind in ("video", "gif", "image"):
         for width in (200, 320, 640, 1600):
-            bars = hoverbar.layout_bars(QRectF(10, 20, width, 300), kind)
+            rect = QRectF(10, 20, width, 300)
+            bars = hoverbar.layout_bars(rect, kind)
+            pill = bars.bottom
+            assert rect.contains(pill) and abs(pill.center().x() - rect.center().x()) < 1e-6
+            assert pill.bottom() == rect.bottom() - hoverbar.INSET
+            assert pill.width() <= hoverbar.PILL_MAX + 1e-6
             rects = list(bars.controls.items())
             for i, (a, ra) in enumerate(rects):
-                bar = bars.top if a in ("focus", "close") else bars.bottom
-                assert bar.contains(ra), (kind, width, a)
+                assert pill.contains(ra), (kind, width, a)
                 for b, rb in rects[i + 1:]:
                     assert not ra.intersects(rb), (kind, width, a, b)
+    assert hoverbar.layout_bars(QRectF(0, 0, 1600, 300), "gif").bottom.width() < 200  # snug
 
 
 def test_narrow_tiles_drop_the_least_needed_first():
-    full = names(hoverbar.layout_bars(BIG, "video"))
-    narrow = hoverbar.layout_bars(QRectF(0, 0, 300, 200), "video")
-    assert "volume" not in names(narrow) and {"play", "seek", "mute"} <= names(narrow)
-    tighter = hoverbar.layout_bars(QRectF(0, 0, 200, 200), "video")
-    assert {"play", "seek"} <= names(tighter) and len(names(tighter)) < len(full)
+    narrow = hoverbar.layout_bars(QRectF(0, 0, 180, 200), "video")
+    assert narrow.times is None and {"play", "seek"} <= names(narrow)
+    tighter = hoverbar.layout_bars(QRectF(0, 0, 120, 200), "video")
+    assert {"play", "seek"} <= names(tighter) and "grip" not in names(tighter)
     assert hoverbar.layout_bars(QRectF(0, 0, 40, 200), "video") is None  # nothing fits
-    picture = hoverbar.layout_bars(QRectF(0, 0, 120, 200), "image")
+    picture = hoverbar.layout_bars(QRectF(0, 0, 90, 200), "image")
     assert {"prev", "next"} <= names(picture)  # pictures keep prev / next
 
 
-def test_short_tiles_get_only_the_bottom_bar():
-    bars = hoverbar.layout_bars(QRectF(0, 0, 640, 80), "video")
-    assert bars.top is None and "close" not in bars.controls and "play" in bars.controls
+def test_short_pictures():
+    assert hoverbar.layout_bars(QRectF(0, 0, 640, 60), "video") is not None
     assert hoverbar.layout_bars(QRectF(0, 0, 640, 40), "video") is None
 
 
@@ -59,11 +62,9 @@ def test_slider_positions_and_hit_testing():
     assert hoverbar.seek_fraction(bars, seek.right()) == 1.0
     assert abs(hoverbar.seek_fraction(bars, seek.center().x()) - 0.5) < 1e-6
     assert hoverbar.seek_fraction(bars, -100) == 0.0  # dragged past the end: clamped
-    vol = bars.controls["volume"]
-    assert hoverbar.volume_fraction(bars, vol.right()) == 1.0
     assert bars.control_at(bars.controls["play"].center()) == "play"
     assert bars.control_at(QPointF(320, 180)) is None  # the middle of the picture
-    assert bars.contains(bars.controls["close"].center())
+    assert bars.contains(bars.controls["mute"].center())
     assert not bars.contains(QPointF(320, 180))
 
 

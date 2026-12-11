@@ -1,0 +1,189 @@
+"""Browse mode (2.14): the library fills the window as a big thumbnail grid and
+the file you pick plays on the right. Playback mode is the video wall.
+
+``ModeSwitch`` is the Playback / Browse toggle in the middle of the menu bar.
+``PreviewPane`` plays one file with its own canvas (the same GPU path as the
+wall, so it costs one player), with its details and a few actions under it.
+"""
+
+from __future__ import annotations
+
+import os
+
+from PySide6.QtCore import QEvent, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from PySide6.QtWidgets import (QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget)
+
+from . import theme
+from .playlist import Entry
+
+PLAYBACK = "playback"
+BROWSE = "browse"
+MODES = (PLAYBACK, BROWSE)
+LABELS = {PLAYBACK: "Playback", BROWSE: "Browse"}
+ICONS = {PLAYBACK: "grid", BROWSE: "image"}
+
+
+class ModeSwitch(QWidget):
+    """A two-way segmented control: Playback | Browse."""
+
+    changed = Signal(str)
+
+    SEG_W = 104
+    H = 26
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.mode = PLAYBACK
+        self._hot: str | None = None
+        self.setMouseTracking(True)
+        self.setFixedSize(2 * self.SEG_W + 4, self.H)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setToolTip("Playback: the video wall  •  Browse: big thumbnails and a preview "
+                        "(Ctrl+E)")
+        self._font = QFont(self.font())
+        self._font.setPointSizeF(9.0)
+        self._font.setWeight(QFont.DemiBold)
+
+    def set_mode(self, mode: str):
+        if mode in MODES and mode != self.mode:
+            self.mode = mode
+            self.update()
+
+    def segment(self, mode: str) -> QRectF:
+        i = MODES.index(mode)
+        return QRectF(2 + i * self.SEG_W, 2, self.SEG_W, self.H - 4)
+
+    def mode_at(self, x: float) -> str:
+        return MODES[0] if x < self.width() / 2 else MODES[1]
+
+    def mouseMoveEvent(self, event):
+        hot = self.mode_at(event.position().x())
+        if hot != self._hot:
+            self._hot = hot
+            self.update()
+
+    def leaveEvent(self, _event):
+        self._hot = None
+        self.update()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            mode = self.mode_at(event.position().x())
+            if mode != self.mode:
+                self.set_mode(mode)
+                self.changed.emit(mode)
+
+    def paintEvent(self, _event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        outer = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        p.setPen(QPen(QColor(theme.BORDER), 1))
+        p.setBrush(QColor(theme.FIELD))
+        p.drawRoundedRect(outer, outer.height() / 2, outer.height() / 2)
+        p.setFont(self._font)
+        for mode in MODES:
+            r = self.segment(mode)
+            on = mode == self.mode
+            if on:
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(theme.RAISED).lighter(150))
+                p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
+            elif mode == self._hot:
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(theme.FIELD_HOVER))
+                p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
+            color = QColor(theme.TEXT if on else theme.MUTED)
+            fm = p.fontMetrics()
+            text = LABELS[mode]
+            w = 14 + 6 + fm.horizontalAdvance(text)
+            x = r.center().x() - w / 2
+            theme.draw_icon(p, ICONS[mode], QRectF(x, r.center().y() - 7, 14, 14), color)
+            p.setPen(color)
+            p.drawText(QRectF(x + 20, r.top(), w, r.height()), Qt.AlignVCenter | Qt.AlignLeft,
+                       text)
+        p.end()
+
+
+class PreviewPane(QWidget):
+    """One file, playing, with its name and details below and a few actions."""
+
+    add_requested = Signal(list)
+    cut_requested = Signal(str)
+
+    def __init__(self, config, parent=None):
+        super().__init__(parent)
+        from .canvas import Canvas
+        self.setObjectName("preview")
+        self.setStyleSheet(f"#preview {{ background: {theme.BG}; }}")
+        self.path = ""
+        self.config = config
+        self.canvas = Canvas(config, self)
+        self.canvas.setMinimumSize(QSize(200, 150))
+        self.name = QLabel("Pick a file to preview it here")
+        self.name.setWordWrap(True)
+        bold = QFont(self.name.font())
+        bold.setPointSizeF(11.0)
+        bold.setWeight(QFont.DemiBold)
+        self.name.setFont(bold)
+        self.details = QLabel("")
+        self.details.setStyleSheet(f"color: {theme.MUTED};")
+        self.details.setWordWrap(True)
+        self.add_button = QPushButton(theme.icon("plus", theme.TEXT), "Add to wall")
+        self.add_button.setToolTip("Add this file to the video wall (Enter)")
+        self.add_button.clicked.connect(lambda: self.path and self.add_requested.emit([self.path]))
+        self.cut_button = QPushButton(theme.icon("scissors", theme.TEXT), "LosslessCut")
+        self.cut_button.setToolTip("Open this file in LosslessCut")
+        self.cut_button.clicked.connect(lambda: self.path and self.cut_requested.emit(self.path))
+        buttons = QHBoxLayout()
+        buttons.setSpacing(8)
+        buttons.addWidget(self.add_button)
+        buttons.addWidget(self.cut_button)
+        buttons.addStretch(1)
+        info = QVBoxLayout()
+        info.setContentsMargins(16, 12, 16, 14)
+        info.setSpacing(4)
+        info.addWidget(self.name)
+        info.addWidget(self.details)
+        info.addSpacing(6)
+        info.addLayout(buttons)
+        column = QVBoxLayout(self)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(0)
+        column.addWidget(self.canvas, 1)
+        column.addLayout(info)
+        self._set_buttons()
+
+    def _set_buttons(self):
+        for b in (self.add_button, self.cut_button):
+            b.setEnabled(bool(self.path))
+
+    def show_file(self, path: str, details: str = ""):
+        """Play ``path`` here (replacing what was shown); "" clears the pane."""
+        c = self.canvas
+        if path == self.path:
+            self.details.setText(details or self.details.text())
+            return
+        self.path = path
+        if not path:
+            c.remove_tiles(list(c.tiles))
+            self.name.setText("Pick a file to preview it here")
+            self.details.setText("")
+        else:
+            self.name.setText(os.path.basename(path))
+            self.details.setText(details)
+            if c.tiles:
+                c.replace_tile(c.tiles[0], path)
+            else:
+                # Heard, like a new tile (unless new tiles start muted).
+                c.add_entries([Entry(path, muted=self.config.autoplay_audio == "none")])
+        self._set_buttons()
+
+    def stop(self):
+        """Leaving Browse mode: close the player."""
+        self.show_file("")
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.EnabledChange:
+            self._set_buttons()

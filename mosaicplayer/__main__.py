@@ -36,6 +36,26 @@ def limit_malloc_arenas(arenas=4):
         pass  # not glibc
 
 
+APP_ID = "Diva.VideoPlayer"  # Windows taskbar identity (shortcut and window share it)
+
+
+def use_own_taskbar_icon():
+    """On Windows, run as "Diva Video Player" rather than as python.exe.
+
+    From source the process is pythonw.exe, so the taskbar would group the window
+    under Python and show Python's icon. An explicit AppUserModelID gives it its
+    own taskbar button with the app's icon; tools/make_shortcut.ps1 puts the same
+    ID on the desktop shortcut, so pinning it works too.
+    """
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
+    except (OSError, AttributeError):
+        pass
+
+
 def close_on_signals(app, win):
     """Ctrl+C / SIGTERM close the window normally (saving settings, stopping players).
 
@@ -105,7 +125,7 @@ def main(argv=None):
     parser.add_argument("--screenshot", metavar="PNG", help=argparse.SUPPRESS)
     parser.add_argument("--quit-after", type=float, metavar="SECONDS", help=argparse.SUPPRESS)
     parser.add_argument("--no-save-config", action="store_true", help=argparse.SUPPRESS)
-    # No longer asks anything (the wall holds at most 6 tiles); kept so old scripts run.
+    # No longer asks anything (the wall holds at most MAX_TILES (8) tiles); kept so old scripts run.
     parser.add_argument("--no-confirm", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
 
@@ -122,6 +142,7 @@ def main(argv=None):
 
     # The program name becomes the window's X11 class name; with "python -m"
     # it would be "__main__.py".
+    use_own_taskbar_icon()  # before any window exists
     app = QApplication(["mosaicplayer"])
     app.setApplicationName(APP_NAME)
     app.setOrganizationName("mosaicplayer")

@@ -233,6 +233,7 @@ class Tile(QObject):
             aid="no" if entry.muted else "auto",
             pause=entry.paused,
             speed=entry.rate,
+            video_rotate=entry.rotate % 360,
             volume=self._effective_volume() * 100,
             # Whole picture, never stretched (plan 2.3). The layouts size tiles to
             # the picture; panscan=0 letterboxes any leftover instead of cropping.
@@ -578,6 +579,19 @@ class Tile(QObject):
         self.apply_audio()
 
     @_while_open
+    def rotate_by(self, degrees: int = 90):
+        """Turn the picture clockwise (mpv rotates on the GPU; the new shape comes
+        back through video-params and the wall lays out again)."""
+        self.entry.rotate = (self.entry.rotate + degrees) % 360
+        self.reset_zoom()
+        self.player.command_async("set", "video-rotate", str(self.entry.rotate))
+
+    def toggle_flip(self):
+        """Mirror left to right. Drawn mirrored by the canvas: free, and it keeps
+        the zero-copy GPU decoding (an mpv filter would not)."""
+        self.entry.flip = not self.entry.flip
+
+    @_while_open
     def set_speed(self, rate: float):
         self.entry.rate = max(0.1, min(rate, 8.0))
         self.player.speed = self.entry.rate
@@ -645,6 +659,8 @@ class Tile(QObject):
 
         fx, fy: the cursor as fractions of the picture's unzoomed rectangle.
         """
+        if self.entry.flip:
+            fx = 1.0 - fx
         self.set_view(*zoommath.zoom_about(self.zoom, self.pan_x, self.pan_y,
                                            self.zoom + steps, fx, fy))
 
@@ -655,6 +671,8 @@ class Tile(QObject):
         """Move the zoomed picture by (dx, dy) screen pixels (it follows the cursor)."""
         if not self.zoomed:
             return
+        if self.entry.flip:
+            dx = -dx  # the picture is mirrored: drag the way it looks
         self.set_view(self.zoom, zoommath.pan_by(self.zoom, self.pan_x, dx, video_w),
                       zoommath.pan_by(self.zoom, self.pan_y, dy, video_h), badge=False)
 

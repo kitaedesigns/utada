@@ -14,7 +14,7 @@ from PySide6.QtCore import QSettings
 from . import settings_file
 from .options import AUTO, GPU_COPY, GPU_ZERO_COPY, LOOP
 
-CONFIG_VERSION = 5
+CONFIG_VERSION = 7
 
 # Allowed values for the settings that pick from a fixed set.
 CHOICES = {
@@ -29,6 +29,7 @@ CHOICES = {
     "titles": {"hover", "always", "never"},
     "transparency": {"dark", "checker"},
     "library_view": {"grid", "list"},
+    "app_mode": {"playback", "browse"},
     "library_kind": {"all", "video", "gif", "image"},
     "library_sort": {"name", "modified", "created", "size", "type", "duration", "resolution"},
     "library_recent": {"today", "7d", "30d", "all"},
@@ -51,8 +52,10 @@ RANGES = {
     "hide_cursor_ms": (0, 60000),
     "recent_limit": (0, 50),
     "master_volume": (0.0, 1.0),
-    "library_width": (180, 900),
-    "library_thumb": (72, 240),
+    "library_width": (180, 1200),
+    "library_tree_width": (150, 600),
+    "library_thumb": (72, 360),
+    "browse_thumb": (72, 360),
     "thumb_cache_mb": (64, 20000),
 }
 
@@ -125,10 +128,10 @@ class Config:
 
     # Playback
     start_muted: bool = True  # before plan 2.12; read once to set autoplay_audio
-    # Plan 2.12 C: new tiles play at once (off: paused on the first frame), and
-    # only the first of a batch is heard ("first"; or "all", "none").
+    # Plan 2.12 C: new tiles play at once (off: paused on the first frame), with
+    # sound ("all"; or only the first of a batch, "first"; or "none").
     autoplay: bool = True
-    autoplay_audio: str = "first"
+    autoplay_audio: str = "all"
     # Plan 2.13: Next mode and queues.
     queue_end: str = "wrap"  # past the last file: wrap to the start, or "stop"
     still_seconds: float = 5.0  # images (and GIFs, whole cycles) in Next mode
@@ -170,7 +173,7 @@ class Config:
     allow_disk_delete: bool = False
     # Plan 2.11: sending files to destination folders (the folders themselves are
     # in settings.json's "destinations" section).
-    send_chips: bool = True  # the first 3 destinations as buttons on the tile's bar
+    send_chips: bool = True  # the first 3 destinations in the right-click ring
     after_move: str = "remove"  # remove the tile, or "keep" it playing from the new place
     move_sidecars: bool = False  # subtitles etc. with the same name go along
     verify_mb: int = 2048  # checksum copies across drives up to this size
@@ -192,7 +195,9 @@ class Config:
 
     # Library sidebar (plan 2.7)
     library_open: bool = True
-    library_width: int = 280
+    library_width: int = 520  # the whole library: folder tree and files
+    library_tree_open: bool = True  # the folder tree column (Ctrl+Shift+B)
+    library_tree_width: int = 220
     library_view: str = "grid"
     library_kind: str = "all"
     library_sort: str = "name"
@@ -203,6 +208,10 @@ class Config:
     library_thumb: int = 100  # two columns in the default width
     library_hidden_columns: list = field(default_factory=lambda: ["created"])
     library_column_widths: list = field(default_factory=list)
+    library_column_order: list = field(default_factory=list)  # List view, by name; drag headers
+    browse_thumb: int = 220  # Browse mode's thumbnail size (the library keeps its own)
+    app_mode: str = "playback"  # "playback" (the wall) or "browse" (2.14)
+    losslesscut_path: str = ""  # LosslessCut.exe, found or chosen once (radial menu)
     library_roots: list = field(default_factory=list)
     library_pinned: list = field(default_factory=list)
     library_folder: str = ""
@@ -263,6 +272,15 @@ class Config:
             # "Start new videos muted" turned off: every new tile was heard.
             if not cfg.start_muted:
                 cfg.autoplay_audio = "all"
+        if version < 6:
+            # v6: new tiles are heard by default (they used to start muted
+            # after the first). "none" was a deliberate choice and stays.
+            if cfg.autoplay_audio == "first":
+                cfg.autoplay_audio = "all"
+        if version < 7:
+            # v7: the folder tree became its own column beside the files; the
+            # library gets wider by that much, so the files keep their width.
+            cfg.library_width = min(cfg.library_width + cfg.library_tree_width, 1200)
         cfg._defaults = cfg.playlist_settings()
         return cfg
 

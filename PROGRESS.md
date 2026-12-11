@@ -1,6 +1,57 @@
 # Progress
 
-## Status: R22 (tags and playlists) done (2026-12-11). Next: 2.14 layout, footer and styling.
+## Status: 2.14 part 1 (your design requests) done (2026-12-11). Next: 2.14 part 2 (Details panel, collapsible right panel, chevrons), then 2.15.
+
+## Phase 2.14, part 1: your design requests, done 2026-12-11
+Built from your messages during R22 (listed under Requirements changes). The rest of 2.14 (the right-hand Details panel with Send to, hotkeys and recent moves; panel chevrons and Ctrl+I; resizing limits) is part 2.
+
+- **Footer:** a round play/pause-all button in the middle, with the master mute, volume slider and level right of it. Library and "All: Loop" on the left; "Close all" (with an X) and then Maximize and Full screen at the bottom right. The button shows Pause while anything plays (checked every 250 ms) and does what Shift+Space does.
+- **Sound:** new tiles start with sound ("Sound for new tiles: Every new tile"); a v5 settings file still on "first" moves to it once.
+- **Hover controls: one small pill.** I first put the bars above and below the picture; you found that didn't work well, so now there is no top bar, and one minimal pill (rounded, up to 460 px) sits over the bottom centre of the picture: grip, play, time, seek, time left, mute (the wheel on mute sets the volume); GIFs and pictures get play / previous / next; a reset-zoom button appears when zoomed. Close, focus, the end mode and moving the file moved to the right-click ring.
+- **Drag a tile by its grip** (the dotted handle at the pill's left, or the pill between its buttons; open-hand cursor) onto another tile to swap them, like Alt+drag. A click there does nothing.
+- **Mouse wheel grows the tile** (your choice: "Grow the tile"): each notch makes the tile under the mouse one size step bigger or smaller and the others move around it; the whole picture stays visible. In the plain grid layouts a resized tile switches the wall to Puzzle so sizes can differ. Ctrl+wheel still magnifies inside the frame.
+- **Right-click ring:** a radial menu in dark frosted glass around the mouse (a blurred copy of the window behind it). Tile: your first 3 destinations (Shift+click copies), Move to… (destinations, Copy to, or any other folder), Tags, LosslessCut, Rotate, Flip, Focus, Close; the middle "More" opens the full classic menu (also Shift+right-click). Library files get Add to wall plus the file items. Number keys 1–9 pick, 0 the middle, Esc or a click outside closes. Rotate and Flip leave the ring open so you can turn again.
+- **Rotate and flip** a tile: rotate 90° (Shift: back) through mpv's `video-rotate`, done on the GPU; the wall lays out the turned shape. Flip mirrors the picture when the wall draws it, so it costs nothing and keeps zero-copy decoding. Both are saved with the session and in playlists (`gm_rotate`, `gm_flip`).
+- **Open in LosslessCut:** in the ring and in Browse mode. The app looks in the usual install places (and PATH); if it isn't found it asks once where LosslessCut.exe is and remembers it. It only starts the program with the file; nothing goes over the network.
+- **Browse mode:** a Playback | Browse switch in the middle of the menu bar (also View > Browse mode, Ctrl+E). Browse shows the library wide on the left with big thumbnails that stretch to fill the width (their own size, 220 px by default) and plays the current file on the right in its own player, with name, size, length, tags and folder, plus Add to wall and LosslessCut. The wall pauses while you browse and plays on where it was when you come back. The tree's header was renamed "Places" so it isn't confused with the mode.
+- **Hover preview in the file grid:** moving the mouse across a video's thumbnail scrubs through it: 8 frames are made in the background for the hovered file only (cached on disk next to its thumbnail, trimmed with it), with a blue position line along the bottom.
+- **Folder tree** in its own full-height column left of the files (View > Folder tree, Ctrl+Shift+B), with Favorites, Recent, Playlists, Tags, This PC (Desktop, Downloads, Videos, Pictures and every drive) and your folders. Folders can be dragged from the tree onto the wall.
+- **Scrubbing:** no time readout in the middle any more; a thin progress line on the picture's bottom edge and a small time chip in its bottom-left corner.
+- **Look:** one dark theme for everything (`theme.py`): Fusion with a dark palette and a style sheet for menus (rounded, shadcn-like, blue selection), buttons, fields, check boxes, sliders, tabs, headers and thin 8 px scroll bars without arrows; a dark Windows title bar on every window. Line icons (1.5 px, Lucide style) are drawn in code: nothing downloaded or bundled. Tag colours lost red, orange and yellow (the plan reserves red and bans the other two).
+- **Library:** captions for Favorites, Playlists, Tags and Folders; icons for folders, drives, Recent, playlists and smart playlists; counts muted on the right; a star on every folder row (outline on hover, filled for favourites) that toggles a favourite folder ("Pinned" became Favorites, at the top). Icon buttons for open, grid/list, sort order and the kind filters.
+- **List columns** can be dragged into any order (Name stays first); the order is saved, and the heading menu has "Reset column order".
+- **Ctrl+K (or Ctrl+F):** a search overlay over files in the library folders (indexed in the background, up to 100,000), tags, playlists, folders and every menu command, each with an icon and a kind chip. Words in any order, prefixes, substrings, initials ("dvp"), letters in order for 3+ letters, accents and case ignored; a file also matches by its tags and folder name; `#tag` or `tag:` keeps only files with that tag. Enter adds a file to the wall (or opens a tag, playlist or folder in the library, or runs a command); Ctrl+Enter shows a file in the library. 50,000 files: 50–220 ms per search; results update 60 ms after typing stops.
+- **8 tiles** instead of 6 (see Requirements changes). Measured on desktop 2, 60 s each, all on `nvdec` (zero-copy): **8 × 1080p60 HEVC: 60.0 fps drawn on every tile**, 0 decoder drops, private memory 5.0 GB, steady. **8 × 4K30 HEVC: 28.5–28.8 fps drawn per tile** (about 5% short of 30), 0 decoder drops, 10.3 GB, steady (6 × 4K30 was 8.3 GB in Phase 1, so this is in proportion). My renderer-drop counter gave negative numbers (mpv resets it when a clip loops), so I don't report it.
+- **Taskbar icon:** running from source, the taskbar showed Python's icon. The app now sets its own AppUserModelID ("Diva.VideoPlayer") before any window exists, and `tools/make_shortcut.ps1` puts the same ID on the desktop shortcut, which I re-made. The packaged .exe already embeds `mosaicplayer.ico`; renaming the packaged app from MosaicPlayer to Diva belongs to Phase 4 packaging.
+- **Thumbnails** were already cached on disk (one JPEG per file, keyed by path, time and size, 1 GB cap) and in memory (600); `test_service_makes_thumbnails_once` checks that a second visit makes none.
+
+| Check | Result |
+|---|---|
+| Footer button pauses and plays every tile, follows single-tile changes, sits in the middle | Pass (GUI test) |
+| New tiles heard by default; old settings move once, "None" stays | Pass (GUI + unit test) |
+| One pill over the picture's bottom centre, no top bar, controls work; wheel on mute = volume | Pass (GUI + 5 unit tests, screenshot) |
+| Grip drag swaps tiles; a click on the grip does nothing | Pass (GUI test) |
+| Wheel grows the tile (no crop), others relayout; Ctrl+wheel magnifies | Pass (GUI tests) |
+| Ring: destinations move, rotate/flip (shape relaid out, mirrored on screen), LosslessCut started with the file, More opens the full menu, Esc closes | Pass (GUI test, 3 unit tests, screenshots) |
+| Rotate and flip saved in the session and playlists | Pass (GUI test) |
+| Browse mode: switch and Ctrl+E, wall paused and resumed, preview plays and reuses its player, grid fills the width, Add to wall | Pass (GUI test, screenshot) |
+| Hover preview: frames made for the hovered video, follow the mouse, cached on disk | Pass (GUI test, screenshots) |
+| Folder tree column, This PC, tree folder dragged onto the wall | Pass (GUI tests) |
+| Scrub time chip off the middle of the picture | Pass (GUI test) |
+| Favourite star toggles, Favorites group, folder icons | Pass (GUI test, screenshot) |
+| List columns reorder, Name stays first, order restored, reset | Pass (GUI test) |
+| Dark palette, style sheet, rounded menus, dark title bar (DWM accepted it) | Pass (GUI test, screenshots) |
+| Ctrl+K: files, #tags, playlists, commands; Enter adds, Ctrl+Enter reveals, Esc closes | Pass (GUI test, 11 unit tests) |
+| 8-tile wall, full-wall replace, trimmed playlists | Pass (GUI tests updated to 8) |
+| 8 × 1080p60 HEVC at full rate | Pass (60.0 fps every tile) |
+| 8 × 4K30 HEVC at full rate | **Close, not full:** 28.5–28.8 fps per tile |
+
+**Not verified:** LosslessCut itself isn't installed on this PC, so the test fakes the program and checks it is started with the file; please try it once (the first time it asks where LosslessCut.exe is). Hover-preview frames come from the nearest keyframe (fast); in files with very few keyframes several frames can look alike. The dark title bar and the rounded menu corners are drawn by Windows outside the app's own pixels, so my window-only screenshots can't show them; the test checks that Windows accepted the request. The taskbar icon can't be checked from the tests either: please look at the taskbar when you start the app from the shortcut.
+
+**Suite:** app suite 106 passed in 8:15 on desktop 2 (guard: seen_elsewhere=0, focus_taken=0). Unit tests 202 passed, 2 skipped, 1 xfailed, 1 xpassed, and 1 failed: `test_balanced_sits_between_equal_and_fill`, which fails about 2 runs in 3 on this PC. It was intermittent before this phase and `layout.py` is unchanged: the "fill" layout comes from a time-limited random search that sometimes ends with less coverage than "balanced". I left the test as it is; it's a layout-quality issue to look at, not a regression.
+
+Found while testing: the unit tests crashed when run together (one file made a non-GUI Qt app, a later file made a widget); `test_library` now makes a full one. Three GUI tests dropped files at the window's middle, which is the library now that it is wider; they now drop at the wall's middle.
+
 
 ## R22: tags and playlists, done 2026-12-11
 **What changed**
@@ -533,6 +584,10 @@ Both builds give identical results: JPG, PNG, WebP, BMP, TIFF, AVIF, **HEIC** (s
 ## Requirements changes
 - 2026-11-19: **R22 Playlists and tags** added at your request. Spec, interpretation and acceptance tests in `docs/R22-playlists-and-tags.md`. Not built (Phase 1 gate). It replaces the separate "Save/Open playlist" in plan 2.8, so the app has one playlist concept.
 - 2026-11-20: **Maximum 6 videos at once.** The wall holds at most 6 tiles (confirmed: a cap on tiles, not only on how many play). Opening a 7th file asks which tile to replace, or adds it to that tile's queue. This is the Phase 3 tile limit that R22's "Open playlist on the wall" respects. The proceed rule's 9- and 12-tile runs are kept as headroom data only; 6 × 4K HEVC is added as the new worst case.
+- 2026-12-11: **Maximum 8 videos at once** (was 6), at your request. `MAX_TILES = 8`; everything that said 6 follows it. The 6-tile measurements below stay as they were; 8 tiles is re-measured with 2.14's checks.
+- 2026-12-11: **New tiles are heard** (were muted after the first). "Sound for new tiles" defaults to "Every new tile"; settings from before (v5, still "first") move to it once, "None" stays.
+- 2026-12-11, your additions to 2.14: a play/pause-all button in the middle of the footer next to the master volume; hover bars above and below the picture instead of over it; a darker, more considered library (icons, favorite folders, thin scroll bars, custom menus in a shadcn-like dark style); a dark title bar; Ctrl+K search over file names, tags, playlists, folders and commands with icons; drag a tile by its title to rearrange; reorderable List columns; no time readout in the middle of the video while scrubbing; the app's own icon on the taskbar instead of Python's.
+- 2026-12-11, more additions to 2.14: a "Close all" button at the bottom right; a folder tree in its own column; the mouse wheel grows the tile instead of magnifying inside it (your answer: "Grow the tile"; Ctrl+wheel magnifies); the right-click menu becomes a glassmorphic radial menu focused on moving files and tags, with rotate / flip and "Open in LosslessCut"; the hover bars, which didn't work well above and below the picture, become one minimal pill over the bottom centre with no top bar; a Playback / Browse switch at the top centre, Browse being a big file grid with a preview player on the right; hovering a video in the file browser previews its content.
 
 ## Decisions made
 - Benchmarks run full screen with tiles muted; long runs (10 min) windowed so the PC stays usable.

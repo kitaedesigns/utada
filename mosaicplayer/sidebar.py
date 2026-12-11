@@ -24,21 +24,21 @@ from PySide6.QtGui import (QColor, QIcon, QFont, QFontMetrics, QKeySequence, QPa
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox,
                                QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel,
                                QLineEdit, QListView, QMenu, QSlider, QSplitter, QStackedWidget,
-                               QStyle, QStyledItemDelegate, QTableView, QToolButton, QToolTip,
+                               QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTableView, QToolButton, QToolTip,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from . import library, librarydb, tagui
+from . import library, librarydb, tagui, theme
 from .config import Config
 from .librarydb import MANUAL, SMART
 from .library import (KIND_BADGES, KIND_FILTERS, KIND_LABELS, PROBED_FIELDS, RECENT_WINDOWS,
                       SORT_FIELDS, FileItem)
-from .playlist import VIDEO, media_kind
-from .thumbs import ThumbService, file_key
+from .playlist import GIF, IMAGE, VIDEO, media_kind
+from .thumbs import STRIP_N, ThumbService, file_key
 
 log = logging.getLogger(__name__)
 
 ACCENT = QColor(76, 141, 255)
-PANEL = "#1c1c1e"
+PANEL = theme.PANEL
 COLUMNS = ("name", "type", "duration", "resolution", "size", "modified", "created", "tags")
 COLUMN_TITLES = {"name": "Name", "type": "Type", "duration": "Duration",
                  "resolution": "Resolution", "size": "Size", "modified": "Date modified",
@@ -52,25 +52,28 @@ GROUP = "::group:"  # the Playlists and Tags headings
 ITEMS_MIME = "application/x-diva-playlist-items"  # a drag inside a manual playlist
 ROLE_PATH = Qt.UserRole + 1
 ROLE_KIND = Qt.UserRole + 3  # a playlist's kind (manual or smart)
+ROLE_GROUP = Qt.UserRole + 4  # a heading (Favorites, Playlists, Tags, Folders)
+ROLE_COUNT = Qt.UserRole + 5  # files in a playlist or with a tag, drawn muted on the right
+STAR = 16  # the favourite star at the right of a folder row
+KIND_ICONS = {VIDEO: "film", GIF: "gif", IMAGE: "image"}  # the kind filter buttons
 
 STYLE = f"""
-QWidget#library {{ background: {PANEL}; color: #e8e8ea; }}
-QWidget#library QLabel {{ color: #aeaeb2; }}
-QWidget#library QLabel#title {{ color: #f5f5f7; font-weight: 600; }}
+QWidget#library {{ background: {PANEL}; color: {theme.TEXT}; }}
+QWidget#treepanel {{ background: #111114; }}
+QWidget#treepanel QTreeWidget {{ background: #111114; }}
+QWidget#library QLabel {{ color: {theme.MUTED}; }}
+QWidget#library QLabel#title {{ color: {theme.TEXT}; font-size: 15px; font-weight: 600; }}
 QWidget#library QTreeWidget, QWidget#library QListView, QWidget#library QTableView {{
-    background: #161618; color: #e8e8ea; border: none; outline: 0;
-    selection-background-color: rgba(76,141,255,0.30); selection-color: #ffffff; }}
-QWidget#library QHeaderView::section {{ background: #1c1c1e; color: #aeaeb2; border: none;
-    border-right: 1px solid #2c2c2e; padding: 3px 6px; }}
-QWidget#library QLineEdit, QWidget#library QComboBox {{ background: #2c2c2e; color: #f5f5f7;
-    border: 1px solid #3a3a3c; border-radius: 6px; padding: 3px 6px; }}
-QWidget#library QLineEdit:focus {{ border-color: #4c8dff; }}
-QWidget#library QToolButton {{ background: transparent; color: #e8e8ea; border: none;
-    border-radius: 6px; padding: 3px 7px; }}
-QWidget#library QToolButton:hover {{ background: rgba(255,255,255,0.10); }}
-QWidget#library QToolButton:checked {{ background: rgba(76,141,255,0.28); color: #ffffff; }}
-QWidget#library QCheckBox {{ color: #e8e8ea; }}
-QWidget#library QSplitter::handle {{ background: #2c2c2e; }}
+    background: {PANEL}; color: {theme.TEXT}; border: none; outline: 0; }}
+QWidget#library QTreeWidget::item {{ height: 28px; padding-left: 2px; border-radius: 7px; }}
+QWidget#library QTreeWidget::item:hover {{ background: rgba(255,255,255,0.05); }}
+QWidget#library QTreeWidget::item:selected {{ background: {theme.ACCENT_SOFT}; color: #ffffff; }}
+QWidget#library QTreeWidget {{ show-decoration-selected: 0; }}
+QWidget#library QTreeWidget::branch, QWidget#library QTreeWidget::branch:selected,
+QWidget#library QTreeWidget::branch:hover {{ background: transparent; }}
+QWidget#library QLineEdit {{ padding-left: 8px; }}
+QWidget#library QSplitter::handle {{ background: {theme.BORDER}; }}
+QWidget#library QSplitter::handle:hover {{ background: {theme.ACCENT}; }}
 """
 
 
@@ -106,6 +109,11 @@ class FileListModel(QAbstractTableModel):
         self.reorder_enabled = False  # ... in its own order, unfiltered
         service.thumb_ready.connect(self._on_thumb)
         service.info_ready.connect(self._on_info)
+        service.strip_frame.connect(self._on_strip)
+        # Hover preview (2.14): the filmstrip frames of the hovered video, and
+        # where the mouse is over it: (row, fraction 0..1) or None.
+        self._strips: OrderedDict[str, list] = OrderedDict()
+        self.hover: tuple[int, float] | None = None
         self._resort = QTimer(self, singleShot=True, interval=400)
         self._resort.timeout.connect(self.apply)
 
@@ -114,6 +122,7 @@ class FileListModel(QAbstractTableModel):
     def set_items(self, items: list[FileItem]):
         """A new listing (another folder, or the same one after a change)."""
         self.items = items
+        self.hover = None
         self.keys = {i.path: file_key(i.path, i.modified, i.size) for i in items}
         known = self.service.cache.lookup_many(list(self.keys.values()))
         for item in items:
@@ -188,6 +197,45 @@ class FileListModel(QAbstractTableModel):
             while len(self._pixmaps) > PIXMAP_CACHE:
                 self._icons.pop(self._pixmaps.popitem(last=False)[0], None)
         self._changed(key)
+
+    def _on_strip(self, key: str, i: int, image):
+        frames = self._strips.get(key)
+        if frames is None:
+            frames = self._strips[key] = [None] * STRIP_N
+            while len(self._strips) > 24:  # a few recent films in memory
+                self._strips.popitem(last=False)
+        frames[i] = QPixmap.fromImage(image) if image is not None else False
+        if self.hover is not None and self._row_of.get(key) == self.hover[0]:
+            self._changed(key)
+
+    def set_hover(self, row: int | None, fraction: float = 0.0):
+        """The mouse is over ``row``'s picture at ``fraction`` of its width."""
+        old = self.hover
+        self.hover = None if row is None else (row, max(0.0, min(fraction, 0.999)))
+        item = self.item(row) if row is not None else None
+        if item is not None and item.kind == VIDEO and not item.missing:
+            key = self.keys[item.path]
+            if key not in self._strips:
+                self._strips[key] = [None] * STRIP_N
+                self.service.request_strip(key, item.path)
+            self._strips.move_to_end(key)
+        for state in (old, self.hover):
+            if state is not None and 0 <= state[0] < len(self.rows):
+                self.dataChanged.emit(self.index(state[0], 0), self.index(state[0], 0))
+
+    def hover_frame(self, item: FileItem, row: int) -> QPixmap | None:
+        """The filmstrip frame under the mouse for this item; None when not hovered
+        (or that frame isn't made yet: the nearest made one stands in)."""
+        if self.hover is None or self.hover[0] != row or item.kind != VIDEO:
+            return None
+        frames = self._strips.get(self.keys.get(item.path, ""))
+        if not frames:
+            return None
+        want = int(self.hover[1] * STRIP_N)
+        for i in sorted(range(STRIP_N), key=lambda n: abs(n - want)):
+            if frames[i]:
+                return frames[i]
+        return None
 
     def _on_info(self, key: str, info):
         self._asked_info.discard(key)
@@ -416,6 +464,9 @@ class ThumbDelegate(QStyledItemDelegate):
         path.addRoundedRect(box, 4, 4)
         p.fillPath(path, QColor(42, 42, 44))
         pixmap = self.model.thumbnail(item)
+        frame = self.model.hover_frame(item, index.row())
+        if frame is not None:
+            pixmap = frame  # hover preview: the part of the video under the mouse
         if pixmap is not None and not pixmap.isNull():
             scaled = pixmap.size().scaled(box.size().toSize(), Qt.KeepAspectRatio)
             target = QRectF(0, 0, scaled.width(), scaled.height())
@@ -436,7 +487,15 @@ class ThumbDelegate(QStyledItemDelegate):
         p.setFont(small)
         _pill(p, QPointF(box.left() + 4, box.top() + 4), KIND_BADGES.get(item.kind, ""),
               top_left=True)
-        if item.kind == VIDEO and item.duration:
+        hover = self.model.hover
+        if item.kind == VIDEO and hover is not None and hover[0] == index.row():
+            p.save()  # where in the video the preview is, along the bottom
+            p.setClipPath(path)
+            p.fillRect(QRectF(box.left(), box.bottom() - 3, box.width(), 3), QColor(0, 0, 0, 140))
+            p.fillRect(QRectF(box.left(), box.bottom() - 3, box.width() * hover[1], 3),
+                       QColor(76, 141, 255))
+            p.restore()
+        elif item.kind == VIDEO and item.duration:
             _pill(p, QPointF(box.right() - 4, box.bottom() - 4),
                   library.format_duration(item.duration), top_left=False)
         if _key(item.path) in self.on_wall:
@@ -495,6 +554,21 @@ class _DotClicks(QObject):
         super().__init__(view)
         self.sidebar, self.view, self.delegate = sidebar, view, delegate
 
+    def _hover(self, pos):
+        """Hover preview: which video picture the mouse is on, and how far across."""
+        model = self.sidebar.model
+        index = self.view.indexAt(pos)
+        item = model.item(index.row()) if index.isValid() else None
+        if item is None or item.kind != VIDEO:
+            if model.hover is not None:
+                model.set_hover(None)
+            return
+        r = QRectF(self.view.visualRect(index)).adjusted(6, 6, -6, -6)
+        fraction = (pos.x() - r.left()) / r.width() if r.width() > 0 else 0.0
+        if model.hover is None or model.hover[0] != index.row() \
+                or int(model.hover[1] * STRIP_N * 4) != int(fraction * STRIP_N * 4):
+            model.set_hover(index.row(), fraction)
+
     def _dot_at(self, pos):
         index = self.view.indexAt(pos)
         if not index.isValid() or (self.view is self.sidebar.table and index.column() != 0):
@@ -516,6 +590,10 @@ class _DotClicks(QObject):
                 if kind == QEvent.MouseButtonPress:
                     self.sidebar.remove_from_wall_requested.emit(path)
                 return True
+        elif kind == QEvent.MouseMove and self.view is self.sidebar.grid:
+            self._hover(event.position().toPoint())
+        elif kind == QEvent.Leave and self.view is self.sidebar.grid:
+            self.sidebar.model.set_hover(None)
         elif kind == QEvent.ToolTip:
             if self._dot_at(event.pos()) is not None:
                 QToolTip.showText(event.globalPos(), DOT_TIP, self.view)
@@ -628,14 +706,113 @@ def _ref(location) -> tuple[str, int] | None:
     return None
 
 
+def _is_folder(path) -> bool:
+    return bool(path) and not str(path).startswith("::")
+
+
+def _star_rect(row: QRectF) -> QRectF:
+    return QRectF(row.right() - STAR - 8, row.center().y() - STAR / 2, STAR, STAR)
+
+
+class _TreeDelegate(QStyledItemDelegate):
+    """Headings as small captions; counts muted on the right; a star on folders
+    (filled for favourites, an outline on hover)."""
+
+    def __init__(self, is_favorite, parent=None):
+        super().__init__(parent)
+        self.is_favorite = is_favorite
+
+    def paint(self, p: QPainter, option, index):
+        if index.data(ROLE_GROUP):
+            p.save()
+            font = QFont(option.font)
+            font.setPixelSize(11)
+            font.setWeight(QFont.DemiBold)
+            font.setLetterSpacing(QFont.AbsoluteSpacing, 0.6)
+            p.setFont(font)
+            p.setPen(QColor(theme.FAINT))
+            r = QRectF(option.rect).adjusted(2, 6, -4, 0)
+            p.drawText(r, Qt.AlignLeft | Qt.AlignVCenter, (index.data() or "").upper())
+            p.restore()
+            return
+        path = index.data(ROLE_PATH)
+        count = index.data(ROLE_COUNT)
+        favorite = _is_folder(path) and self.is_favorite(path)
+        hovered = bool(option.state & QStyle.State_MouseOver)
+        star = _is_folder(path) and (favorite or hovered)
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        metrics = QFontMetrics(opt.font)
+        reserve = (metrics.horizontalAdvance(str(count)) + 14 if count is not None
+                   else STAR + 12 if star else 0)
+        if reserve:
+            room = opt.rect.width() - reserve - (opt.decorationSize.width() + 10)
+            opt.text = metrics.elidedText(opt.text, Qt.ElideRight, max(room, 20))
+        style = opt.widget.style() if opt.widget is not None else QApplication.style()
+        style.drawControl(QStyle.CE_ItemViewItem, opt, p, opt.widget)
+        row = QRectF(option.rect)
+        if count is not None:
+            p.save()
+            p.setPen(QColor(theme.FAINT))
+            p.drawText(row.adjusted(0, 0, -8, 0), Qt.AlignRight | Qt.AlignVCenter, str(count))
+            p.restore()
+        elif star:
+            p.save()
+            p.setRenderHint(QPainter.Antialiasing)
+            color = QColor(theme.TEXT if favorite else theme.FAINT)
+            theme.draw_icon(p, "star-filled" if favorite else "star", _star_rect(row), color)
+            p.restore()
+
+
 class _Tree(QTreeWidget):
-    """The folder tree; files dropped on a playlist are added to it, on a tag get it."""
+    """The folder tree; files dropped on a playlist are added to it, on a tag get
+    it. A click on a folder's star makes it a favourite (or not)."""
 
     files_dropped = Signal(str, list)  # location, paths
+    star_clicked = Signal(str)  # a folder
 
     def __init__(self):
         super().__init__()
         self.setAcceptDrops(True)
+        self.setDragEnabled(True)  # a folder dragged onto the wall adds its media
+        self.setDragDropMode(QAbstractItemView.DragDrop)
+        self.setDefaultDropAction(Qt.CopyAction)
+        self.setMouseTracking(True)
+        self.setIndentation(14)
+        self.setIconSize(QSize(16, 16))
+
+    def mimeTypes(self):
+        return ["text/uri-list"]
+
+    def mimeData(self, items):
+        """Folders as file URLs, like a folder dragged from Explorer."""
+        data = QMimeData()
+        data.setUrls([QUrl.fromLocalFile(i.data(0, ROLE_PATH)) for i in items
+                      if _is_folder(i.data(0, ROLE_PATH))])
+        return data
+
+    def supportedDropActions(self):
+        return Qt.CopyAction
+
+    def startDrag(self, actions):
+        item = self.currentItem()
+        if item is not None and _is_folder(item.data(0, ROLE_PATH)):
+            super().startDrag(Qt.CopyAction)  # never a move: the tree stays as it is
+
+    def star_at(self, pos) -> str | None:
+        item = self.itemAt(pos)
+        path = item.data(0, ROLE_PATH) if item is not None else None
+        if _is_folder(path) and _star_rect(QRectF(self.visualItemRect(item))).adjusted(
+                -4, -4, 4, 4).contains(QPointF(pos)):
+            return path
+        return None
+
+    def mousePressEvent(self, event):
+        path = self.star_at(event.position().toPoint())
+        if path is not None and event.button() == Qt.LeftButton:
+            self.star_clicked.emit(path)
+            return
+        super().mousePressEvent(event)
 
     def _target(self, event):
         item = self.itemAt(event.position().toPoint())
@@ -647,7 +824,9 @@ class _Tree(QTreeWidget):
         return location
 
     def dragEnterEvent(self, event):
-        if event.mimeData().hasUrls():
+        if event.source() is self:
+            event.ignore()  # a folder dragged within the tree: nothing to do
+        elif event.mimeData().hasUrls():
             event.acceptProposedAction()
         else:
             event.ignore()
@@ -702,6 +881,17 @@ def reveal_in_explorer(path: str):
 # --- the sidebar ------------------------------------------------------------------------
 
 
+class _OnResize(QObject):
+    def __init__(self, callback, parent=None):
+        super().__init__(parent)
+        self.callback = callback
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Resize:
+            self.callback()
+        return False
+
+
 class _Keys(QObject):
     """List keys go to the file views, not to the window's shortcuts (which would
     change a tile's volume on Up/Down)."""
@@ -738,6 +928,7 @@ class Sidebar(QWidget):
     delete_requested = Signal(list)  # send to the Recycle Bin (only if turned on)
     send_requested = Signal(list, int, bool)  # paths, destination index, copy (plan 2.11)
     manage_destinations_requested = Signal()
+    current_changed = Signal(object)  # the FileItem now current (None: none), for Browse
 
     def __init__(self, config: Config, parent=None, service: ThumbService | None = None):
         super().__init__(parent)
@@ -760,6 +951,10 @@ class Sidebar(QWidget):
         self.disk_delete = False  # Settings: "Enable delete-from-disk commands"
         self.destinations: list[tuple[str, str]] = []  # (label, color), plan 2.11
         self.tagging = None  # R22: tags and playlists (set_tagging)
+        # 2.14: (paths, global pos, open_full_menu) -> shows the radial menu
+        self.ring_handler = None
+        self.browsing = False  # Browse mode: big thumbnails (set_browse)
+        self._kept_view = ("grid", 100)
         self.db = None
         self._tag_keys: set[str] | None = None
         self._pills: list[QToolButton] = []
@@ -783,20 +978,42 @@ class Sidebar(QWidget):
     # --- layout ---
 
     def _build(self):
-        column = QVBoxLayout(self)
-        column.setContentsMargins(8, 8, 8, 6)
-        column.setSpacing(6)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        # Two columns: the folder tree (full height) and the files.
+        self.split = QSplitter(Qt.Horizontal)
+        self.split.setChildrenCollapsible(False)
+        self.split.setHandleWidth(1)
+        outer.addWidget(self.split)
+
+        self.tree_panel = QWidget(objectName="treepanel")
+        self.tree_panel.setAttribute(Qt.WA_StyledBackground)
+        self.tree_panel.setMinimumWidth(150)
+        tree_col = QVBoxLayout(self.tree_panel)
+        tree_col.setContentsMargins(8, 10, 4, 8)
+        tree_col.setSpacing(6)
+        tree_head = QHBoxLayout()
+        tree_head.addWidget(QLabel("Places", objectName="title"))
+        tree_head.addStretch(1)
+        self.add_folder_button = _tool("Open folder…", "Add a folder to the library", icon="plus")
+        self.add_folder_button.clicked.connect(self.ask_folder)
+        tree_head.addWidget(self.add_folder_button)
+        tree_col.addLayout(tree_head)
+
+        files_panel = QWidget()
+        column = QVBoxLayout(files_panel)
+        column.setContentsMargins(10, 10, 8, 8)
+        column.setSpacing(8)
 
         head = QHBoxLayout()
         title = QLabel("Library", objectName="title")
         head.addWidget(title)
         head.addStretch(1)
-        self.open_button = _tool("Open folder…", "Add a folder to the library")
-        self.open_button.clicked.connect(self.ask_folder)
-        head.addWidget(self.open_button)
+        self.open_button = self.add_folder_button  # (in the tree column's header)
         self.view_buttons = QButtonGroup(self)
-        self.grid_button = _tool("Grid", "Thumbnails (Ctrl+Shift+G)", checkable=True)
-        self.list_button = _tool("List", "Details (Ctrl+Shift+L)", checkable=True)
+        self.grid_button = _tool("Grid", "Thumbnails (Ctrl+Shift+G)", checkable=True,
+                                 icon="grid")
+        self.list_button = _tool("List", "Details (Ctrl+Shift+L)", checkable=True, icon="list")
         for b, view in ((self.grid_button, "grid"), (self.list_button, "list")):
             self.view_buttons.addButton(b)
             b.clicked.connect(lambda _=False, v=view: self.set_view(v))
@@ -804,22 +1021,24 @@ class Sidebar(QWidget):
         self.view_buttons.setExclusive(True)
         column.addLayout(head)
 
-        self.split = QSplitter(Qt.Vertical)
-        self.split.setChildrenCollapsible(False)
         self.tree = _Tree()
         self.tree.files_dropped.connect(self._tree_drop)
+        self.tree.star_clicked.connect(lambda path: self.set_pinned(
+            path, path not in self.cfg.library_pinned))
+        self.tree.setItemDelegate(_TreeDelegate(lambda path: path in self.cfg.library_pinned,
+                                                self.tree))
         self.tree.setHeaderHidden(True)
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._tree_menu)
         self.tree.itemExpanded.connect(self._expanded)
         self.tree.currentItemChanged.connect(self._tree_selected)
         self.tree.installEventFilter(self._keys)
-        self.split.addWidget(self.tree)
+        tree_col.addWidget(self.tree, 1)
+        self.split.addWidget(self.tree_panel)
+        self.split.addWidget(files_panel)
 
-        files = QWidget()
-        files_col = QVBoxLayout(files)
-        files_col.setContentsMargins(0, 0, 0, 0)
-        files_col.setSpacing(5)
+        files_col = column
+        files_col.setSpacing(6)
         self.search = QLineEdit(placeholderText="Search names", clearButtonEnabled=True)
         self.search.textChanged.connect(self._filters_changed)
         files_col.addWidget(self.search)
@@ -831,7 +1050,7 @@ class Sidebar(QWidget):
         self._kind_button = {}
         for key, label in KIND_FILTERS.items():
             b = _tool(label, f"Show {label.lower()}" if key != "all" else "Show every type",
-                      checkable=True)
+                      checkable=True, icon=KIND_ICONS.get(key))
             b.clicked.connect(lambda _=False, k=key: self.set_kind(k))
             self.kind_buttons.addButton(b)
             self._kind_button[key] = b
@@ -854,7 +1073,7 @@ class Sidebar(QWidget):
             self.sort_box.addItem(label, key)
         self.sort_box.activated.connect(lambda _i: self.set_sort(self.sort_box.currentData(),
                                                                  self.cfg.library_sort_desc))
-        self.order_button = _tool("↑", "Ascending / descending")
+        self.order_button = _tool("↑", "Ascending / descending", icon="sort-up")
         self.order_button.clicked.connect(lambda: self.set_sort(self.cfg.library_sort,
                                                                 not self.cfg.library_sort_desc))
         self.recent_button = _tool("Recent", "Newest first, within a time window", checkable=True)
@@ -876,7 +1095,7 @@ class Sidebar(QWidget):
         self.subfolders.toggled.connect(self.set_subfolders)
         options.addWidget(self.subfolders)
         options.addStretch(1)
-        self.size_slider = QSlider(Qt.Horizontal, minimum=72, maximum=240, singleStep=8,
+        self.size_slider = QSlider(Qt.Horizontal, minimum=72, maximum=360, singleStep=8,
                                    pageStep=24)
         self.size_slider.setFixedWidth(90)
         self.size_slider.setToolTip("Thumbnail size")
@@ -908,12 +1127,14 @@ class Sidebar(QWidget):
         self.table.setSortingEnabled(True)
         self.table.setWordWrap(False)
         header = self.table.horizontalHeader()
-        header.setSectionsMovable(False)
+        header.setSectionsMovable(True)  # drag a heading to reorder the columns
+        header.setFirstSectionMovable(False)  # the name (with the thumbnail) stays first
         header.setStretchLastSection(False)
         header.setSectionResizeMode(QHeaderView.Interactive)
         header.setContextMenuPolicy(Qt.CustomContextMenu)
         header.customContextMenuRequested.connect(self._columns_menu)
         header.sectionResized.connect(lambda *_: self._remember_columns())
+        header.sectionMoved.connect(lambda *_: self._remember_order())
         for view in (self.grid, self.table):
             view.setModel(self.model)
             view.setSelectionMode(QAbstractItemView.ExtendedSelection)
@@ -928,6 +1149,9 @@ class Sidebar(QWidget):
             self.stack.addWidget(view)
         # One selection for both views: switching views keeps it.
         self.table.setSelectionModel(self.grid.selectionModel())
+        self._resized = _OnResize(self._fit_cells, self)
+        self.grid.viewport().installEventFilter(self._resized)
+        self.grid.selectionModel().currentChanged.connect(self._current_changed)
         self.name_delegate = NameDelegate(self.model, self.table)
         self.table.setItemDelegateForColumn(0, self.name_delegate)
         for view, delegate in ((self.grid, self.delegate), (self.table, self.name_delegate)):
@@ -936,10 +1160,12 @@ class Sidebar(QWidget):
         files_col.addWidget(self.stack, 1)
 
         actions = QHBoxLayout()
-        self.add_all_button = _tool("Add all", "Add every file shown to the wall")
+        self.add_all_button = _tool("Add all", "Add every file shown to the wall", icon="plus",
+                                    beside=True)
         self.add_all_button.clicked.connect(self.add_all)
         self.play_button = _tool("Play folder in a tile",
-                                 "One tile that plays these files in this order")
+                                 "One tile that plays these files in this order",
+                                 icon="playlist", beside=True)
         self.play_button.clicked.connect(self.play_folder)
         actions.addWidget(self.add_all_button)
         actions.addWidget(self.play_button)
@@ -949,11 +1175,11 @@ class Sidebar(QWidget):
         self.status.setWordWrap(True)
         files_col.addWidget(self.status)
 
-        self.split.addWidget(files)
-        self.split.setStretchFactor(0, 1)
-        self.split.setStretchFactor(1, 3)
-        self.split.setSizes([150, 450])
-        column.addWidget(self.split, 1)
+        self.split.setStretchFactor(0, 0)
+        self.split.setStretchFactor(1, 1)
+        self.split.setSizes([self.cfg.library_tree_width, 10_000])
+        self.split.splitterMoved.connect(self._tree_resized)
+        self.tree_panel.setVisible(self.cfg.library_tree_open)
 
         self.model.modelReset.connect(self._update_status)
         self.model.layoutChanged.connect(self._update_status)
@@ -971,6 +1197,8 @@ class Sidebar(QWidget):
         self._kind_button[c.library_kind].setChecked(True)
         self.sort_box.setCurrentIndex(self.sort_box.findData(self._sort()[0]))
         self.order_button.setText("↓" if c.library_sort_desc else "↑")
+        self.order_button.setIcon(theme.icon("sort-down" if c.library_sort_desc else "sort-up",
+                                             theme.TEXT))
         self.order_button.setToolTip("Descending (click for ascending)" if c.library_sort_desc
                                      else "Ascending (click for descending)")
         self._sync_sort_box()
@@ -998,11 +1226,11 @@ class Sidebar(QWidget):
             self.add_all_button.setText("Open playlist on the wall" if what == "playlist"
                                         else "Add all")
             self.play_button.setText(f"Play {what} in a tile")
-        self.delegate.size = c.library_thumb
-        self.grid.setGridSize(self.delegate.cell_size())
+        self._fit_cells()
         hidden = set(c.library_hidden_columns)
         for n, name in enumerate(COLUMNS):
             self.table.setColumnHidden(n, name in hidden and name != "name")
+        self._apply_order()
         for n, width in enumerate(c.library_column_widths[:len(COLUMNS)]):
             try:
                 width = int(width)  # the settings file keeps them as text
@@ -1104,6 +1332,43 @@ class Sidebar(QWidget):
         self._save.start()
         self._list()
 
+    def _fit_cells(self):
+        """Thumbnail cells at the chosen size; in Browse mode they stretch so the
+        columns fill the width (no empty strip at the right)."""
+        size = self.cfg.library_thumb
+        if self.browsing:
+            avail = self.grid.viewport().width() - 2
+            columns = max(1, avail // (size + 12))
+            size = max(72, avail // columns - 12)
+        if size != self.delegate.size or self.grid.gridSize() != self.delegate.cell_size():
+            self.delegate.size = size
+            self.grid.setGridSize(self.delegate.cell_size())
+
+    def _current_changed(self, current, _previous=None):
+        row = current.row() if current is not None and current.isValid() else -1
+        self.current_changed.emit(self.model.rows[row] if 0 <= row < len(self.model.rows)
+                                  else None)
+
+    def current_item(self) -> FileItem | None:
+        index = self.grid.selectionModel().currentIndex()
+        row = index.row() if index.isValid() else -1
+        return self.model.rows[row] if 0 <= row < len(self.model.rows) else None
+
+    def set_browse(self, on: bool):
+        """Browse mode (2.14): big thumbnails in the grid; back to your library's
+        own view and size after. The two sizes are kept apart."""
+        c = self.cfg
+        if on == self.browsing:
+            return
+        self.browsing = on
+        if on:
+            self._kept_view = (c.library_view, c.library_thumb)
+            c.library_view, c.library_thumb = "grid", c.browse_thumb
+        else:
+            c.browse_thumb = c.library_thumb
+            c.library_view, c.library_thumb = self._kept_view
+        self._changed()
+
     def set_thumb_size(self, px: int):
         self.cfg.library_thumb = px
         self._changed()
@@ -1115,6 +1380,31 @@ class Sidebar(QWidget):
         self.cfg.library_column_widths = [self.table.columnWidth(n) for n in range(len(COLUMNS))]
         self._save.start()
 
+    def _apply_order(self):
+        """Put the columns in the saved order (names; unknown ones are skipped,
+        columns not named keep their place after the named ones)."""
+        header = self.table.horizontalHeader()
+        names = [n for n in self.cfg.library_column_order if n in COLUMNS and n != "name"]
+        order = ["name"] + names + [n for n in COLUMNS if n not in names and n != "name"]
+        header.blockSignals(True)
+        for visual, name in enumerate(order):
+            logical = COLUMNS.index(name)
+            if header.visualIndex(logical) != visual:
+                header.moveSection(header.visualIndex(logical), visual)
+        header.blockSignals(False)
+
+    def column_order(self) -> list[str]:
+        header = self.table.horizontalHeader()
+        return [COLUMNS[header.logicalIndex(v)] for v in range(len(COLUMNS))]
+
+    def _remember_order(self):
+        order = self.column_order()
+        if order[0] != "name":  # dropped in front of the name: put the name back first
+            self.cfg.library_column_order = [n for n in order if n != "name"]
+            self._apply_order()
+        self.cfg.library_column_order = [n for n in self.column_order() if n != "name"]
+        self._save.start()
+
     def _columns_menu(self, pos):
         menu = QMenu(self)
         hidden = set(self.cfg.library_hidden_columns)
@@ -1123,7 +1413,15 @@ class Sidebar(QWidget):
             act.setCheckable(True)
             act.setChecked(name not in hidden)
             act.toggled.connect(lambda on, n=name: self._show_column(n, on))
+        menu.addSeparator()
+        menu.addAction("Reset column order", self._reset_order).setEnabled(
+            bool(self.cfg.library_column_order))
         menu.exec(self.table.horizontalHeader().mapToGlobal(pos))
+
+    def _reset_order(self):
+        self.cfg.library_column_order = []
+        self._apply_order()
+        self._save.start()
 
     def _show_column(self, name: str, on: bool):
         hidden = [c for c in self.cfg.library_hidden_columns if c != name]
@@ -1132,81 +1430,132 @@ class Sidebar(QWidget):
         self.cfg.library_hidden_columns = hidden
         self._changed()
 
+    # --- the folder tree column ---
+
+    def set_tree_open(self, on: bool):
+        """Show or hide the tree column (View > Folder tree, Ctrl+Shift+B)."""
+        if on == self.tree_panel.isVisible():
+            return
+        if not on:
+            self._tree_resized()
+            if self.tree.hasFocus():
+                self.setFocus()
+        self.tree_panel.setVisible(on)
+        if on:
+            self.split.setSizes([self.cfg.library_tree_width, 10_000])
+        self.cfg.library_tree_open = on
+        self._save.start()
+
+    def _tree_resized(self, *_):
+        if self.tree_panel.isVisible() and self.tree_panel.width() >= 150:
+            self.cfg.library_tree_width = self.tree_panel.width()
+            self._save.start()
+
     # --- folders ---
 
     def _roots(self) -> list[str]:
         return [r for r in self.cfg.library_roots if os.path.isdir(r)]
 
+    def _group(self, title: str, tip: str = "", path: str | None = None) -> QTreeWidgetItem:
+        """A heading, drawn as a small caption."""
+        group = QTreeWidgetItem([title])
+        group.setFlags(Qt.ItemIsEnabled)
+        group.setData(0, ROLE_GROUP, True)
+        if path:
+            group.setData(0, ROLE_PATH, path)
+        if tip:
+            group.setToolTip(0, tip)
+        self.tree.addTopLevelItem(group)
+        group.setExpanded(True)
+        return group
+
+    @staticmethod
+    def _hint(group: QTreeWidgetItem, text: str):
+        hint = QTreeWidgetItem([text])
+        hint.setFlags(Qt.NoItemFlags)
+        hint.setForeground(0, QColor(theme.FAINT))
+        group.addChild(hint)
+
     def _load_tree(self):
         self.tree.clear()
+        # Favourite folders first (☆ on any folder row, or right-click it).
+        group = self._group("Favorites", "Click the star on a folder to keep it here")
+        pinned = [p for p in self.cfg.library_pinned if os.path.isdir(p)]
+        for path in pinned:
+            group.addChild(self._folder_item(path))
+        if not pinned:
+            self._hint(group, "Star a folder to add it")
+        group.setExpanded(True)
         recent = QTreeWidgetItem(["Recent"])
         recent.setData(0, ROLE_PATH, RECENT)
+        recent.setIcon(0, theme.icon("clock"))
         recent.setToolTip(0, "Recently modified media in all library folders")
         self.tree.addTopLevelItem(recent)
         if self.db is not None:
             self._db_tree()
-        pinned = [p for p in self.cfg.library_pinned if os.path.isdir(p)]
-        if pinned:
-            group = QTreeWidgetItem(["Pinned"])
-            group.setFlags(Qt.ItemIsEnabled)
-            self.tree.addTopLevelItem(group)
-            for path in pinned:
-                group.addChild(self._folder_item(path))
-            group.setExpanded(True)
-        group = QTreeWidgetItem(["Folders"])
-        group.setFlags(Qt.ItemIsEnabled)
-        self.tree.addTopLevelItem(group)
+        self._this_pc()
+        group = self._group("Folders")
         for path in self._roots():
             group.addChild(self._folder_item(path, full_name=True))
         group.setExpanded(True)
         if not self._roots():
-            hint = QTreeWidgetItem(["Open a folder to start"])
-            hint.setFlags(Qt.NoItemFlags)
-            group.addChild(hint)
+            self._hint(group, "Open a folder to start")
         for item in self._items_for(self.location)[:1]:  # keep showing where we are
             self.tree.blockSignals(True)
             self.tree.setCurrentItem(item)
             self.tree.blockSignals(False)
 
+    def _this_pc(self):
+        """Your usual folders and every drive, to browse to any folder."""
+        group = self._group("This PC", "Browse any folder; star one to keep it in Favorites")
+        from PySide6.QtCore import QStandardPaths as SP
+        seen = set()
+        for kind in (SP.DesktopLocation, SP.DownloadLocation, SP.MoviesLocation,
+                     SP.PicturesLocation):
+            path = SP.writableLocation(kind)
+            if path and os.path.isdir(path) and os.path.normcase(path) not in seen:
+                seen.add(os.path.normcase(path))
+                group.addChild(self._folder_item(os.path.normpath(path)))
+        drives = os.listdrives() if hasattr(os, "listdrives") else (
+            [] if sys.platform == "win32" else ["/"])
+        for drive in drives:
+            group.addChild(self._folder_item(drive))
+        group.setExpanded(True)
+
     def _db_tree(self):
         """Playlists and Tags, above the folders (R22)."""
-        group = QTreeWidgetItem(["Playlists"])
-        group.setFlags(Qt.ItemIsEnabled)
-        group.setData(0, ROLE_PATH, GROUP + "playlists")
-        group.setToolTip(0, "Right-click for a new playlist or to import one")
-        self.tree.addTopLevelItem(group)
+        group = self._group("Playlists", "Right-click for a new playlist or to import one",
+                            GROUP + "playlists")
         for p in self.db.playlists():
             smart = p.kind == SMART
-            item = QTreeWidgetItem([f"{'⚡ ' if smart else ''}{p.name}  ({p.count})"])
+            item = QTreeWidgetItem([p.name])
+            item.setIcon(0, theme.icon("smart" if smart else "playlist"))
+            item.setData(0, ROLE_COUNT, p.count)
             item.setData(0, ROLE_PATH, f"{PLAYLIST}{p.id}")
             item.setData(0, ROLE_KIND, p.kind)
             item.setToolTip(0, f"Smart playlist: {p.rule}" if smart
                             else f"{p.count} files. Drop files here to add them.")
             group.addChild(item)
         if not group.childCount():
-            hint = QTreeWidgetItem(["Right-click a file: Add to playlist"])
-            hint.setFlags(Qt.NoItemFlags)
-            group.addChild(hint)
+            self._hint(group, "Right-click a file: Add to playlist")
         group.setExpanded(True)
-        group = QTreeWidgetItem(["Tags"])
-        group.setFlags(Qt.ItemIsEnabled)
-        group.setData(0, ROLE_PATH, GROUP + "tags")
-        self.tree.addTopLevelItem(group)
+        group = self._group("Tags", path=GROUP + "tags")
         for t in self.db.tags():
-            item = QTreeWidgetItem([f"{t.name}  ({t.count})"])
+            item = QTreeWidgetItem([t.name])
             item.setIcon(0, tagui.swatch(t.color, 10))
+            item.setData(0, ROLE_COUNT, t.count)
             item.setData(0, ROLE_PATH, f"{TAG}{t.id}")
             item.setToolTip(0, f"Files tagged “{t.name}”. Drop files here to tag them.")
             group.addChild(item)
         if not group.childCount():
-            hint = QTreeWidgetItem(["Press T on a file to tag it"])
-            hint.setFlags(Qt.NoItemFlags)
-            group.addChild(hint)
+            self._hint(group, "Press T on a file to tag it")
         group.setExpanded(True)
 
     def _folder_item(self, path: str, full_name=False) -> QTreeWidgetItem:
         name = os.path.basename(path.rstrip("\\/")) or path
         item = QTreeWidgetItem([name])
+        drive = os.path.splitdrive(path.rstrip("\\/"))[1] == ""
+        item.setIcon(0, theme.icon("drive" if drive else "folder"))
         item.setData(0, ROLE_PATH, path)
         item.setToolTip(0, path)
         item.setChildIndicatorPolicy(QTreeWidgetItem.ShowIndicator)  # children load on expand
@@ -1548,6 +1897,16 @@ class Sidebar(QWidget):
                 | view.selectionModel().SelectionFlag.Rows)
         chosen = self.selected_items()
         paths = [i.path for i in chosen]
+        where = view.viewport().mapToGlobal(pos)
+        if (paths and self.ring_handler is not None and not any(i.missing for i in chosen)
+                and not QApplication.keyboardModifiers() & Qt.ShiftModifier):
+            # The radial menu (2.14); its middle button opens this full menu.
+            self.ring_handler(paths, where, lambda: self._full_file_menu(chosen, where))
+            return
+        self._full_file_menu(chosen, where)
+
+    def _full_file_menu(self, chosen, where):
+        paths = [i.path for i in chosen]
         menu = QMenu(self)
         if paths:
             missing = [i.path for i in chosen if i.missing]
@@ -1589,7 +1948,7 @@ class Sidebar(QWidget):
             menu.addSeparator()
         menu.addAction(self.play_button.text(), self.play_folder).setEnabled(bool(self.model.rows))
         menu.addAction("Add all to wall", self.add_all).setEnabled(bool(self.model.rows))
-        menu.exec(view.viewport().mapToGlobal(pos))
+        menu.exec(where)
 
     def _tree_menu(self, pos):
         item = self.tree.itemAt(pos)
@@ -1620,7 +1979,8 @@ class Sidebar(QWidget):
         if path and path != RECENT:
             menu.addAction("Show here", lambda: self.show_location(path))
             pinned = path in self.cfg.library_pinned
-            menu.addAction("Unpin" if pinned else "Pin", lambda: self.set_pinned(path, not pinned))
+            menu.addAction("Remove from Favorites" if pinned else "Add to Favorites",
+                           lambda: self.set_pinned(path, not pinned))
             if path in self.cfg.library_roots:
                 menu.addAction("Remove from library", lambda: self.remove_root(path))
             else:
@@ -1667,9 +2027,18 @@ def _boxed(pixmap: QPixmap | None) -> QPixmap:
     return box
 
 
-def _tool(text: str, tip: str, checkable=False) -> QToolButton:
+def _tool(text: str, tip: str, checkable=False, icon: str | None = None,
+          beside=False) -> QToolButton:
+    """A flat button; with ``icon``, just the line icon (the text stays for tests
+    and accessibility), or the icon and the text with ``beside``."""
     b = QToolButton(text=text, toolTip=tip, checkable=checkable)
-    b.setToolButtonStyle(Qt.ToolButtonTextOnly)
+    b.setAccessibleName(text)
+    if icon:
+        b.setIcon(theme.icon(icon, theme.TEXT))
+        b.setIconSize(QSize(16, 16))
+        b.setToolButtonStyle(Qt.ToolButtonTextBesideIcon if beside else Qt.ToolButtonIconOnly)
+    else:
+        b.setToolButtonStyle(Qt.ToolButtonTextOnly)
     b.setCursor(Qt.PointingHandCursor)
     return b
 

@@ -23,10 +23,10 @@ from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
 from .options import LOOP, NEXT, STOP
 from .playlist import GIF, VIDEO
 
-BAR_H = 36.0  # bar height
+BAR_H = 34.0  # bar height
 INSET = 8.0  # bar distance from the tile's edges
 PAD = 4.0  # inside the bar, around the controls
-BTN = 28.0  # square button
+BTN = 26.0  # square button
 GAP = 2.0
 VOLUME_W = 64.0
 MODE_W = 64.0  # icon + "Loop" / "Next" / "Stop"
@@ -36,7 +36,7 @@ RADIUS = 10.0
 FADE_S = 0.15  # fade in / out (the mockup's .15s)
 IDLE_MS = 2000  # hide after the mouse stops moving (plan 2.4)
 
-BAR_COLOR = QColor(30, 30, 32, 205)  # the mockup's rgba(30,30,32,.62), less see-through without blur
+BAR_COLOR = QColor(22, 22, 25, 185)  # the mockup's rgba(30,30,32,.62), less see-through without blur
 BAR_EDGE = QColor(255, 255, 255, 22)
 HOVER_FILL = QColor(255, 255, 255, 36)
 CLOSE_HOVER = QColor(255, 69, 58)  # the mockup's --bad
@@ -58,13 +58,14 @@ TIPS = {
     "play": "Play or pause (Space)",
     "prev": "Previous file in the folder (PageUp or P)",
     "next": "Next file in the folder (PageDown or N)",
-    "mute": "Mute this tile (M)",
+    "mute": "Mute this tile (M); wheel: volume",
     "volume": "Volume of this tile (Up / Down)",
     "seek": "Seek",
     "focus": "Focus this tile (double-click, Enter)",
     "unfocus": "Show all tiles (double-click, Esc)",
     "close": "Close this tile (Del)",
     "zoom": "Reset zoom and pan (0)",
+    "grip": "Drag to move this tile (right-click for more)",
     "move": "Move or copy the file to a folder",
 }
 CHIP_PAD = 9.0  # text padding inside a destination chip (plan 2.11)
@@ -72,19 +73,24 @@ CHIP_MAX = 110.0
 MIN_TITLE = 70.0  # chips only show while the title keeps this much room
 
 # Bottom-bar items left out, in this order, until the bar fits the tile.
-_DROP_ORDER = ("volume", "times", "mode_label", "prevnext", "mute", "mode")
+GRIP_W = 16.0  # the drag handle at the pill's left
+PILL_MAX = 460.0  # a video's pill: never wider than this
+_DROP_ORDER = ("times", "zoom", "grip", "mute", "prevnext")
 
 
 @dataclass
 class Bars:
-    """Where everything is, in the canvas's logical pixels."""
+    """Where everything is, in the canvas's logical pixels. Since 2.14 there is
+    one small pill over the bottom centre of the picture (``bottom``); ``top``,
+    ``title`` and ``chips`` stay empty (close, focus, the end mode and moving
+    the file live in the right-click menu)."""
     top: QRectF | None
     bottom: QRectF | None
-    controls: dict  # name -> QRectF (play, prev, next, seek, mute, volume, mode, focus, close)
+    controls: dict  # name -> QRectF (grip, play, prev, next, seek, mute, zoom)
     title: QRectF | None = None
     times: tuple | None = None  # (elapsed QRectF, total QRectF)
-    mode_label: bool = True
-    chips: list = field(default_factory=list)  # (label, color) of the chips shown
+    mode_label: bool = False
+    chips: list = field(default_factory=list)
 
     def control_at(self, pos: QPointF) -> str | None:
         for name, rect in self.controls.items():
@@ -98,82 +104,75 @@ class Bars:
 
 def bottom_items(kind: str) -> set[str]:
     if kind == VIDEO:
-        return {"play", "prevnext", "times", "seek", "mute", "volume", "mode", "mode_label"}
+        return {"grip", "play", "times", "seek", "mute"}
     if kind == GIF:
-        return {"play", "prevnext", "mode", "mode_label"}
-    return {"prevnext", "mode", "mode_label"}  # IMAGE
+        return {"grip", "play", "prevnext"}
+    return {"grip", "prevnext"}  # IMAGE
+
+
+_WIDTHS = (("grip", GRIP_W), ("play", BTN), ("prevnext", 2 * BTN + GAP), ("mute", BTN),
+           ("zoom", BTN))
 
 
 def _bottom_width(items: set[str], time_w: float) -> float:
-    w = 0.0
-    n = 0
-    for name, width in (("play", BTN), ("prevnext", 2 * BTN + GAP), ("mute", BTN),
-                        ("volume", VOLUME_W)):
-        if name in items:
-            w += width
-            n += 1
+    w = sum(width for name, width in _WIDTHS if name in items)
+    n = sum(1 for name, _ in _WIDTHS if name in items)
     if "times" in items:
-        w += 2 * time_w + GAP
-        n += 1
+        w += 2 * time_w + 2 * GAP
     if "seek" in items:
         w += SEEK_MIN
         n += 1
-    if "mode" in items:
-        w += MODE_W if "mode_label" in items else BTN
-        n += 1
-    return w + GAP * 2 * max(n - 1, 0)
+    return w + 2 * GAP * max(n - 1, 0) + 2 * PAD
 
 
-def layout_bars(tile_rect: QRectF, kind: str, time_w: float = 34.0,
-                zoomed: bool = False, chips=(), move=False) -> Bars | None:
-    """Bars and controls for a tile on screen; None if the tile is too small.
+def layout_bars(picture: QRectF, kind: str, time_w: float = 34.0,
+                zoomed: bool = False, **_ignored) -> Bars | None:
+    """The pill for a tile whose picture is at ``picture``; None if too small.
 
     ``time_w`` is the width of one time label ("12:34"), measured by the caller.
-    ``zoomed``: the top bar gets a reset-zoom button (plan 2.9).
-    ``move``: a "Move to…" button; ``chips``: (label, color, width) of destination
-    buttons next to it, as many as fit (plan 2.11). Controls "chip0", "chip1", …
+    ``zoomed``: a reset-zoom button (plan 2.9).
     """
-    r = tile_rect
-    inner_w = r.width() - 2 * INSET - 2 * PAD
-    if r.height() < BAR_H + 2 * INSET or inner_w < BTN * 2:
+    r = picture
+    avail = r.width() - 2 * INSET
+    if r.height() < BAR_H + 2 * INSET or avail < BTN * 2 + 2 * PAD:
         return None
     items = bottom_items(kind)
+    if zoomed:
+        items.add("zoom")
     for drop in (None,) + _DROP_ORDER:
         if drop is not None:
-            items.discard(drop)
             if drop == "prevnext" and kind != VIDEO:
                 continue  # keep prev/next for pictures: it's most of what they have
-        if _bottom_width(items, time_w) <= inner_w:
+            items.discard(drop)
+        if _bottom_width(items, time_w) <= avail:
             break
-    if not items:
+    if not items or _bottom_width(items, time_w) > avail:
         return None
+    width = _bottom_width(items, time_w)
+    if "seek" in items:
+        width = max(width, min(PILL_MAX, avail))  # room for a useful seek bar
+    pill = QRectF(r.center().x() - width / 2, r.bottom() - INSET - BAR_H, width, BAR_H)
     controls: dict[str, QRectF] = {}
-    bottom = QRectF(r.left() + INSET, r.bottom() - INSET - BAR_H, r.width() - 2 * INSET, BAR_H)
-    y = bottom.top() + (BAR_H - BTN) / 2
-    x = bottom.left() + PAD
-    right = bottom.right() - PAD
+    y = pill.top() + (BAR_H - BTN) / 2
+    x = pill.left() + PAD
+    right = pill.right() - PAD
 
-    def button(name, width=BTN):
+    def button(name, w=BTN):
         nonlocal x
-        controls[name] = QRectF(x, y, width, BTN)
-        x += width + 2 * GAP
+        controls[name] = QRectF(x, y, w, BTN)
+        x += w + 2 * GAP
 
+    if "grip" in items:
+        button("grip", GRIP_W)
     if "play" in items:
         button("play")
     if "prevnext" in items:
         button("prev")
         button("next")
-    # From the right: mode, then volume, then mute.
-    if "mode" in items:
-        width = MODE_W if "mode_label" in items else BTN
-        controls["mode"] = QRectF(right - width, y, width, BTN)
-        right -= width + 2 * GAP
-    if "volume" in items:
-        controls["volume"] = QRectF(right - VOLUME_W, y, VOLUME_W, BTN)
-        right -= VOLUME_W
-    if "mute" in items:
-        controls["mute"] = QRectF(right - BTN, y, BTN, BTN)
-        right -= BTN + 2 * GAP
+    for name in ("zoom", "mute"):  # from the right
+        if name in items:
+            controls[name] = QRectF(right - BTN, y, BTN, BTN)
+            right -= BTN + 2 * GAP
     times = None
     if "seek" in items:
         if "times" in items:
@@ -183,29 +182,7 @@ def layout_bars(tile_rect: QRectF, kind: str, time_w: float = 34.0,
             right -= time_w + GAP
             times = (elapsed, total)
         controls["seek"] = QRectF(x, y, max(right - x, SEEK_MIN), BTN)
-
-    top = None
-    title = None
-    shown = []
-    if r.height() >= 2 * BAR_H + 3 * INSET + 8:  # room for both bars and some picture
-        top = QRectF(r.left() + INSET, r.top() + INSET, r.width() - 2 * INSET, BAR_H)
-        ty = top.top() + (BAR_H - BTN) / 2
-        controls["close"] = QRectF(top.right() - PAD - BTN, ty, BTN, BTN)
-        controls["focus"] = QRectF(top.right() - PAD - 2 * BTN - 2 * GAP, ty, BTN, BTN)
-        leftmost = controls["focus"]
-        if zoomed and top.width() >= 5 * BTN + 2 * PAD:
-            leftmost = controls["zoom"] = QRectF(leftmost.left() - BTN - 2 * GAP, ty, BTN, BTN)
-        if move and leftmost.left() - top.left() - PAD >= BTN + 2 * GAP + MIN_TITLE:
-            leftmost = controls["move"] = QRectF(leftmost.left() - BTN - 2 * GAP, ty, BTN, BTN)
-            for i, (label, color, width) in enumerate(chips):
-                width = min(width + 2 * CHIP_PAD, CHIP_MAX)
-                left = leftmost.left() - 2 * GAP - width
-                if left - top.left() - PAD < MIN_TITLE:
-                    break
-                leftmost = controls[f"chip{i}"] = QRectF(left, ty + 3, width, BTN - 6)
-                shown.append((label, color))
-        title = QRectF(top.left() + PAD + 6, ty, leftmost.left() - top.left() - PAD - 10, BTN)
-    return Bars(top, bottom, controls, title, times, "mode_label" in items, shown)
+    return Bars(None, pill, controls, None, times)
 
 
 def seek_fraction(bars: Bars, x: float) -> float:
@@ -242,14 +219,21 @@ def paint_bars(p: QPainter, bars: Bars, tile, opacity: float, hot: str | None,
         if bar is not None:
             p.setPen(QPen(BAR_EDGE, 1))
             p.setBrush(BAR_COLOR)
-            p.drawRoundedRect(bar, RADIUS, RADIUS)
+            p.drawRoundedRect(bar, bar.height() / 2, bar.height() / 2)
     c = bars.controls
     for name, rect in c.items():
         if name == hot and name not in ("seek", "volume"):
             p.setPen(Qt.NoPen)
             p.setBrush(CLOSE_HOVER if name == "close" else HOVER_FILL)
-            p.drawRoundedRect(rect, 7, 7)
+            p.drawRoundedRect(rect, rect.height() / 2, rect.height() / 2)
     kind = tile.entry.kind
+    if "grip" in c:
+        g = c["grip"].center()
+        p.setPen(Qt.NoPen)
+        p.setBrush(TEXT if hot == "grip" else MUTED)
+        for dx in (-2.5, 2.5):
+            for dy in (-5.0, 0.0, 5.0):
+                p.drawEllipse(QPointF(g.x() + dx, g.y() + dy), 1.3, 1.3)
     if "play" in c:
         _icon(p, "play" if tile.paused else "pause", c["play"])
     if "prev" in c:

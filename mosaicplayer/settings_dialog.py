@@ -77,8 +77,8 @@ class SettingsDialog(QDialog):
         self.end_action = _combo(END_ACTIONS, c.end_action)
         self.autoplay = QCheckBox("Autoplay new tiles (off: they open paused on the first frame)",
                                   checked=c.autoplay)
-        self.autoplay_audio = _combo({"first": "First new tile only (the rest start muted)",
-                                      "all": "Every new tile", "none": "None (all start muted)"},
+        self.autoplay_audio = _combo({"all": "Every new tile", "first": "First new tile only (the rest start muted)",
+                                      "none": "None (all start muted)"},
                                      c.autoplay_audio)
         self.start_random = QCheckBox("Start new videos at a random position", checked=c.start_random)
         self.pause_min = QCheckBox("Pause everything when minimised", checked=c.pause_when_minimized)
@@ -174,7 +174,7 @@ class SettingsDialog(QDialog):
         tabs.addTab(_page(form), "Interface")
 
         # Files (plan 2.11)
-        self.send_chips = QCheckBox("Show the first 3 destinations as buttons on a tile's bar",
+        self.send_chips = QCheckBox("Show the first 3 destinations in the right-click ring",
                                     checked=c.send_chips)
         self.after_move = _combo({"remove": "Remove the tile from the wall",
                                   "keep": "Keep the tile, playing from the new place"},

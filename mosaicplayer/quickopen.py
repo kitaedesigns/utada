@@ -1,0 +1,457 @@
+"""Ctrl+K: one search box for files, tags, playlists, folders and commands.
+
+A dimmed overlay inside the main window (no separate window, so nothing steals
+focus from another desktop) with a search field and a ranked list.
+
+Search (``rank``) is plain Python and tested on its own:
+
+* Words match in any order, each anywhere in a result: the whole word, the start
+  of a word, inside a word, or its letters in order ("kyn" finds "keynote").
+  Initials work too ("dvp" finds "Diva Video Player"). Case and accents are
+  ignored, and "_", "-", "." count as spaces.
+* A file also matches by its tags and its folder's name, so "keynote 2025"
+  finds files tagged keynote in a folder called 2025.
+* ``#name`` or ``tag:name`` keeps only files with a tag starting with that
+  name (and tags with that name).
+* Better matches first: whole words over prefixes over fuzzy letters, names
+  over folders, shorter names first among equals.
+
+Enter opens the result: a file goes on the wall, a tag, playlist or folder opens
+in the library, a command runs. Ctrl+Enter shows a file in the library instead.
+"""
+
+from __future__ import annotations
+
+import os
+import threading
+import unicodedata
+from dataclasses import dataclass, field
+
+from PySide6.QtCore import (QAbstractListModel, QEvent, QModelIndex, QObject, QRectF, QSize, Qt,
+                            QTimer, Signal)
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QKeySequence, QPainter
+from PySide6.QtWidgets import (QFrame, QLabel, QLineEdit, QListView, QStyle, QStyledItemDelegate,
+                               QVBoxLayout, QWidget)
+
+from . import library, theme
+from .playlist import GIF, IMAGE, media_kind
+
+FILE, TAG, PLAYLIST, FOLDER, COMMAND = "file", "tag", "playlist", "folder", "command"
+KIND_LABELS = {FILE: "File", TAG: "Tag", PLAYLIST: "Playlist", FOLDER: "Folder",
+               COMMAND: "Command"}
+MAX_RESULTS = 60
+INDEX_LIMIT = 100_000  # files indexed across the library folders
+PANEL_W = 640
+ROW_H = 44
+
+# Scores per word (the best way it matches).
+WORD, PREFIX, INSIDE, INITIALS, TAG_HIT, FOLDER_HIT, FUZZY = 100, 80, 55, 52, 50, 25, 12
+
+
+def fold(text: str) -> str:
+    """Lowercase, without accents, separators as spaces."""
+    text = unicodedata.normalize("NFKD", text)
+    text = "".join(ch for ch in text if not unicodedata.combining(ch)).casefold()
+    for ch in "_-.,()[]{}":
+        text = text.replace(ch, " ")
+    return " ".join(text.split())
+
+
+@dataclass
+class Entry:
+    kind: str
+    title: str
+    subtitle: str = ""
+    payload: object = None  # path, tag id, playlist id, QAction…
+    tags: list = field(default_factory=list)
+    icon: str = ""
+    hint: str = ""  # shown at the right (a command's shortcut)
+    folder: str = ""  # a file's folder name
+    _title: str = ""  # folded, filled by prepare()
+    _words: tuple = ()
+    _tags: tuple = ()
+    _folder: str = ""
+
+    def prepare(self) -> "Entry":
+        self._title = fold(self.title)
+        self._words = tuple(self._title.split())
+        self._tags = tuple(fold(t) for t in self.tags)
+        self._folder = fold(self.folder)
+        return self
+
+
+def _fuzzy(needle: str, hay: str) -> int:
+    """Letters of ``needle`` (3 or more) in order in ``hay``, not too spread out:
+    a score that prefers them close together, or 0."""
+    if len(needle) < 3:
+        return 0  # two letters in order match nearly anything
+    at, gaps = -1, 0
+    for ch in needle:
+        found = hay.find(ch, at + 1)
+        if found < 0:
+            return 0
+        if at >= 0:
+            gaps += found - at - 1
+        at = found
+    if gaps > 2 * len(needle):
+        return 0
+    return max(1, FUZZY - min(gaps, FUZZY - 1))
+
+
+def _word_score(word: str, e: Entry) -> int:
+    best = 0
+    for w in e._words:
+        if w == word:
+            return WORD
+        if w.startswith(word):
+            best = max(best, PREFIX)
+    if best:
+        return best
+    if word in e._title:
+        return INSIDE
+    if len(word) >= 3 and word in "".join(w[0] for w in e._words):
+        return INITIALS  # "dvp": Diva Video Player
+    for t in e._tags:
+        if t == word or t.startswith(word):
+            return TAG_HIT
+    if word in e._folder.split() or (len(word) >= 3 and word in e._folder):
+        return FOLDER_HIT
+    return _fuzzy(word, e._title.replace(" ", ""))
+
+
+def parse(query: str) -> tuple[list[str], list[str]]:
+    """(words, tag filters) from what was typed."""
+    words, tags = [], []
+    for raw in query.split():
+        low = raw.casefold()
+        if low.startswith("#") and len(raw) > 1:
+            tags.append(fold(raw[1:]))
+        elif low.startswith("tag:") and len(raw) > 4:
+            tags.append(fold(raw[4:]))
+        else:
+            words += fold(raw).split()
+    return words, [t for t in tags if t]
+
+
+def score(entry: Entry, words: list[str], tags: list[str]) -> int:
+    """0 if ``entry`` doesn't match, else higher for better matches."""
+    total = 0
+    for t in tags:
+        if entry.kind == TAG:
+            if not entry._title.startswith(t):
+                return 0
+            total += PREFIX
+        elif entry.kind == FILE:
+            if not any(x.startswith(t) for x in entry._tags):
+                return 0
+            total += TAG_HIT
+        else:
+            return 0  # a tag filter shows only files and tags
+    for word in words:
+        s = _word_score(word, entry)
+        if not s:
+            return 0
+        total += s
+    if words and entry._title.startswith(" ".join(words)):
+        total += 30  # the name starts with what was typed
+    return total
+
+
+def rank(entries: list[Entry], query: str, limit: int = MAX_RESULTS) -> list[Entry]:
+    words, tags = parse(query)
+    if not words and not tags:
+        return entries[:limit]
+    found = []
+    for e in entries:
+        s = score(e, words, tags)
+        if s:
+            found.append((-s, len(e.title), e.title.casefold(), id(e), e))
+    found.sort(key=lambda x: x[:4])
+    return [x[-1] for x in found[:limit]]
+
+
+def file_entry(path: str, tags=()) -> Entry:
+    name = os.path.basename(path)
+    folder = os.path.dirname(path)
+    kind = media_kind(path)
+    icon = "image" if kind == IMAGE else "gif" if kind == GIF else "film"
+    return Entry(FILE, name, folder, path, list(tags), icon,
+                 folder=os.path.basename(folder.rstrip("\\/"))).prepare()
+
+
+# --- the file index -----------------------------------------------------------------
+
+
+class FileIndex(QObject):
+    """Media files in the library folders, listed on a background thread and
+    kept between searches (each Ctrl+K refreshes it)."""
+
+    updated = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.paths: list[str] = []
+        self.folders: list[str] = []
+        # (normcased path, Entry) per file, made on the scanning thread: building
+        # them costs ~30 µs each, too much to redo on every Ctrl+K.
+        self.entries: list[tuple[str, Entry]] = []
+        self._running = False
+        self._lock = threading.Lock()
+
+    def refresh(self, roots: list[str]):
+        with self._lock:
+            if self._running:
+                return
+            self._running = True
+        threading.Thread(target=self._scan, args=(list(roots),), daemon=True,
+                         name="quickopen-index").start()
+
+    def _scan(self, roots):
+        paths, folders, entries = [], set(), []
+        try:
+            for root in roots:
+                if not os.path.isdir(root):
+                    continue
+                items, _ = library.scan_folder(root, recursive=True,
+                                               limit=max(INDEX_LIMIT - len(paths), 1))
+                for item in items:
+                    paths.append(item.path)
+                    folders.add(os.path.dirname(item.path))
+                    entries.append((os.path.normcase(item.path), file_entry(item.path)))
+                if len(paths) >= INDEX_LIMIT:
+                    break
+        finally:
+            self.paths, self.folders, self.entries = paths, sorted(folders), entries
+            with self._lock:
+                self._running = False
+            self.updated.emit()  # queued to the UI thread
+
+
+# --- the overlay --------------------------------------------------------------------
+
+
+class _Model(QAbstractListModel):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.rows: list[Entry] = []
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.rows)
+
+    def data(self, index, role=Qt.DisplayRole):
+        if not index.isValid():
+            return None
+        e = self.rows[index.row()]
+        if role == Qt.DisplayRole:
+            return e.title
+        if role == Qt.UserRole:
+            return e
+        if role == Qt.ToolTipRole:
+            return e.subtitle or None
+        return None
+
+    def set_rows(self, rows):
+        self.beginResetModel()
+        self.rows = rows
+        self.endResetModel()
+
+
+class _Delegate(QStyledItemDelegate):
+    def sizeHint(self, option, index):
+        return QSize(PANEL_W - 16, ROW_H)
+
+    def paint(self, p: QPainter, option, index):
+        e: Entry = index.data(Qt.UserRole)
+        r = QRectF(option.rect).adjusted(4, 1, -4, -1)
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing)
+        if option.state & QStyle.State_Selected:
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(76, 141, 255, 60))
+            p.drawRoundedRect(r, 8, 8)
+        icon_box = QRectF(r.left() + 10, r.center().y() - 9, 18, 18)
+        if e.kind == TAG and isinstance(e.payload, tuple) and e.payload[1]:
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(e.payload[1]))
+            p.drawEllipse(icon_box.adjusted(4, 4, -4, -4))
+        else:
+            theme.draw_icon(p, e.icon or "file", icon_box, QColor(theme.MUTED))
+        font = QFont(option.font)
+        font.setPixelSize(13)
+        p.setFont(font)
+        right = r.right() - 10
+        label = e.hint or KIND_LABELS.get(e.kind, "")
+        small = QFont(font)
+        small.setPixelSize(11)
+        p.setFont(small)
+        label_w = QFontMetricsF(small).horizontalAdvance(label) + 14
+        chip = QRectF(right - label_w, r.center().y() - 10, label_w, 20)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(255, 255, 255, 14))
+        p.drawRoundedRect(chip, 6, 6)
+        p.setPen(QColor(theme.FAINT))
+        p.drawText(chip, Qt.AlignCenter, label)
+        text_left = icon_box.right() + 12
+        text_w = chip.left() - 12 - text_left
+        p.setFont(font)
+        fm = QFontMetricsF(font)
+        p.setPen(QColor(theme.TEXT))
+        if e.subtitle:
+            title_r = QRectF(text_left, r.top() + 5, text_w, 18)
+            sub_r = QRectF(text_left, r.top() + 22, text_w, 16)
+        else:
+            title_r = QRectF(text_left, r.top(), text_w, r.height())
+            sub_r = None
+        p.drawText(title_r, Qt.AlignLeft | Qt.AlignVCenter,
+                   fm.elidedText(e.title, Qt.ElideMiddle, text_w))
+        if sub_r is not None:
+            p.setFont(small)
+            extra = e.subtitle
+            if e.tags:
+                extra = "#" + "  #".join(e.tags) + "   " + extra
+            p.setPen(QColor(theme.FAINT))
+            p.drawText(sub_r, Qt.AlignLeft | Qt.AlignVCenter,
+                       QFontMetricsF(small).elidedText(extra, Qt.ElideMiddle, text_w))
+        p.restore()
+
+
+class QuickOpen(QWidget):
+    """The Ctrl+K overlay. ``sources()`` returns the entries to search (the window
+    builds them: files from the index plus tags, playlists, folders, commands);
+    ``activated(entry, alt)`` is emitted on Enter (alt: Ctrl+Enter)."""
+
+    activated = Signal(object, bool)
+
+    def __init__(self, sources, parent: QWidget):
+        super().__init__(parent)
+        self.sources = sources
+        self.entries: list[Entry] = []
+        self.setAttribute(Qt.WA_StyledBackground)
+        self.setStyleSheet("QuickOpen { background: rgba(0,0,0,110); }")
+        self.panel = QFrame(self)
+        self.panel.setObjectName("quickopen")
+        self.panel.setStyleSheet(
+            f"QFrame#quickopen {{ background: {theme.RAISED}; border: 1px solid {theme.BORDER};"
+            " border-radius: 14px; }"
+            f"QFrame#quickopen QLineEdit {{ background: transparent; border: none;"
+            f" border-bottom: 1px solid {theme.BORDER}; border-radius: 0; padding: 12px 8px;"
+            " font-size: 15px; }"
+            "QFrame#quickopen QListView { background: transparent; border: none; }"
+            f"QFrame#quickopen QLabel {{ color: {theme.FAINT}; font-size: 11px; }}")
+        column = QVBoxLayout(self.panel)
+        column.setContentsMargins(8, 4, 8, 8)
+        column.setSpacing(4)
+        self.field = QLineEdit(placeholderText="Search files, tags, playlists, folders, commands…")
+        self.field.addAction(theme.icon("search", theme.FAINT), QLineEdit.LeadingPosition)
+        # Search a moment after typing stops (a 50,000-file library takes ~0.1 s).
+        self._typing = QTimer(self, singleShot=True, interval=60)
+        self._typing.timeout.connect(lambda: self._search(self.field.text()))
+        self.field.textChanged.connect(lambda _t: self._typing.start())
+        self.field.installEventFilter(self)
+        column.addWidget(self.field)
+        self.model = _Model(self)
+        self.list = QListView()
+        self.list.setModel(self.model)
+        self.list.setItemDelegate(_Delegate(self.list))
+        self.list.setUniformItemSizes(True)
+        self.list.setFocusPolicy(Qt.NoFocus)
+        self.list.clicked.connect(lambda index: self._activate(index, False))
+        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        column.addWidget(self.list, 1)
+        parent.installEventFilter(self)  # follow the window's size
+        self.hints = QLabel("↵ open    Ctrl+↵ show in library    #tag to filter    Esc close")
+        column.addWidget(self.hints)
+        self.hide()
+
+    # --- open / close ---
+
+    def open(self, text: str = ""):
+        self.entries = self.sources()
+        self.setGeometry(self.parent().rect())
+        self._place()
+        self.show()
+        self.raise_()
+        self.field.setText(text)
+        self._typing.stop()
+        self._search(text)
+        self.field.setFocus(Qt.ShortcutFocusReason)
+        self.field.selectAll()
+
+    def refresh_entries(self):
+        """New files arrived from the index: search again, keeping the selection row."""
+        if self.isVisible():
+            self.entries = self.sources()
+            self._search(self.field.text())
+
+    def _place(self):
+        """Centred near the top; as tall as the results (up to 8 rows)."""
+        w = min(PANEL_W, self.width() - 32)
+        rows = max(1, min(len(self.model.rows), 8))
+        h = min(rows * ROW_H + 110, max(self.height() - 120, 200))
+        self.panel.setGeometry(int((self.width() - w) / 2), int(min(96, self.height() * 0.12)),
+                               int(w), int(h))
+
+    def resizeEvent(self, event):
+        self._place()
+
+    def mousePressEvent(self, event):
+        if not self.panel.geometry().contains(event.position().toPoint()):
+            self.close_overlay()
+
+    def close_overlay(self):
+        self.hide()
+        if self.parent() is not None:
+            self.parent().setFocus()
+
+    # --- search ---
+
+    def _search(self, text: str):
+        self.model.set_rows(rank(self.entries, text))
+        if self.model.rows:
+            self.list.setCurrentIndex(self.model.index(0))
+        self._place()
+
+    def results(self) -> list[Entry]:
+        return list(self.model.rows)
+
+    def _activate(self, index, alt: bool):
+        if not index.isValid():
+            return
+        entry = self.model.rows[index.row()]
+        self.close_overlay()
+        self.activated.emit(entry, alt)
+
+    def eventFilter(self, obj, event):
+        if obj is self.parent() and event.type() == QEvent.Resize and self.isVisible():
+            self.setGeometry(self.parent().rect())
+            return False
+        if obj is self.field and event.type() == QEvent.KeyPress:
+            key = event.key()
+            row = self.list.currentIndex().row()
+            n = len(self.model.rows)
+            if key in (Qt.Key_Down, Qt.Key_Up, Qt.Key_PageDown, Qt.Key_PageUp) and n:
+                step = {Qt.Key_Down: 1, Qt.Key_Up: -1, Qt.Key_PageDown: 8,
+                        Qt.Key_PageUp: -8}[key]
+                self.list.setCurrentIndex(self.model.index(max(0, min(n - 1, row + step))))
+                return True
+            if key in (Qt.Key_Return, Qt.Key_Enter):
+                if self._typing.isActive():  # Enter right after typing: use the new results
+                    self._typing.stop()
+                    self._search(self.field.text())
+                self._activate(self.list.currentIndex(),
+                               bool(event.modifiers() & Qt.ControlModifier))
+                return True
+            if key == Qt.Key_Escape:
+                self.close_overlay()
+                return True
+        if obj is self.field and event.type() == QEvent.ShortcutOverride:
+            if event.key() in (Qt.Key_Escape, Qt.Key_Up, Qt.Key_Down, Qt.Key_Return,
+                               Qt.Key_Enter, Qt.Key_Space) or event.matches(
+                    QKeySequence.SelectAll):
+                event.accept()  # the window's shortcuts don't fire while typing
+                return True
+            if event.text() and event.text().isprintable() and not (
+                    event.modifiers() & (Qt.ControlModifier | Qt.AltModifier)):
+                event.accept()
+                return True
+        return False

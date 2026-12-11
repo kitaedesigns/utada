@@ -57,6 +57,8 @@ class Entry:
     start_random: bool = False
     position: float = 0.0  # seconds; GridPlayer stores milliseconds
     size_weight: float = 1.0  # relative tile area in puzzle layouts (MosaicPlayer only)
+    rotate: int = 0  # extra clockwise turn, 0/90/180/270 (on top of the file's own)
+    flip: bool = False  # mirrored left to right
     extra: dict = field(default_factory=dict)  # untouched GridPlayer fields
     id: int = field(default_factory=lambda: next(_ids), compare=False, repr=False)
     # Set by the player when an image file turns out to be animated (WebP, AVIF):
@@ -90,6 +92,10 @@ class Entry:
             params["current_position"] = int(self.position * 1000)
         if self.size_weight != 1.0:
             params["gm_size_weight"] = round(self.size_weight, 3)
+        if self.rotate:
+            params["gm_rotate"] = self.rotate
+        if self.flip:
+            params["gm_flip"] = True
         return params
 
 
@@ -203,6 +209,8 @@ def entry_from_params(path: str, params: dict) -> Entry:
         start_random=bool(vp.pop("is_start_random", False)),
         position=_number(vp.pop("current_position", 0), 0.0, 0.0, 1e12) / 1000,
         size_weight=_number(vp.pop("gm_size_weight", 1.0), 1.0, MIN_WEIGHT, MAX_WEIGHT),
+        rotate=int(_number(vp.pop("gm_rotate", 0), 0, 0, 270)) // 90 * 90,
+        flip=bool(vp.pop("gm_flip", False)),
         extra=vp,
     )
 
