@@ -18,6 +18,10 @@ The menu entry runs the checkout, so changes to the code show up the next
 time you start it. `--uninstall` removes the entry; your settings stay. Or
 `pip install .` for a `mosaicplayer` command.
 
+On Windows: `.\tools\dev.ps1 setup` once, then `.\tools\dev.ps1 run`, or
+`.\tools\make_shortcut.ps1` for a "Diva Video Player" desktop shortcut that
+runs the checkout without a console window (`tools\diva.pyw`).
+
 Command-line options apply to that run only (your saved settings stay as they
 were, unless you change the same setting in the app):
 `--layout {puzzle,rows,columns,grid,fixed-grid}`, `--decoder
