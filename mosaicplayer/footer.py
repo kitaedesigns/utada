@@ -29,7 +29,9 @@ TIPS = {
     "volume": "Master volume: scales every tile (Ctrl+Up / Ctrl+Down)",
     "maximize": "Maximize (F10)",
     "fullscreen": "Full screen (F11)",
+    "clear": "Close every tile (Ctrl+Shift+Del); Ctrl+Z brings them back",
 }
+CLEAR_LABEL = "Clear all"
 ACTIVE_TIPS = {
     "library": "Hide the library (Ctrl+B)",
     "maximize": "Restore the previous size (F10)",
@@ -41,15 +43,18 @@ class Footer(QWidget):
     maximize_clicked = Signal()
     fullscreen_clicked = Signal()
     library_clicked = Signal()
+    clear_clicked = Signal()
 
     def __init__(self, master: MasterAudio, parent=None):
         super().__init__(parent)
         self.master = master
         self.mode = NORMAL
         self.library_open = False
+        self.has_tiles = False  # "Clear all" is greyed out on an empty wall
         self.setFixedHeight(HEIGHT)
         # Never so narrow that the window buttons cover the readout.
-        self.setMinimumWidth(int(self.controls()["level"].right() + 2 * BTN + 4 + 2 * PAD))
+        self.setMinimumWidth(int(self.controls()["level"].right() + 2 * BTN + 4 + 2 * PAD
+                                 + self._clear_width() + 12))
         self.setMouseTracking(True)
         self.setAttribute(Qt.WA_OpaquePaintEvent)
         self._hot: str | None = None
@@ -76,12 +81,23 @@ class Footer(QWidget):
         level = QRectF(volume.right() + 6, y, metrics.horizontalAdvance(WIDEST_LEVEL) + 4, BTN)
         fullscreen = QRectF(self.width() - PAD - BTN, y, BTN, BTN)
         maximize = QRectF(fullscreen.left() - 4 - BTN, y, BTN, BTN)
+        width = self._clear_width()
+        clear = QRectF(maximize.left() - 12 - width, y, width, BTN)
         return {"library": library, "label": label, "mute": mute, "volume": volume, "level": level,
-                "maximize": maximize, "fullscreen": fullscreen}
+                "clear": clear, "maximize": maximize, "fullscreen": fullscreen}
+
+    def _clear_width(self) -> float:
+        return QFontMetricsF(self._font()).horizontalAdvance(CLEAR_LABEL) + 18
+
+    def set_has_tiles(self, on: bool):
+        if on != self.has_tiles:
+            self.has_tiles = on
+            self.update()
 
     def _control_at(self, pos: QPointF) -> str | None:
         for name, r in self.controls().items():
-            if name not in ("level", "label") and r.contains(pos):
+            if name not in ("level", "label") and r.contains(pos) and (
+                    name != "clear" or self.has_tiles):
                 return name
         return None
 
@@ -119,13 +135,15 @@ class Footer(QWidget):
         c = self.controls()
         p.setPen(hoverbar.MUTED)
         p.drawText(c["label"], Qt.AlignVCenter | Qt.AlignLeft, LABEL)
-        for name in ("library", "mute", "maximize", "fullscreen"):
+        for name in ("library", "mute", "clear", "maximize", "fullscreen"):
             fill = (ACTIVE if self._is_active(name)
                     else hoverbar.HOVER_FILL if self._hot == name else None)
             if fill is not None:
                 p.setPen(Qt.NoPen)
                 p.setBrush(fill)
                 p.drawRoundedRect(c[name], 6, 6)
+        p.setPen(hoverbar.TEXT if self.has_tiles else QColor(110, 110, 114))
+        p.drawText(c["clear"], Qt.AlignCenter, CLEAR_LABEL)
         _library_icon(p, c["library"])
         _maximize_icon(p, c["maximize"], restore=self.mode == MAXIMIZED)
         hoverbar._icon(p, "unfocus" if self.mode == FULLSCREEN else "focus", c["fullscreen"])
@@ -153,6 +171,8 @@ class Footer(QWidget):
         elif name == "volume":
             self._dragging = True
             self._slide(event.position().x())
+        elif name == "clear":
+            self.clear_clicked.emit()
         elif name == "maximize":
             self.maximize_clicked.emit()
         elif name == "fullscreen":

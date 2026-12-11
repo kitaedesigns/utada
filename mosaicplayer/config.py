@@ -150,7 +150,9 @@ class Config:
 
     # Interface
     titles: str = "hover"  # never / hover / always
-    remember_zoom: bool = False  # plan 2.9: zoom and pan per file, kept in settings.json
+    remember_zoom: bool = False
+    # Plan 2.10 B: "Delete file" commands (to the Recycle Bin only). Off: none show.
+    allow_disk_delete: bool = False  # plan 2.9: zoom and pan per file, kept in settings.json
     hide_cursor_ms: int = 2500
     stay_on_top: bool = False
     show_menubar: bool = True

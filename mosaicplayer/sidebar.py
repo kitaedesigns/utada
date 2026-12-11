@@ -20,11 +20,11 @@ from PySide6.QtCore import (QAbstractTableModel, QEvent, QFileSystemWatcher, QMi
                             QModelIndex, QObject, QPointF, QRectF, QSize, Qt, QTimer, QUrl,
                             Signal)
 from PySide6.QtGui import (QColor, QIcon, QFont, QFontMetrics, QKeySequence, QPainter, QPainterPath,
-                           QPixmap)
+                           QPen, QPixmap)
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox,
                                QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel,
                                QLineEdit, QListView, QMenu, QSlider, QSplitter, QStackedWidget,
-                               QStyle, QStyledItemDelegate, QTableView, QToolButton,
+                               QStyle, QStyledItemDelegate, QTableView, QToolButton, QToolTip,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from . import library
@@ -321,6 +321,12 @@ class ThumbDelegate(QStyledItemDelegate):
         super().__init__(parent)
         self.model = model
         self.size = 128
+        self.on_wall: set[str] = set()  # normcased paths of files shown in tiles
+
+    def dot_rect(self, cell) -> QRectF:
+        """Where the "on the wall" dot of a cell is (a click on it closes the tile)."""
+        cell = QRectF(cell).adjusted(3, 3, -3, -3)
+        return QRectF(cell.right() - 3 - DOT - 4, cell.top() + 3 + 4, DOT, DOT)
 
     def cell_size(self) -> QSize:
         return QSize(self.size + 12, round(self.size * 0.62) + 30)
@@ -372,6 +378,8 @@ class ThumbDelegate(QStyledItemDelegate):
         if item.kind == VIDEO and item.duration:
             _pill(p, QPointF(box.right() - 4, box.bottom() - 4),
                   library.format_duration(item.duration), top_left=False)
+        if _key(item.path) in self.on_wall:
+            _dot(p, self.dot_rect(option.rect))
         name = QFont(option.font)
         name.setPixelSize(11)
         p.setFont(name)
@@ -380,6 +388,78 @@ class ThumbDelegate(QStyledItemDelegate):
         p.drawText(text_rect, Qt.AlignLeft | Qt.AlignVCenter,
                    QFontMetrics(name).elidedText(item.name, Qt.ElideMiddle, int(text_rect.width())))
         p.restore()
+
+
+DOT = 12.0
+DOT_TIP = "On the wall. Click the dot to close its tile."
+
+
+def _key(path: str) -> str:
+    return os.path.normcase(os.path.abspath(path))
+
+
+def _dot(p: QPainter, r: QRectF):
+    """The accent dot marking a file that is open in a tile (plan 2.10)."""
+    p.save()
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setPen(QPen(QColor(0, 0, 0, 160), 2))
+    p.setBrush(QColor(76, 141, 255))
+    p.drawEllipse(r)
+    p.restore()
+
+
+class NameDelegate(QStyledItemDelegate):
+    """The List view's Name column, with the same "on the wall" dot at its right."""
+
+    def __init__(self, model, parent=None):
+        super().__init__(parent)
+        self.model = model
+        self.on_wall: set[str] = set()
+
+    def dot_rect(self, cell) -> QRectF:
+        cell = QRectF(cell)
+        return QRectF(cell.right() - DOT - 6, cell.center().y() - DOT / 2, DOT, DOT)
+
+    def paint(self, p: QPainter, option, index):
+        super().paint(p, option, index)
+        item = self.model.item(index.row())
+        if item is not None and _key(item.path) in self.on_wall:
+            _dot(p, self.dot_rect(option.rect))
+
+
+class _DotClicks(QObject):
+    """A click on an "on the wall" dot closes that tile instead of selecting."""
+
+    def __init__(self, sidebar, view, delegate):
+        super().__init__(view)
+        self.sidebar, self.view, self.delegate = sidebar, view, delegate
+
+    def _dot_at(self, pos):
+        index = self.view.indexAt(pos)
+        if not index.isValid() or (self.view is self.sidebar.table and index.column() != 0):
+            return None
+        item = self.sidebar.model.item(index.row())
+        if item is None or _key(item.path) not in self.delegate.on_wall:
+            return None
+        if self.delegate.dot_rect(self.view.visualRect(index)).adjusted(-3, -3, 3, 3) \
+                .contains(QPointF(pos)):
+            return item.path
+        return None
+
+    def eventFilter(self, obj, event):
+        kind = event.type()
+        if kind in (QEvent.MouseButtonPress, QEvent.MouseButtonDblClick) \
+                and event.button() == Qt.LeftButton:
+            path = self._dot_at(event.position().toPoint())
+            if path is not None:
+                if kind == QEvent.MouseButtonPress:
+                    self.sidebar.remove_from_wall_requested.emit(path)
+                return True
+        elif kind == QEvent.ToolTip:
+            if self._dot_at(event.pos()) is not None:
+                QToolTip.showText(event.globalPos(), DOT_TIP, self.view)
+                return True
+        return False
 
 
 def _pill(p: QPainter, at, text: str, top_left: bool):
@@ -480,9 +560,17 @@ class _Keys(QObject):
     change a tile's volume on Up/Down)."""
 
     KEYS = {Qt.Key_Up, Qt.Key_Down, Qt.Key_Left, Qt.Key_Right, Qt.Key_Home, Qt.Key_End,
-            Qt.Key_PageUp, Qt.Key_PageDown, Qt.Key_Return, Qt.Key_Enter}
+            Qt.Key_PageUp, Qt.Key_PageDown, Qt.Key_Return, Qt.Key_Enter,
+            Qt.Key_Delete, Qt.Key_Backspace}  # Del here never closes a tile
 
     def eventFilter(self, obj, event):
+        if (event.type() == QEvent.KeyPress and event.key() == Qt.Key_Delete
+                and event.modifiers() & Qt.ShiftModifier):
+            sidebar = self.parent()
+            paths = sidebar.selected_paths()
+            if sidebar.disk_delete and paths and obj is not sidebar.tree:
+                sidebar.delete_requested.emit(paths)
+            return True
         if event.type() == QEvent.ShortcutOverride:
             if event.key() in self.KEYS and not (event.modifiers() & Qt.ControlModifier):
                 event.accept()
@@ -496,6 +584,8 @@ class _Keys(QObject):
 class Sidebar(QWidget):
     add_requested = Signal(list)  # paths to add as tiles
     play_folder_requested = Signal(list)  # one tile, these files as its queue
+    remove_from_wall_requested = Signal(str)  # the dot on a file that is in a tile
+    delete_requested = Signal(list)  # send to the Recycle Bin (only if turned on)
 
     def __init__(self, config: Config, parent=None, service: ThumbService | None = None):
         super().__init__(parent)
@@ -513,6 +603,7 @@ class Sidebar(QWidget):
         self.location: str | None = None  # a folder, RECENT, or None
         self.complete = True
         self.on_wall: set[str] = set()  # normcased paths shown in tiles
+        self.disk_delete = False  # Settings: "Enable delete-from-disk commands"
         self._listing_gen = 0
         self._watcher = QFileSystemWatcher(self)
         self._watcher.directoryChanged.connect(lambda _d: self._relist.start())
@@ -668,6 +759,10 @@ class Sidebar(QWidget):
             self.stack.addWidget(view)
         # One selection for both views: switching views keeps it.
         self.table.setSelectionModel(self.grid.selectionModel())
+        self.name_delegate = NameDelegate(self.model, self.table)
+        self.table.setItemDelegateForColumn(0, self.name_delegate)
+        for view, delegate in ((self.grid, self.delegate), (self.table, self.name_delegate)):
+            view.viewport().installEventFilter(_DotClicks(self, view, delegate))
         self.table.setColumnWidth(0, 160)
         files_col.addWidget(self.stack, 1)
 
@@ -999,8 +1094,15 @@ class Sidebar(QWidget):
             self.play_folder_requested.emit(self.shown_paths())
 
     def set_open_paths(self, paths):
-        """Files currently on the wall (for "Add to wall" being disabled)."""
-        self.on_wall = {os.path.normcase(os.path.abspath(p)) for p in paths}
+        """Files currently on the wall: "Add to wall" is off for them, and they
+        get a dot that closes their tile when clicked."""
+        self.on_wall = {_key(p) for p in paths}
+        self.delegate.on_wall = self.name_delegate.on_wall = self.on_wall
+        self.grid.viewport().update()
+        self.table.viewport().update()
+
+    def set_disk_delete(self, on: bool):
+        self.disk_delete = on
 
     def _file_menu(self, pos):
         view = self._view()
@@ -1023,6 +1125,12 @@ class Sidebar(QWidget):
             menu.addAction("Show in Explorer", lambda: reveal_in_explorer(paths[0]))
             menu.addAction("Copy path", lambda: QApplication.clipboard().setText(
                 "\n".join(os.path.normpath(p) for p in paths)))
+            on_wall = [p for p in paths if _key(p) in self.on_wall]
+            if on_wall:
+                menu.addAction("Close on the wall", lambda: [
+                    self.remove_from_wall_requested.emit(p) for p in on_wall])
+            if self.disk_delete:
+                menu.addAction("Delete file…\tShift+Del", lambda: self.delete_requested.emit(paths))
             menu.addSeparator()
         menu.addAction("Play folder in a tile", self.play_folder).setEnabled(bool(self.model.rows))
         menu.addAction("Add all to wall", self.add_all).setEnabled(bool(self.model.rows))

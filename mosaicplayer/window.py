@@ -9,11 +9,13 @@ from pathlib import Path
 
 from PySide6.QtCore import QByteArray, QEvent, QPointF, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QKeySequence
-from PySide6.QtWidgets import (QDialog, QFileDialog, QInputDialog, QLabel, QMainWindow,
-                               QMenu, QMessageBox, QSplitter, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QCheckBox, QDialog, QFileDialog, QInputDialog, QLabel,
+                               QMainWindow, QMenu, QMessageBox, QPushButton, QSplitter,
+                               QVBoxLayout, QWidget)
 
-from . import APP_NAME, __version__, settings_file, winmode
+from . import APP_NAME, __version__, settings_file, trash, winmode
 from .canvas import MAX_TILES, Canvas
+from .undo import Step, UndoStack
 from .zoom import KEY_STEP as ZOOM_KEY_STEP
 from .audio import MASTER_STEP
 from .config import PLAYLIST_FIELDS, Config
@@ -41,7 +43,9 @@ HELP = f"""<h3>{APP_NAME} keys</h3><table cellspacing=4>
 <tr><td><b>+ / −</b></td><td>zoom in / out</td><td><b>0</b>, <b>Z</b></td><td>reset zoom (fit); <b>1</b>: 100 %</td></tr>
 <tr><td><b>Middle-drag</b>, <b>Shift+arrows</b></td><td>pan a zoomed tile</td><td><b>Shift+wheel</b></td><td>seek ±5 s</td></tr>
 <tr><td><b>Double-click</b>, <b>Enter</b></td><td>focus one video</td><td><b>Esc</b></td><td>show all / leave fullscreen</td></tr>
-<tr><td><b>Alt+drag</b> a tile</td><td>swap it with another</td><td><b>Del</b></td><td>remove current tile</td></tr>
+<tr><td><b>Alt+drag</b> a tile</td><td>swap it with another</td><td><b>Del</b>, <b>Backspace</b></td><td>close the current (or selected) tiles</td></tr>
+<tr><td><b>Ctrl+Z</b>, <b>Ctrl+Shift+Z</b></td><td>undo, redo closing tiles</td><td><b>Ctrl+Shift+Del</b></td><td>clear all (asks above 3)</td></tr>
+<tr><td><b>Ctrl+click</b>, <b>Shift+click</b></td><td>select tiles</td><td><b>Ctrl+A</b>, <b>Esc</b></td><td>select all, clear selection</td></tr>
 <tr><td><b>Alt+1</b>–<b>Alt+5</b></td><td>puzzle, rows, columns, grid, fixed grid</td><td><b>R</b></td><td>reshuffle puzzle</td></tr>
 <tr><td><b>C</b></td><td>allow cropping on / off</td><td><b>[ ]</b></td><td>gap smaller / bigger</td></tr>
 <tr><td><b>B</b></td><td>puzzle tile sizes: equal / balanced / fill</td><td></td><td></td></tr>
@@ -123,6 +127,8 @@ class MainWindow(QMainWindow):
         self.sidebar.setMinimumWidth(180)
         self.sidebar.add_requested.connect(self.load)
         self.sidebar.play_folder_requested.connect(self.play_queue)
+        self.sidebar.remove_from_wall_requested.connect(self._remove_path_from_wall)
+        self.sidebar.delete_requested.connect(self.delete_from_disk)
         self.body = QSplitter(Qt.Horizontal)
         self.body.setChildrenCollapsible(False)
         self.body.setHandleWidth(3)
@@ -151,6 +157,14 @@ class MainWindow(QMainWindow):
         self.canvas.tiles_changed.connect(
             lambda: self.sidebar.set_open_paths([t.entry.path for t in self.canvas.tiles]))
         self.canvas.message.connect(self.toast)
+        # Plan 2.10: closing tiles (X, Del, Clear all) can be undone; one history
+        # for every undoable action (2.11's moves join it).
+        self.history = UndoStack()
+        self.canvas.remove_handler = self.remove_tiles
+        self._ask_before_disk_delete = True  # "Don't ask again this session"
+        self.footer.clear_clicked.connect(self.clear_all)
+        self.canvas.tiles_changed.connect(
+            lambda: self.footer.set_has_tiles(bool(self.canvas.tiles)))
         # The wall is saved a moment after it changes as well as on closing, so
         # a crash or power cut loses little (plan 2.8).
         self._save_session_timer = QTimer(self, singleShot=True, interval=2000)
@@ -163,8 +177,18 @@ class MainWindow(QMainWindow):
         self._toast.setStyleSheet(
             "background: rgba(0,0,0,200); color: white; padding: 10px 16px; border-radius: 6px;")
         self._toast.hide()
+        # An action next to the notice ("Undo"), shown only with notices that have one.
+        self._toast_action = QPushButton(self)
+        self._toast_action.setCursor(Qt.PointingHandCursor)
+        self._toast_action.setStyleSheet(
+            "QPushButton { background: rgba(76,141,255,230); color: white; border: none;"
+            " padding: 9px 14px; border-radius: 6px; font-weight: bold; }"
+            "QPushButton:hover { background: rgb(100,160,255); }")
+        self._toast_action.hide()
+        self._toast_action_slot = None
+        self._toast_action.clicked.connect(self._run_toast_action)
         self._toast_timer = QTimer(self, singleShot=True)
-        self._toast_timer.timeout.connect(self._toast.hide)
+        self._toast_timer.timeout.connect(self._hide_toast)
 
         self._empty = QLabel(
             "Drag videos here\n\n"
@@ -252,6 +276,24 @@ class MainWindow(QMainWindow):
         self._act(m, "Close all videos", self.close_all, ["Ctrl+W"])
         self._act(m, "Quit", self.close, ["Ctrl+Q"])
 
+        m = self.edit_menu = bar.addMenu("&Edit")
+        self.undo_action = self._act(m, "Undo", self.undo, ["Ctrl+Z"])
+        self.redo_action = self._act(m, "Redo", self.redo, ["Ctrl+Shift+Z", "Ctrl+Y"])
+        m.aboutToShow.connect(self._update_undo_actions)
+        m.addSeparator()
+        self._act(m, "Remove tile (or the selected tiles)", self.remove_targets,
+                  ["Del", "Backspace"])
+        self._act(m, "Remove all others", self._current(self.remove_others))
+        self._act(m, "Clear all…", self.clear_all, ["Ctrl+Shift+Del"])
+        m.addSeparator()
+        self._act(m, "Select all tiles", self.select_all, ["Ctrl+A"])
+        self._act(m, "Clear selection", c.clear_selection)
+        # Opt-in (Settings > Interface); hidden and inactive while it is off.
+        self.disk_delete_separator = m.addSeparator()
+        self.disk_delete_action = self._act(m, "Delete file to the Recycle Bin…",
+                                            self.delete_targets_from_disk, ["Shift+Del"])
+        self._sync_disk_delete()
+
         m = self.play_menu = bar.addMenu("&Playback")
         # Space and M act on the current tile (plan 2.4); with Shift, on all.
         self._act(m, "Pause / play current tile", self._current(lambda t: t.toggle_pause()),
@@ -317,7 +359,6 @@ class MainWindow(QMainWindow):
         self._act(m, "Make current tile smaller", self._current(lambda t: c.resize_tile(t, -1)),
                   ["Alt+-"])
         self._act(m, "Normal size for current tile", self._current(c.reset_tile_size), ["Alt+0"])
-        self._act(m, "Remove current tile", self._current(c.remove_tile), ["Del"])
 
         m = self.layout_menu = bar.addMenu("&Layout")
         group = QActionGroup(self)
@@ -442,9 +483,23 @@ class MainWindow(QMainWindow):
             menu.addAction("Focus" if c.solo is None else "Show all",
                            lambda: c.set_solo(None if c.solo else tile))
             menu.addAction("Copy file path", lambda: _copy(tile.entry.path))
-            menu.addAction("Remove", lambda: c.remove_tile(tile))
             menu.addSeparator()
-        for sub in (self.file_menu, self.play_menu, self.layout_menu, self.view_menu,
+            targets = c.selected if tile in c.selected else [tile]
+            menu.addAction("Close tile\tDel" if len(targets) == 1 else
+                           f"Close {len(targets)} selected tiles\tDel",
+                           lambda: self.remove_tiles(targets))
+            menu.addAction("Remove all others", lambda: self.remove_others(tile)).setEnabled(
+                len(c.tiles) > 1)
+            if self.cfg.allow_disk_delete:
+                menu.addAction("Delete file…\tShift+Del",
+                               lambda: self.delete_from_disk([t.entry.path for t in targets]))
+            menu.addSeparator()
+        if c.tiles:
+            menu.addAction("Clear all…\tCtrl+Shift+Del", self.clear_all)
+        menu.addAction(self.undo_action)
+        self._update_undo_actions()
+        menu.addSeparator()
+        for sub in (self.file_menu, self.edit_menu, self.play_menu, self.layout_menu, self.view_menu,
                     self.settings_menu, self.help_menu):
             menu.addMenu(sub)
         menu.exec(event.globalPos())
@@ -728,13 +783,179 @@ class MainWindow(QMainWindow):
         return len(entries)
 
     def close_all(self):
-        self.canvas.clear()
+        """File > New: an empty wall (undoable: Ctrl+Z brings the tiles back)."""
+        self._remove_with_undo(list(self.canvas.tiles), "Cleared the wall")
         self._playlist_path = None
         self._playlist_params = {}
         if not self.cfg.is_default() or self.canvas.layout_seed:
             self.cfg.use_defaults()  # the closed playlist's settings go with it
             self.canvas.set_seed(0)
             self._settings_changed()
+
+    # --- removing, undo, deleting (plan 2.10) ---------------------------------------
+
+    def remove_tiles(self, tiles: list[Tile]):
+        """Close tiles (X, Del, the menus); a notice offers Undo, as does Ctrl+Z."""
+        tiles = [t for t in tiles if t in self.canvas.tiles]
+        if not tiles:
+            return
+        label = (f"Removed “{tiles[0].title}”" if len(tiles) == 1
+                 else f"Removed {len(tiles)} tiles")
+        self._remove_with_undo(tiles, label)
+
+    def _remove_with_undo(self, tiles: list[Tile], label: str):
+        states = self.canvas.remove_tiles(tiles)
+        if not states:
+            return
+        held = {"states": states, "ids": {s.entry.id for s in states}}
+
+        def undo():
+            made = self.canvas.restore_tiles(held["states"])
+            held["ids"] = {t.entry.id for t in made}
+
+        def redo():
+            again = [t for t in self.canvas.tiles if t.entry.id in held["ids"]]
+            held["states"] = self.canvas.remove_tiles(again)
+
+        self.history.push(Step(label, undo, redo))
+        self.toast(f"{label}.", NOTICE_MS, action=("Undo", self.undo))
+
+    def _remove_path_from_wall(self, path: str):
+        key = os.path.normcase(os.path.abspath(path))
+        self.remove_tiles([t for t in self.canvas.tiles
+                           if os.path.normcase(os.path.abspath(t.entry.path)) == key])
+
+    def remove_targets(self):
+        """Del: the selected tiles, else the current one."""
+        self.remove_tiles(self.canvas.targets)
+
+    def remove_others(self, keep: Tile):
+        others = [t for t in self.canvas.tiles if t is not keep]
+        if others:
+            self._remove_with_undo(others, f"Removed {len(others)} other tile"
+                                           f"{'s' * (len(others) > 1)}")
+
+    def clear_all(self):
+        """Clear all (footer, menus, Ctrl+Shift+Del): asks first above 3 tiles; undoable."""
+        n = len(self.canvas.tiles)
+        if not n:
+            return
+        if n > 3:
+            box = QMessageBox(QMessageBox.Question, "Clear all",
+                              f"Close all {n} tiles?\n\nCtrl+Z brings them back.",
+                              QMessageBox.Yes | QMessageBox.Cancel, self)
+            box.setDefaultButton(QMessageBox.Cancel)
+            if box.exec() != QMessageBox.Yes:
+                return
+        self.close_all()
+
+    def select_all(self):
+        """Ctrl+A: every tile (in the library's views, its files: they take the key first)."""
+        self.canvas.select_all()
+
+    def undo(self):
+        step = self.history.undo()
+        self.toast(f"Undone: {step.label}" if step else "Nothing to undo", 2500)
+
+    def redo(self):
+        step = self.history.redo()
+        self.toast(f"Redone: {step.label}" if step else "Nothing to redo", 2500)
+
+    def _update_undo_actions(self):
+        self.undo_action.setText(f"Undo {self.history.undo_label()}".strip()
+                                 if self.history.can_undo() else "Undo")
+        self.undo_action.setEnabled(self.history.can_undo())
+        self.redo_action.setText(f"Redo {self.history.redo_label()}".strip()
+                                 if self.history.can_redo() else "Redo")
+        self.redo_action.setEnabled(self.history.can_redo())
+
+    def _sync_disk_delete(self):
+        on = self.cfg.allow_disk_delete
+        self.disk_delete_action.setVisible(on)
+        self.disk_delete_action.setEnabled(on)  # a hidden action's key still works otherwise
+        self.disk_delete_separator.setVisible(on)
+        self.sidebar.set_disk_delete(on)
+
+    def delete_targets_from_disk(self):
+        if self.cfg.allow_disk_delete:
+            self.delete_from_disk([t.entry.path for t in self.canvas.targets])
+
+    def _opened_paths(self) -> set[str]:
+        """Files the app opened itself: on the wall or listed in the library."""
+        paths = {t.entry.path for t in self.canvas.tiles} | set(self.sidebar.shown_paths())
+        return {os.path.normcase(os.path.abspath(p)) for p in paths}
+
+    def delete_from_disk(self, paths: list[str]):
+        """Send files to the Recycle Bin (opt-in; plan 2.10 B). Always asks first
+        (unless "don't ask again" this session); removes their tiles; a file that
+        can't be recycled keeps its tile and says why."""
+        if not self.cfg.allow_disk_delete or not paths:
+            return
+        paths = list(dict.fromkeys(paths))
+        opened = self._opened_paths()
+        refused = [(p, trash.check(p, opened)) for p in paths]
+        allowed = [p for p, why in refused if why is None]
+        refused = [(p, why) for p, why in refused if why is not None]
+        if not allowed:
+            self.toast("Not deleted:\n" + "\n".join(
+                f"{os.path.basename(p)}: {why}" for p, why in refused), NOTICE_MS)
+            return
+        if self._ask_before_disk_delete or len(allowed) > trash.BATCH_CONFIRM:
+            if not self._confirm_disk_delete(allowed, refused):
+                return
+        if len(allowed) > trash.BATCH_CONFIRM:
+            answer = QMessageBox.warning(
+                self, "Delete many files",
+                f"This sends {len(allowed)} files to the Recycle Bin at once. Are you sure?",
+                QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel)
+            if answer != QMessageBox.Yes:
+                return
+        keys = {os.path.normcase(os.path.abspath(p)) for p in allowed}
+        tiles = [t for t in self.canvas.tiles
+                 if os.path.normcase(os.path.abspath(t.entry.path)) in keys]
+        # Windows won't recycle a file that is open: close its tiles first.
+        states = self.canvas.remove_tiles(tiles)
+        failed = []
+        for p in allowed:
+            why = trash.recycle(p)
+            if why is not None:
+                failed.append((p, why))
+        if failed:
+            keys_failed = {os.path.normcase(os.path.abspath(p)) for p, _ in failed}
+            self.canvas.restore_tiles(
+                [s for s in states
+                 if os.path.normcase(os.path.abspath(s.entry.path)) in keys_failed])
+        done = len(allowed) - len(failed)
+        lines = []
+        if done:
+            lines.append(f"Sent {done} file{'s' * (done > 1)} to the Recycle Bin "
+                         "(restore it from there in Explorer).")
+        lines += [f"Not deleted: {os.path.basename(p)}: {why}" for p, why in failed + refused]
+        self.toast("\n".join(lines), NOTICE_MS)  # the library relists by itself
+
+    def _confirm_disk_delete(self, paths: list[str], refused) -> bool:
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Warning)
+        box.setWindowTitle("Delete file" if len(paths) == 1 else "Delete files")
+        listed = "\n\n".join(trash.file_info(p) for p in paths[:10])
+        more = f"\n\n… and {len(paths) - 10} more" if len(paths) > 10 else ""
+        skipped = ("\n\nNot deleted (" + "; ".join(
+            f"{os.path.basename(p)}: {why}" for p, why in refused) + ")") if refused else ""
+        box.setText(f"Send {'this file' if len(paths) == 1 else f'these {len(paths)} files'} "
+                    "to the Recycle Bin?")
+        box.setInformativeText(
+            f"{listed}{more}{skipped}\n\nCtrl+Z can't bring a deleted file back: restore it "
+            "from the Recycle Bin in Explorer.")
+        box.setStandardButtons(QMessageBox.Yes | QMessageBox.Cancel)
+        box.setDefaultButton(QMessageBox.Cancel)
+        box.button(QMessageBox.Yes).setText("Delete")
+        again = QCheckBox("Don't ask again until I close the app")
+        box.setCheckBox(again)
+        if box.exec() != QMessageBox.Yes:
+            return False
+        if again.isChecked():
+            self._ask_before_disk_delete = False
+        return True
 
     # --- drag and drop ------------------------------------------------------
 
@@ -906,6 +1127,7 @@ class MainWindow(QMainWindow):
             self._syncing_menus = False
         self.canvas.set_all_end_action(self.cfg.end_action)
         self.canvas.set_solo_audio(self.cfg.solo_audio)
+        self._sync_disk_delete()
         self.canvas.apply_look()
         if self.canvas.solo is not None and not self._paused_by_minimize:
             self.canvas.resume_after_minimize()  # "pause others while focused" may have changed
@@ -1102,6 +1324,9 @@ class MainWindow(QMainWindow):
     def escape(self):
         if self.canvas.cancel_pick():
             return
+        if self.canvas.selected:
+            self.canvas.clear_selection()
+            return
         if self.canvas.solo:
             self.canvas.set_solo(None)
         elif self.isFullScreen():
@@ -1123,14 +1348,41 @@ class MainWindow(QMainWindow):
             "<p>Based on MosaicPlayer by itsui. Built with mpv and Qt. "
             "License: GPL-3.0-or-later.</p>")
 
-    def toast(self, text: str, ms: int = 3500):
+    def toast(self, text: str, ms: int = 3500, action: tuple[str, object] | None = None):
+        """A notice near the bottom; ``action``: (button text, callback), e.g. Undo."""
         self._toast.setText(text)
         self._toast.adjustSize()
-        self._toast.move((self.width() - self._toast.width()) // 2,
-                         self.height() - self._toast.height() - 40)
+        button = self._toast_action
+        self._toast_action_slot = action[1] if action else None
+        extra = 0
+        if action:
+            button.setText(action[0])
+            button.adjustSize()
+            button.setFixedHeight(self._toast.height())
+            extra = button.width() + 8
+        x = (self.width() - self._toast.width() - extra) // 2
+        y = self.height() - self._toast.height() - 40
+        self._toast.move(x, y)
         self._toast.show()
         self._toast.raise_()
+        if action:
+            button.move(x + self._toast.width() + 8, y)
+            button.show()
+            button.raise_()
+        else:
+            button.hide()
         self._toast_timer.start(ms)
+
+    def _hide_toast(self):
+        self._toast.hide()
+        self._toast_action.hide()
+        self._toast_action_slot = None
+
+    def _run_toast_action(self):
+        slot = self._toast_action_slot
+        self._hide_toast()
+        if slot is not None:
+            slot()
 
     def _update_title(self):
         n = len(self.canvas.tiles)

@@ -106,7 +106,12 @@ Right-click anywhere for all options.
 | Shift+Space, Shift+M | pause all, mute all |
 | Ctrl+↑ ↓, Ctrl+M, Ctrl+Shift+M | master volume, master mute, hear only the current tile |
 | S, Y, Home | random times, sync all to this video, restart all |
-| PageDown or N, PageUp or P, Del | next, previous file in the folder, remove |
+| PageDown or N, PageUp or P | next, previous file in the folder |
+| Del or Backspace, the X on a tile | close it (or the selected tiles) |
+| Ctrl+Z, Ctrl+Shift+Z | undo, redo closing tiles |
+| Ctrl+click, Shift+click, Ctrl+A, Esc | select tiles, select all, clear selection |
+| Ctrl+Shift+Del, "Clear all" in the footer | close every tile (asks above 3; undoable) |
+| Shift+Del | send the file to the Recycle Bin (only if turned on in Settings; always asks) |
 | Alt+1–5, B, R, C, [ ] | layout, tile sizes, reshuffle, crop, gap |
 | F11 or F, F10, Ctrl+T, H | full screen, maximize, always on top, stats |
 | Ctrl+B, Ctrl+Shift+G, Ctrl+Shift+L | library on/off, thumbnails, details |

@@ -1746,3 +1746,226 @@ def test_new_file_starts_at_fit_and_zoom_can_be_remembered(app, window, zoom_wal
     assert _wait(app, lambda: again.zoomed)
     assert (again.zoom, again.pan_x, again.pan_y) == pytest.approx(remembered)
     window.cfg.remember_zoom = False
+
+
+# --- Phase 2.10: remove, undo, select, delete ------------------------------------------------
+
+
+def _click_mods(app, c, point, mods):
+    from PySide6.QtCore import QEvent
+    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtWidgets import QApplication
+    point = QPointF(point)
+    for kind, button, buttons in ((QEvent.MouseButtonPress, Qt.LeftButton, Qt.LeftButton),
+                                  (QEvent.MouseButtonRelease, Qt.LeftButton, Qt.NoButton)):
+        QApplication.sendEvent(c, QMouseEvent(kind, point, c.mapToGlobal(point), button, buttons,
+                                              mods))
+    pump(app, 0.05)
+
+
+@pytest.fixture
+def six(app, window, clips):
+    window.resize(1500, 800)
+    window.load([clips])
+    c = window.canvas
+    assert _wait(app, lambda: len(c._layout_tiles) == 6 and all(t.aspect_known for t in c.tiles))
+    pump(app, 0.3)
+    return c
+
+
+def test_x_and_delete_remove_and_ctrl_z_restores_state(app, window, six):
+    c = six
+    tile = c.tiles[2]
+    path = tile.entry.path
+    tile.set_muted(False)
+    tile.set_volume(0.35)
+    tile.zoom_to(1.0, 0.3, 0.3)
+    tile.player.pause = True
+    tile.seek_to(1.2, exact=True)
+    assert _wait(app, lambda: abs((tile.player.time_pos or 0) - 1.2) < 0.05)
+    zoom = (tile.zoom, tile.pan_x, tile.pan_y)
+    bars = _hover(app, c, tile)
+    _click(app, c, bars.controls["close"].center())  # the X button
+    assert path not in [t.entry.path for t in c.tiles] and len(c.tiles) == 5
+    assert window._toast.isVisible() and "Removed" in window._toast.text()
+    assert window._toast_action.isVisible() and window._toast_action.text() == "Undo"
+    window._toast_action.click()  # the notice's Undo
+    pump(app, 0.3)
+    back = c.tiles[2]
+    assert back.entry.path == path and len(c.tiles) == 6  # same place
+    assert (back.entry.muted, back.entry.volume) == (False, 0.35)
+    assert (back.zoom, back.pan_x, back.pan_y) == pytest.approx(zoom)
+    assert _wait(app, lambda: back.player.time_pos is not None
+                 and abs(back.player.time_pos - 1.2) < 0.1)
+    assert back.paused
+    window.redo()
+    assert path not in [t.entry.path for t in c.tiles]
+    window.undo()
+    assert c.tiles[2].entry.path == path
+    # Del (and Backspace) on the current tile
+    c.hovered = c.tiles[0]
+    first = c.tiles[0].entry.path
+    window.remove_targets()
+    assert first not in [t.entry.path for t in c.tiles]
+    window.undo()
+    assert c.tiles[0].entry.path == first
+    keys = [s.toString() for a in window.edit_menu.actions() for s in a.shortcuts()]
+    assert "Del" in keys and "Backspace" in keys and "Ctrl+Z" in keys and "Ctrl+Shift+Z" in keys
+
+
+def test_multi_select_removes_as_one_step(app, window, six):
+    c = six
+    names = [t.entry.path for t in c.tiles]
+    _click_mods(app, c, c._rect_of(c.tiles[1]).center(), Qt.ControlModifier)
+    _click_mods(app, c, c._rect_of(c.tiles[3]).center(), Qt.ShiftModifier)  # 1..3
+    assert c.selected == c.tiles[1:4]
+    _click_mods(app, c, c._rect_of(c.tiles[2]).center(), Qt.ControlModifier)  # toggle off
+    assert c.selected == [c.tiles[1], c.tiles[3]]
+    assert not any(t.paused for t in c.tiles)  # selecting is not pausing
+    pump(app, 0.1)
+    assert set(c._selection_bar) == {"remove", "clear"}  # "2 selected: Remove, Clear selection"
+    c.hovered = c.tiles[5]  # Del takes the selection, not the tile under the mouse
+    window.remove_targets()
+    assert [t.entry.path for t in c.tiles] == [names[i] for i in (0, 2, 4, 5)]
+    window.undo()  # one step brings both back, in place
+    assert [t.entry.path for t in c.tiles] == names
+    window.select_all()
+    assert c.selected == c.tiles
+    window.escape()
+    assert not c.selected
+    window.select_all()
+    _click(app, c, c._selection_bar["clear"].center())
+    assert not c.selected
+    window.select_all()
+    pump(app, 0.1)
+    _click(app, c, c._selection_bar["remove"].center())
+    assert not c.tiles
+    window.undo()
+    assert [t.entry.path for t in c.tiles] == names
+
+
+def test_clear_all_asks_above_three_and_undoes(app, window, six, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    c = six
+    names = [t.entry.path for t in c.tiles]
+    answers = []
+    monkeypatch.setattr(QMessageBox, "exec", lambda self: answers.append(self.text())
+                        or QMessageBox.Cancel)
+    window.clear_all()
+    assert answers and "6" in answers[0] and len(c.tiles) == 6  # cancelled
+    monkeypatch.setattr(QMessageBox, "exec", lambda self: QMessageBox.Yes)
+    point = window.footer.controls()["clear"].center()  # the footer button
+    from PySide6.QtCore import QEvent
+    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtWidgets import QApplication
+    f = window.footer
+    QApplication.sendEvent(f, QMouseEvent(QEvent.MouseButtonPress, point, f.mapToGlobal(point),
+                                          Qt.LeftButton, Qt.LeftButton, Qt.NoModifier))
+    pump(app, 0.2)
+    assert not c.tiles and not window.footer.has_tiles
+    window.undo()
+    assert [t.entry.path for t in c.tiles] == names and window.footer.has_tiles
+
+
+def test_twenty_removals_and_undos_free_their_players(app, window, six):
+    import gc
+    from PySide6.QtCore import QCoreApplication, QEvent
+    from mosaicplayer.tile import Tile
+    c = six
+    names = [t.entry.path for t in c.tiles]
+    for i in range(20):
+        window.remove_tiles([c.tiles[i % len(c.tiles)]])
+        if i % 4 == 3:
+            for _ in range(4):
+                window.undo()
+        pump(app, 0.05)
+    while window.history.can_undo():
+        window.undo()
+    # A just-opened tile's decoder check holds it for 1.5 s (also the previous test's).
+    pump(app, 1.6)
+    assert sorted(t.entry.path for t in c.tiles) == sorted(names)
+    QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+    gc.collect()
+    live = [o for o in gc.get_objects() if isinstance(o, Tile)]
+    assert len(live) <= 6  # closed players are gone
+    assert len(c.findChildren(Tile)) == 6
+
+
+def test_disk_delete_is_off_by_default_and_safe_when_on(app, window, six, tmp_path, monkeypatch):
+    import shutil as sh
+    from PySide6.QtWidgets import QMessageBox
+    from mosaicplayer import trash
+    c = six
+    assert not window.cfg.allow_disk_delete
+    assert not window.disk_delete_action.isVisible() and not window.disk_delete_action.isEnabled()
+    calls = []
+    monkeypatch.setattr(trash, "recycle", lambda p: calls.append(p))
+    c.hovered = c.tiles[0]
+    window.delete_targets_from_disk()  # Shift+Del: nothing while off
+    assert not calls and len(c.tiles) == 6
+    # On: a copy of a clip, so the real test clips stay
+    victim = tmp_path / "victim.mp4"
+    sh.copy(c.tiles[0].entry.path, victim)
+    window.cfg.allow_disk_delete = True
+    window._settings_changed()
+    assert window.disk_delete_action.isEnabled()
+    window.remove_tiles([c.tiles[5]])  # room for it
+    window.load([str(victim)])
+    assert _wait(app, lambda: any(t.entry.path == str(victim) for t in c.tiles))
+    seen = []
+
+    def answer(box, result):
+        seen.append(box.informativeText())
+        assert box.defaultButton() is box.button(QMessageBox.Cancel)
+        return result
+
+    monkeypatch.setattr(QMessageBox, "exec", lambda self: answer(self, QMessageBox.Cancel))
+    window.delete_from_disk([str(victim)])
+    assert not calls and any(t.entry.path == str(victim) for t in c.tiles)  # cancel: untouched
+    assert "victim.mp4" in seen[0] and os.path.normpath(str(victim)) in seen[0]
+    assert "Recycle Bin" in seen[0] and "Ctrl+Z can't" in seen[0]
+    monkeypatch.setattr(QMessageBox, "exec", lambda self: answer(self, QMessageBox.Yes))
+    window.delete_from_disk([str(victim)])
+    assert calls == [str(victim)]
+    assert not any(t.entry.path == str(victim) for t in c.tiles)  # its tile closed first
+    # A file Windows refuses: the tile stays (comes back) and the reason shows
+    calls.clear()
+    monkeypatch.setattr(trash, "recycle", lambda p: "the file is in use by another program")
+    window.load([str(victim)])
+    pump(app, 0.5)
+    window.delete_from_disk([str(victim)])
+    assert any(t.entry.path == str(victim) for t in c.tiles)
+    assert "in use by another program" in window._toast.text()
+    # never a file the app didn't open
+    other = tmp_path / "other.mp4"
+    other.write_bytes(b"x")
+    window.delete_from_disk([str(other)])
+    assert "not a file the app opened" in window._toast.text() and other.exists()
+    window.cfg.allow_disk_delete = False
+    window._settings_changed()
+
+
+def test_library_dot_closes_the_tile(app, window, clips):
+    s, c = window.sidebar, window.canvas
+    window.set_library_open(True)
+    s.set_view("list")
+    _library(app, window, clips)
+    path = next(p for p in s.shown_paths() if p.endswith("c1.mp4"))
+    window.load([path])
+    pump(app, 0.5)
+    row = s.model.row_of_path(path)
+    assert row >= 0
+    index = s.model.index(row, 0)
+    rect = s.table.visualRect(index)
+    dot = s.name_delegate.dot_rect(rect).center().toPoint()
+    from PySide6.QtCore import QEvent
+    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtWidgets import QApplication
+    vp = s.table.viewport()
+    QApplication.sendEvent(vp, QMouseEvent(QEvent.MouseButtonPress, QPointF(dot),
+                                           vp.mapToGlobal(QPointF(dot)), Qt.LeftButton,
+                                           Qt.LeftButton, Qt.NoModifier))
+    pump(app, 0.2)
+    assert not c.tiles
+    window.undo()
+    assert len(c.tiles) == 1

@@ -1,8 +1,34 @@
 # Progress
 
-## Status: Phase 2.9 done (2026-12-11). Next: 2.10. R22 (playlists and tags) follows 2.13, as its spec says.
+## Status: Phase 2.10 done (2026-12-11). Next: 2.11 send to folder. R22 (playlists and tags) follows 2.13, as its spec says.
 
 **App name: Diva Video Player** (decided 2026-11-20). It's in the window title, dialogs and About box, which credits MosaicPlayer. The Python package and internal identifiers keep the name `mosaicplayer`. Settings, thumbnails and logs move to `%APPDATA%` / `%LOCALAPPDATA%\Diva Video Player` with the JSON settings in 2.8.
+
+## Phase 2.10: quick remove and delete (R12), done 2026-12-11
+**Interpretation:** "quick controls for deleting" means closing tiles fast (part A). Deleting files from disk (part B) is separate and off by default.
+
+**What changed**
+- **Close:** the X on every tile (28 px, red on hover: already there), Del or Backspace (the selected tiles, else the current one), right-click "Close tile" and "Remove all others". No question asked.
+- **Undo:** each close shows "Removed “name”." with an **Undo** button for 6 s; Ctrl+Z undoes and Ctrl+Shift+Z (or Ctrl+Y) redoes, 50 steps deep, in one history that 2.11's moves will share. A tile comes back in its place with its volume, mute, zoom and pan, position, paused state and end action. Edit > Undo names the step.
+- **Multi-select:** Ctrl+click toggles, Shift+click takes a range, Ctrl+A selects all (in the library, Ctrl+A still selects its files), Esc or a plain click clears. Selected tiles get an accent outline; from 2 on, a bar at the top says "N selected" with Remove and Clear selection. Del closes all selected tiles as one undo step.
+- **Clear all:** a "Clear all" button in the footer, the right-click menu and Ctrl+Shift+Del; asks first above 3 tiles (default button Cancel); undoable. File > New (Ctrl+N, Ctrl+W) is undoable too and doesn't ask.
+- **Library:** a blue dot on files that are on the wall; clicking it closes that tile (undoable). Right-click: "Close on the wall". Del in the library no longer closes tiles.
+- **Delete from disk (Settings > Interface, off by default):** when off, no command appears and Shift+Del does nothing. When on: "Delete file…" in the tile and library menus, Shift+Del. Always the Recycle Bin, through the Windows shell with undo allowed (`SHFileOperationW`, `FOF_ALLOWUNDO`). The question names each file with its full path and size, defaults to Cancel, says Ctrl+Z can't restore it (Explorer's Recycle Bin can), and offers "Don't ask again until I close the app". More than 25 files need a second confirmation. Refused: files the app didn't open (not on the wall or in the library), non-media, system folders (Windows, Program Files, ProgramData), files in use by another program, drives without a Recycle Bin (network, removable). The tile closes first so Windows can recycle the file; if it fails, the tile comes back and the reason shows. Each deletion is logged.
+
+**Acceptance (plan 2.10)**
+| Test | Result |
+|---|---|
+| X and Del remove at once; Undo (button and Ctrl+Z) restores volume, zoom, position; redo | Pass (GUI test: same place, volume 0.35, zoom and pan, paused at 1.2 s) |
+| Ctrl/Shift-click and Ctrl+A; Del removes the selection as one step | Pass |
+| Clear all with 6 asks, clears, Ctrl+Z brings all 6 back | Pass (Cancel keeps them) |
+| 20 removals and undos: no leak, no crash | Pass: only the 6 live tiles remain as objects after 20 closes and undos |
+| Delete off: nothing reachable, Shift+Del does nothing | Pass |
+| Delete on: dialog content, Recycle Bin, tile gone, logged; Cancel; locked file keeps its tile | Pass. The real Recycle Bin call was checked once by hand: a scratch file left the disk, showed in the Recycle Bin with its original folder, and was restored from it (then cleaned up). GUI tests use a stand-in so the suite doesn't fill your Recycle Bin. A file held open by another program is refused before anything happens (unit test). |
+| Never touches files the app didn't open | Pass (refused with the reason) |
+
+**Not verified:** a network drive or USB stick (no Recycle Bin: refused by drive type, untested on real hardware). The selection bar and dots by eye on your screen.
+
+**Suite:** app suite 76 passed on desktop 2 (6 new; guard seen_elsewhere=0 focus_taken=0); unit tests 157 passed (4 new).
 
 ## Phase 2.9: zoom, pan and scrub (R11, R16), done 2026-12-11
 **What changed**

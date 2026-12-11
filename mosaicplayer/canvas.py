@@ -12,6 +12,7 @@ import os
 import random
 import threading
 import time
+from dataclasses import dataclass, replace
 
 from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (QColor, QCursor, QFont, QFontMetricsF, QImage, QOpenGLContext,
@@ -43,6 +44,18 @@ LAYOUT_CACHE_SIZE = 32
 SIZE_STEPS = (0.35, 0.5, 0.71, 1.0, 1.41, 2.0, 2.83, 4.0)  # tile area multipliers (√2 apart)
 SIZE_WAIT_S = 2.0  # how long new videos may hold the layout while reporting their size
 DRAG_THRESHOLD_PX = 12  # Alt+drag to swap tiles
+@dataclass
+class TileState:
+    """A closed tile, enough to bring it back (plan 2.10 undo)."""
+    index: int
+    entry: Entry
+    zoom: float
+    pan_x: float
+    pan_y: float
+    end_action: str
+    solo: bool = False
+
+
 ZOOM_MEMORY_LIMIT = 2000  # files whose zoom is remembered (oldest forgotten first)
 ZOOM_BADGE_S = 1.5  # the "250%" badge stays this long after a change
 MAX_TILES = 6  # the wall never holds more (decided 2026-11-20, see PROGRESS.md)
@@ -51,6 +64,7 @@ ACCENT = QColor(76, 141, 255)  # the plan's single blue accent (#4C8DFF)
 
 class Canvas(QOpenGLWidget):
     tiles_changed = Signal()
+    selection_changed = Signal()
     message = Signal(str)
     _layout_done = Signal(int, object)
 
@@ -75,6 +89,12 @@ class Canvas(QOpenGLWidget):
         self._press_mode = "none"
         self._scrub: dict | None = None  # tile, start, target, x0, width, wheel
         self._pan: tuple[Tile, QPointF] | None = None  # middle-drag on a zoomed tile
+        # Multi-select (plan 2.10): Ctrl+click, Shift+click, Ctrl+A.
+        self.selected: list[Tile] = []
+        self._select_anchor: Tile | None = None
+        self._selection_bar: dict[str, QRectF] = {}  # "remove", "clear" -> where to click
+        # Set by the window: closing tiles goes through it so it can be undone.
+        self.remove_handler = None
         self._wheel_scrub_end = QTimer(self, singleShot=True, interval=350)
         self._wheel_scrub_end.timeout.connect(self._end_wheel_scrub)
         # "Remember zoom per file" (plan 2.9): path -> [zoom, pan x, pan y].
@@ -176,6 +196,109 @@ class Canvas(QOpenGLWidget):
         self.tiles.append(tile)
         return tile
 
+    # --- removing and restoring (plan 2.10) ----------------------------------------
+
+    def request_remove(self, tiles: list[Tile]):
+        """Close tiles the way the user asked to (X, Del): undoable via the window."""
+        tiles = [t for t in tiles if t in self.tiles]
+        if not tiles:
+            return
+        if self.remove_handler is not None:
+            self.remove_handler(tiles)
+        else:
+            self.remove_tiles(tiles)
+
+    def remove_tiles(self, tiles: list[Tile]) -> list[TileState]:
+        """Close several tiles at once; returns what restore_tiles needs to bring
+        them back (each player is freed now; only these small records stay)."""
+        tiles = [t for t in self.tiles if t in tiles]  # wall order, no duplicates
+        if not tiles:
+            return []
+        self.cancel_pick()
+        states = []
+        for tile in tiles:
+            tile.snapshot_position()
+            entry = replace(tile.entry, queue=list(tile.entry.queue), extra=dict(tile.entry.extra))
+            entry.paused = tile.paused
+            states.append(TileState(self.tiles.index(tile), entry, tile.zoom, tile.pan_x,
+                                    tile.pan_y, tile.end_action, self.solo is tile))
+        if self.solo in tiles:
+            self.set_solo(None)
+        for tile in tiles:
+            self._destroy_tile(tile)
+        gone = {id(t) for t in tiles}
+        self.tiles = [t for t in self.tiles if id(t) not in gone]
+        self._forget_from_layout(gone)
+        self.selected = [t for t in self.selected if id(t) not in gone]
+        self.hovered = None
+        self.schedule_relayout()
+        self.tiles_changed.emit()
+        self.selection_changed.emit()
+        return states
+
+    def restore_tiles(self, states: list[TileState]) -> list[Tile]:
+        """Put removed tiles back where they were, with their volume, zoom,
+        position and end action. Tiles that no longer fit (the wall filled up
+        meanwhile) are left out; returns the tiles made."""
+        made = []
+        for state in sorted(states, key=lambda s: s.index):
+            if len(self.tiles) >= MAX_TILES:
+                self.message.emit(f"The wall is full ({MAX_TILES} tiles): not everything "
+                                  "came back")
+                break
+            entry = replace(state.entry, queue=list(state.entry.queue),
+                            extra=dict(state.entry.extra))
+            tile = self._add_tile(entry)
+            self.tiles.remove(tile)
+            self.tiles.insert(min(state.index, len(self.tiles)), tile)
+            tile.set_end_action(state.end_action)
+            if state.zoom:
+                tile.set_view(state.zoom, state.pan_x, state.pan_y, badge=False)
+            made.append(tile)
+            if state.solo:
+                self.set_solo(tile)
+        self.schedule_relayout()
+        self.tiles_changed.emit()
+        return made
+
+    # --- selection (plan 2.10) ------------------------------------------------------
+
+    def set_selected(self, tiles):
+        tiles = [t for t in self.tiles if t in tiles]
+        if tiles != self.selected:
+            self.selected = tiles
+            self.selection_changed.emit()
+            self.update()
+
+    def select_all(self):
+        self.set_selected(list(self.tiles))
+
+    def clear_selection(self):
+        self.set_selected([])
+
+    def _toggle_selected(self, tile: Tile):
+        chosen = [t for t in self.selected if t is not tile]
+        if len(chosen) == len(self.selected):
+            chosen.append(tile)
+        self._select_anchor = tile
+        self.set_selected(chosen)
+
+    def _select_range(self, tile: Tile):
+        anchor = self._select_anchor if self._select_anchor in self.tiles else None
+        if anchor is None:
+            self._toggle_selected(tile)
+            return
+        a, b = sorted((self.tiles.index(anchor), self.tiles.index(tile)))
+        self.set_selected(self.tiles[a:b + 1])
+
+    @property
+    def targets(self) -> list[Tile]:
+        """What Delete (and later Send to folder) acts on: the selected tiles,
+        else the current one."""
+        if self.selected:
+            return list(self.selected)
+        return [self.current] if self.current is not None else []
+
     @property
     def current(self) -> Tile | None:
         """The tile keyboard commands act on (plan 2.3), in this order: the one
@@ -247,6 +370,9 @@ class Canvas(QOpenGLWidget):
     def remove_tile(self, tile: Tile):
         if tile not in self.tiles:
             return
+        if tile in self.selected:
+            self.selected.remove(tile)
+            self.selection_changed.emit()
         self.cancel_pick()  # the wall changed under the question
         if self.solo is tile:
             self.set_solo(None)
@@ -260,6 +386,9 @@ class Canvas(QOpenGLWidget):
     def clear(self):
         self.cancel_pick()
         self.set_solo(None)
+        if self.selected:
+            self.selected = []
+            self.selection_changed.emit()
         for tile in self.tiles:
             self._destroy_tile(tile)
         self._forget_from_layout({id(t) for t in self.tiles})
@@ -618,6 +747,7 @@ class Canvas(QOpenGLWidget):
                 hoverbar.paint_bars(p, bars, bar_tile, self._bar_opacity, self._bar_hot, facts,
                                     self.solo is bar_tile, self._overlay_font())
         self._paint_zoom_badges(p, bar_tile)
+        self._paint_selection(p)
         if self._scrub is not None:
             self._paint_scrub(p)
         if (self._dragging and self._press_mode == "swap" and self._press and self.hovered
@@ -633,6 +763,56 @@ class Canvas(QOpenGLWidget):
             self._paint_pick(p)
         if self.drop_hint is not None:
             self._paint_drop_hint(p)
+
+    def _paint_selection(self, p: QPainter):
+        """Selected tiles get an accent outline; with 2 or more, a small bar on
+        top says how many, with Remove and Clear selection."""
+        self._selection_bar = {}
+        if not self.selected:
+            return
+        p.save()
+        p.setPen(QPen(ACCENT, 3))
+        p.setBrush(Qt.NoBrush)
+        for tile in self.selected:
+            r = self._rect_of(tile)
+            if r is not None:
+                p.drawRect(r.adjusted(1.5, 1.5, -1.5, -1.5))
+        if len(self.selected) >= 2:
+            font = QFont(self.font())
+            font.setPointSizeF(10)
+            p.setFont(font)
+            m = p.fontMetrics()
+            parts = [(f"{len(self.selected)} selected", None), ("Remove", "remove"),
+                     ("Clear selection", "clear")]
+            widths = [m.horizontalAdvance(text) + 24 for text, _ in parts]
+            total = sum(widths) + 12
+            x = self.width() / 2 - total / 2
+            box = QRectF(x, 12, total, 34)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(16, 16, 18, 235))
+            p.drawRoundedRect(box, 10, 10)
+            x += 6
+            for (text, key), w in zip(parts, widths):
+                r = QRectF(x, box.top() + 4, w, 26)
+                if key is not None:
+                    p.setBrush(QColor(255, 255, 255, 30))
+                    p.setPen(Qt.NoPen)
+                    p.drawRoundedRect(r, 6, 6)
+                    self._selection_bar[key] = r
+                p.setPen(QColor(245, 245, 247))
+                p.drawText(r, Qt.AlignCenter, text)
+                x += w
+        p.restore()
+
+    def _selection_bar_press(self, pos: QPointF) -> bool:
+        for key, r in self._selection_bar.items():
+            if r.contains(pos) and len(self.selected) >= 2:
+                if key == "remove":
+                    self.request_remove(list(self.selected))
+                else:
+                    self.clear_selection()
+                return True
+        return False
 
     def _badge_live(self) -> bool:
         now = time.monotonic()
@@ -1022,7 +1202,7 @@ class Canvas(QOpenGLWidget):
             tile.reset_zoom()
             self._bar_hot = None
         elif name == "close":
-            self.remove_tile(tile)
+            self.request_remove([tile])
             return
         self.show_bar(tile)
         self.update()
@@ -1136,9 +1316,21 @@ class Canvas(QOpenGLWidget):
                 on_pick(tile)
                 self.update()
             return
+        if event.button() == Qt.LeftButton and self._selection_bar_press(pos):
+            return
         if tile is None:
             return
+        mods = event.modifiers()
+        if event.button() == Qt.LeftButton and mods & (Qt.ControlModifier | Qt.ShiftModifier):
+            # Multi-select (plan 2.10): Ctrl+click toggles, Shift+click takes a range.
+            if mods & Qt.ShiftModifier:
+                self._select_range(tile)
+            else:
+                self._toggle_selected(tile)
+            return
         if event.button() == Qt.LeftButton:
+            if self.selected:
+                self.clear_selection()  # a plain click starts over, as in a file list
             # Left-drag scrubs a video (plan 2.9); Alt+drag swaps two tiles; a
             # click without moving pauses. On GIFs and images a drag does nothing.
             self._press = (event.position(), tile)

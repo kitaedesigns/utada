@@ -138,6 +138,8 @@ class SettingsDialog(QDialog):
         self.start_fs = QCheckBox("Always start in full screen", checked=c.start_fullscreen)
         self.remember_zoom = QCheckBox("Remember zoom and pan for each file",
                                        checked=c.remember_zoom)
+        self.disk_delete = QCheckBox("Enable delete-from-disk commands (to the Recycle Bin, "
+                                     "always asking first)", checked=c.allow_disk_delete)
         self._background = QColor(c.background)
         self.bg_button = QPushButton()
         self.bg_button.clicked.connect(self._pick_background)
@@ -153,6 +155,7 @@ class SettingsDialog(QDialog):
         form.addRow(self.menubar)
         form.addRow(self.start_fs)
         form.addRow(self.remember_zoom)
+        form.addRow(self.disk_delete)
         tabs.addTab(_page(form), "Interface")
 
         # Playlists
@@ -249,6 +252,7 @@ class SettingsDialog(QDialog):
                              (self.on_top, d.stay_on_top),
                              (self.menubar, d.show_menubar), (self.start_fs, d.start_fullscreen),
                              (self.remember_zoom, d.remember_zoom),
+                             (self.disk_delete, d.allow_disk_delete),
                              (self.restore_session, d.restore_session),
                              (self.save_positions, d.save_positions),
                              (self.save_paused, d.save_paused)):
@@ -288,6 +292,7 @@ class SettingsDialog(QDialog):
             show_menubar=self.menubar.isChecked(),
             start_fullscreen=self.start_fs.isChecked(),
             remember_zoom=self.remember_zoom.isChecked(),
+            allow_disk_delete=self.disk_delete.isChecked(),
             background=self._background.name(),
             transparency=self.transparency.currentData(),
             restore_session=self.restore_session.isChecked(),
