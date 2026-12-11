@@ -135,7 +135,8 @@ class Tile(QObject):
         self.aspect = DEFAULT_ASPECT
         self.aspect_known = False
         self.created = time.monotonic()
-        self.error: str | None = None
+        # A file that is gone (a restored session) shows as an error tile.
+        self.error: str | None = None if os.path.isfile(entry.path) else "file not found"
         self.uses_gpu = False
         self.load_mpx = 0.0
         self._ctx: mpv.MpvRenderContext | None = None
@@ -345,7 +346,7 @@ class Tile(QObject):
             self.failed.emit()
             return
         self._ctx.update_cb = self._on_render_update
-        if self.player.path is None:
+        if self.player.path is None and self.error is None:
             self.player.play(self.entry.path)
 
     def _on_render_update(self):

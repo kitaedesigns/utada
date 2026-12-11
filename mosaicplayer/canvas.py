@@ -125,15 +125,17 @@ class Canvas(QOpenGLWidget):
 
     # --- tile management ----------------------------------------------------
 
-    def add_entries(self, entries: list[Entry]):
+    def add_entries(self, entries: list[Entry], keep_missing=False):
         """Add tiles for local files that exist, never more than MAX_TILES in all.
 
         MainWindow.load filters and explains first; this is the last guard.
+        ``keep_missing``: files that are gone still get a tile, which says so
+        (a restored session, plan 2.8: you see what was there and can close it).
         """
         added = 0
         for entry in entries:
             # Web addresses are not played: the app is local-only (plan rule 7).
-            if "://" in entry.path or not os.path.isfile(entry.path):
+            if "://" in entry.path or not (keep_missing or os.path.isfile(entry.path)):
                 continue
             if len(self.tiles) >= MAX_TILES:
                 break

@@ -1,22 +1,26 @@
+import json
+
 from PySide6.QtCore import QSettings
 
+from mosaicplayer import settings_file
 from mosaicplayer.config import Config
 
 
+def _fresh():
+    """No settings.json: the next load starts from the defaults."""
+    settings_file.settings_path().unlink(missing_ok=True)
+
+
+def _store(**values):
+    """settings.json with just these settings (as a hand-edited file might have)."""
+    settings_file.write_section("settings", values)
+
+
 def test_damaged_and_unknown_values_fall_back_to_defaults(isolated_settings):
-    store = QSettings("mosaicplayer", "mosaicplayer")
-    store.clear()
-    store.setValue("gap", "lots")
-    store.setValue("layout_mode", "spiral")
-    store.setValue("max_crop", "0.9")
-    store.setValue("render_threads", "0")
-    store.setValue("titles", "always")
-    store.setValue("layout_effort", "nan")
-    store.setValue("recent_limit", "-3")
-    store.setValue("max_gpu_tiles", "-1")
-    store.setValue("hide_cursor_ms", "1e9")
-    store.setValue("config_version", "x")
-    store.sync()
+    _store(gap="lots", layout_mode="spiral", max_crop=0.9, render_threads=0, titles="always",
+           layout_effort="nan", recent_limit=-3, max_gpu_tiles=True, hide_cursor_ms=1e9,
+           library_roots="D:/one", unknown_key={"from": "a newer version"},
+           config_version="x")
     cfg = Config.load()
     defaults = Config()
     assert cfg.gap == defaults.gap
@@ -25,11 +29,13 @@ def test_damaged_and_unknown_values_fall_back_to_defaults(isolated_settings):
     assert cfg.render_threads == 1
     assert cfg.titles == "always"  # valid values still load
     assert cfg.layout_effort == defaults.layout_effort  # NaN would pass a clamp
-    assert (cfg.recent_limit, cfg.max_gpu_tiles, cfg.hide_cursor_ms) == (0, 0, 60000)
+    assert (cfg.recent_limit, cfg.hide_cursor_ms) == (0, 60000)
+    assert cfg.max_gpu_tiles == defaults.max_gpu_tiles  # true is not a number
+    assert cfg.library_roots == ["D:/one"]  # a single value where a list goes
 
 
 def test_save_and_load_round_trip(isolated_settings):
-    QSettings("mosaicplayer", "mosaicplayer").clear()
+    _fresh()
     cfg = Config(gap=6, layout_mode="rows", recent_files=["/a.gpls"], start_muted=False)
     cfg.save()
     again = Config.load()
@@ -68,7 +74,7 @@ def test_ctrl_c_and_sigterm_close_cleanly(tmp_path):
 
 def test_command_line_overrides_are_not_saved(isolated_settings):
     from mosaicplayer.__main__ import apply_overrides
-    QSettings("mosaicplayer", "mosaicplayer").clear()
+    _fresh()
     Config(layout_mode="puzzle", gap=2).save()
     cfg = Config.load()
     apply_overrides(cfg, {"layout_mode": "rows", "gap": 10})
@@ -87,6 +93,7 @@ def test_command_line_overrides_are_not_saved(isolated_settings):
 
 def test_settings_from_the_old_name_are_imported_once(isolated_settings):
     from mosaicplayer.config import import_old_settings
+    _fresh()
     for name in ("mosaicplayer", "window"):
         QSettings("mosaicplayer", name).clear()
     old = QSettings("gridmosaic", "gridmosaic")
@@ -97,7 +104,7 @@ def test_settings_from_the_old_name_are_imported_once(isolated_settings):
     import_old_settings()
     cfg = Config.load()
     assert (cfg.max_crop, cfg.gap) == (0.0, 6)
-    assert QSettings("mosaicplayer", "window").value("last_dir") == "/videos"
+    assert settings_file.section("window")["last_dir"] == "/videos"
     cfg.gap = 8
     cfg.save_as_default()
     import_old_settings()  # already has settings: not overwritten again
@@ -105,7 +112,7 @@ def test_settings_from_the_old_name_are_imported_once(isolated_settings):
 
 
 def test_playlist_settings_stay_out_of_the_defaults(isolated_settings):
-    QSettings("mosaicplayer", "mosaicplayer").clear()
+    _fresh()
     cfg = Config.load()
     cfg.layout_mode, cfg.gap, cfg.titles = "rows", 10, "always"  # from the menus
     assert not cfg.is_default()
@@ -133,35 +140,105 @@ def test_settings_from_a_playlist_are_checked():
 
 
 def test_v3_moves_old_decoder_defaults_to_the_gpu(isolated_settings):
-    store = QSettings("mosaicplayer", "mosaicplayer")
-    store.clear()
-    store.setValue("decoder_mode", "auto")  # MosaicPlayer's default, saved by an earlier run
-    store.setValue("gpu_budget_mpx", 1200.0)
-    store.setValue("config_version", 2)
-    store.sync()
+    _store(decoder_mode="auto", gpu_budget_mpx=1200.0,  # MosaicPlayer's defaults, saved
+           config_version=2)                             # by an earlier run
     cfg = Config.load()
     assert (cfg.decoder_mode, cfg.gpu_budget_mpx) == ("gpu-copy", 6000.0)
     cfg.decoder_mode = "auto"  # chosen again in Settings: kept from now on
     cfg.save()
     assert Config.load().decoder_mode == "auto"
-    store.setValue("decoder_mode", "cpu")  # a deliberate older choice is kept
-    store.setValue("config_version", 2)
-    store.sync()
+    _store(decoder_mode="cpu", config_version=2)  # a deliberate older choice is kept
     assert Config.load().decoder_mode == "cpu"
 
 
 def test_v4_shows_whole_pictures_in_a_grid(isolated_settings):
-    store = QSettings("mosaicplayer", "mosaicplayer")
-    store.clear()
-    store.setValue("layout_mode", "puzzle")  # MosaicPlayer's defaults, saved by a run
-    store.setValue("max_crop", 0.15)
-    store.setValue("config_version", 3)
-    store.sync()
+    _store(layout_mode="puzzle", max_crop=0.15, config_version=3)  # MosaicPlayer's defaults
     cfg = Config.load()
     assert (cfg.layout_mode, cfg.max_crop) == ("grid", 0.0)
     assert cfg.is_default()  # and they are the defaults now, not playlist changes
-    store.setValue("layout_mode", "rows")  # your own choice stays
-    store.setValue("max_crop", 0.2)
-    store.setValue("config_version", 3)
-    store.sync()
+    _store(layout_mode="rows", max_crop=0.2, config_version=3)  # your own choice stays
     assert (Config.load().layout_mode, Config.load().max_crop) == ("rows", 0.2)
+
+# --- settings.json (plan 2.8) ------------------------------------------------
+
+def test_settings_file_is_versioned_json_and_keeps_unknown_sections(isolated_settings):
+    _fresh()
+    settings_file.write_section("from_a_newer_version", {"x": 1})
+    Config(gap=7).save()
+    data = json.loads(settings_file.settings_path().read_text(encoding="utf-8"))
+    assert data["schema_version"] == settings_file.SCHEMA_VERSION
+    assert data["settings"]["gap"] == 7 and data["from_a_newer_version"] == {"x": 1}
+    assert not list(settings_file.config_dir().glob(".settings.*.tmp"))  # swapped in whole
+
+
+def test_missing_settings_file_starts_clean(isolated_settings):
+    _fresh()
+    for name in ("mosaicplayer", "window"):
+        QSettings("mosaicplayer", name).clear()
+    assert Config.load() == Config()
+    assert settings_file.take_problem() is None
+
+
+def test_corrupt_settings_file_is_backed_up_and_replaced(isolated_settings):
+    folder = settings_file.config_dir()
+    for old in folder.glob("settings.corrupt-*.json"):
+        old.unlink()
+    for text in ('{"settings": {"gap": 9}', "[1, 2]", "\x00\xff garbage"):
+        settings_file.settings_path().write_text(text, encoding="utf-8")
+        assert Config.load() == Config()  # defaults
+        assert "damaged" in settings_file.take_problem()
+        assert settings_file.take_problem() is None  # said once
+        assert not settings_file.settings_path().exists()
+        backups = list(folder.glob("settings.corrupt-*.json"))
+        assert backups and backups[0].read_text(encoding="utf-8") == text
+        for b in backups:
+            b.unlink()
+        Config(gap=5).save()  # and a good file is written again
+        assert Config.load().gap == 5
+
+
+def test_qsettings_of_earlier_versions_are_imported_once(isolated_settings):
+    from PySide6.QtCore import QByteArray
+    from mosaicplayer.config import import_old_settings
+    _fresh()
+    store = QSettings("mosaicplayer", "mosaicplayer")
+    store.clear()
+    store.setValue("gap", "12")  # INI files give strings back
+    store.setValue("library_roots", ["D:/a", "E:/b"])
+    store.setValue("start_muted", "false")
+    store.setValue("config_version", 4)
+    store.sync()
+    window = QSettings("mosaicplayer", "window")
+    window.clear()
+    window.setValue("geometry", QByteArray(b"\x01\xd9\xd0\xcb"))
+    window.setValue("fullscreen", "true")
+    window.sync()
+    import_old_settings()
+    cfg = Config.load()
+    assert (cfg.gap, cfg.library_roots, cfg.start_muted) == (12, ["D:/a", "E:/b"], False)
+    win = settings_file.section("window")
+    assert win["fullscreen"] is True
+    assert QByteArray.fromBase64(win["geometry"].encode()) == QByteArray(b"\x01\xd9\xd0\xcb")
+    store.setValue("gap", "20")
+    store.sync()
+    import_old_settings()  # settings.json exists now: not imported again
+    assert Config.load().gap == 12
+
+
+def test_session_round_trip():
+    from mosaicplayer.playlist import Entry, Playlist, session_from_dict, session_to_dict
+    entries = [Entry("D:/v/a.mp4", muted=False, volume=0.5, position=12.5, paused=True),
+               Entry("D:/v/b.gif", queue=["D:/v/b.gif", "D:/v/c.gif"])]
+    data = session_to_dict(Playlist(entries, {"gm": {"gap": 4}}), save_positions=True)
+    back = session_from_dict(json.loads(json.dumps(data)))
+    assert [e.path for e in back.entries] == ["D:/v/a.mp4", "D:/v/b.gif"]
+    a, b = back.entries
+    assert (a.muted, a.volume, a.position, a.paused) == (False, 0.5, 12.5, True)
+    assert b.queue == ["D:/v/b.gif", "D:/v/c.gif"] and back.params == {"gm": {"gap": 4}}
+    no_pos = session_from_dict(session_to_dict(Playlist(entries), save_positions=False))
+    assert no_pos.entries[0].position == 0
+    damaged = session_from_dict({"tiles": [{"path": 3}, "x", {"path": "D:/ok.mp4",
+                                                              "volume": "loud"}], "params": []})
+    assert [e.path for e in damaged.entries] == ["D:/ok.mp4"]
+    assert damaged.entries[0].volume == 1.0 and damaged.params == {}
+    assert session_from_dict(None).entries == []

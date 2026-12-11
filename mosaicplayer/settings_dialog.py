@@ -153,11 +153,14 @@ class SettingsDialog(QDialog):
         tabs.addTab(_page(form), "Interface")
 
         # Playlists
-        self.save_positions = QCheckBox("Save playback positions in playlists",
+        self.restore_session = QCheckBox("Reopen the last session's videos at start",
+                                         checked=c.restore_session)
+        self.save_positions = QCheckBox("Save playback positions in playlists and the last session",
                                         checked=c.save_positions)
         self.save_paused = QCheckBox("Save paused/playing state in playlists", checked=c.save_paused)
         self.recent_limit = QSpinBox(minimum=0, maximum=50, value=c.recent_limit)
         form = QFormLayout()
+        form.addRow(self.restore_session)
         form.addRow(self.save_positions)
         form.addRow(self.save_paused)
         form.addRow("Recent playlists to remember", self.recent_limit)
@@ -242,6 +245,7 @@ class SettingsDialog(QDialog):
                              (self.solo_audio, d.solo_audio),
                              (self.on_top, d.stay_on_top),
                              (self.menubar, d.show_menubar), (self.start_fs, d.start_fullscreen),
+                             (self.restore_session, d.restore_session),
                              (self.save_positions, d.save_positions),
                              (self.save_paused, d.save_paused)):
             check.setChecked(value)
@@ -281,6 +285,7 @@ class SettingsDialog(QDialog):
             start_fullscreen=self.start_fs.isChecked(),
             background=self._background.name(),
             transparency=self.transparency.currentData(),
+            restore_session=self.restore_session.isChecked(),
             save_positions=self.save_positions.isChecked(),
             save_paused=self.save_paused.isChecked(),
             recent_limit=self.recent_limit.value(),

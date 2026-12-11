@@ -10,6 +10,8 @@ from PySide6.QtCore import QSettings
 # Thumbnails and the library index go to a temporary folder, never to the real
 # %LOCALAPPDATA%\Diva Video Player (set before the app's modules are imported).
 os.environ["DIVA_CACHE_DIR"] = tempfile.mkdtemp(prefix="diva-test-cache-")
+# settings.json too (plan 2.8): never the real %APPDATA%\Diva Video Player.
+os.environ["DIVA_CONFIG_DIR"] = tempfile.mkdtemp(prefix="diva-test-config-")
 
 if sys.platform == "win32":
     class _FileSettings(QSettings):

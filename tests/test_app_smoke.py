@@ -12,7 +12,9 @@ import sys
 import time
 
 import pytest
-from PySide6.QtCore import QPointF, QSettings, Qt
+from PySide6.QtCore import QPointF, Qt
+
+from mosaicplayer import settings_file
 
 HAS_DISPLAY = sys.platform == "win32" or os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")
 pytestmark = pytest.mark.skipif(not HAS_DISPLAY or not shutil.which("ffmpeg"),
@@ -50,7 +52,7 @@ def window(app, tmp_path, monkeypatch):
     from mosaicplayer.window import MainWindow
     cfg = Config()
     monkeypatch.setattr(cfg, "save", lambda: None)
-    QSettings("mosaicplayer", "window").clear()  # not the mode the last test closed in
+    settings_file.write_section("window", {})  # not the mode the last test closed in
     win = MainWindow(cfg)
     win.resize(900, 600)
     win.show()
@@ -1195,7 +1197,7 @@ def test_footer_window_buttons(app, window):
 def test_window_state_survives_restarts(app, monkeypatch, mode, minimized):
     from mosaicplayer.config import Config
     from mosaicplayer.window import MainWindow
-    QSettings("mosaicplayer", "window").clear()
+    settings_file.write_section("window", {})
 
     def start(**kw):
         cfg = Config()
@@ -1466,3 +1468,75 @@ def test_play_folder_in_a_tile(app, window, media):
     window._replace(tile, Entry(str(media / "still.jpg")), quiet=True)
     assert tile.entry.queue == []
     s.set_kind("all")
+
+
+def test_last_session_comes_back(app, monkeypatch, clips, tmp_path):
+    """Plan 2.8: quit and start again: the same files, per-tile volume and the
+    layout come back; a file deleted in between shows as an error tile."""
+    import shutil as sh
+
+    from mosaicplayer.config import Config
+    from mosaicplayer.window import MainWindow
+    files = []
+    for i in range(3):
+        files.append(tmp_path / f"s{i}.mp4")
+        sh.copy(clips / f"c{i}.mp4", files[-1])
+
+    def start(restore=True):
+        cfg = Config()
+        monkeypatch.setattr(cfg, "save", lambda: None)
+        win = MainWindow(cfg)
+        win.resize(900, 600)
+        win.show()
+        count = win.restore_session(restore=restore)
+        pump(app, 0.3)
+        return win, count
+
+    def stop(win):
+        win.close()
+        pump(app, 0.3)
+        win.deleteLater()
+        pump(app, 0.2)
+
+    settings_file.write_section("session", {})
+    win, count = start()
+    assert count == 0
+    win.load([str(f) for f in files])
+    assert _wait(app, lambda: all(t.aspect_known for t in win.canvas.tiles))
+    first = win.canvas.tiles[0]
+    first.set_muted(False)
+    first.set_volume(0.4)
+    win.set_gap(9)
+    # Saved a moment after the wall changes, not only on closing (a crash loses little).
+    assert _wait(app, lambda: len(settings_file.section("session").get("tiles", [])) == 3)
+    stop(win)
+
+    win, count = start()
+    c = win.canvas
+    assert count == 3 and [t.entry.path for t in c.tiles] == [str(f) for f in files]
+    assert (c.tiles[0].entry.muted, c.tiles[0].entry.volume) == (False, 0.4)
+    assert win.cfg.gap == 9
+    assert _wait(app, lambda: all(t.aspect_known for t in c.tiles))
+    assert all(t.error is None for t in c.tiles)
+    stop(win)
+
+    files[1].unlink()
+    win, count = start()
+    c = win.canvas
+    assert count == 3
+    gone = c.tiles[1]
+    assert gone.error == "file not found" and gone.entry.path == str(files[1])
+    assert _wait(app, lambda: c.tiles[0].aspect_known and c.tiles[2].aspect_known)
+    assert c.tiles[0].error is None and c.tiles[2].error is None
+    c.remove_tile(gone)  # closed like any tile
+    pump(app, 0.2)
+    stop(win)
+
+    win, count = start()
+    assert [t.entry.path for t in win.canvas.tiles] == [str(files[0]), str(files[2])]
+    stop(win)
+
+    win, count = start(restore=False)  # the setting off (or files given at start)
+    assert count == 0 and not win.canvas.tiles
+    stop(win)
+    assert settings_file.section("session").get("tiles") == []

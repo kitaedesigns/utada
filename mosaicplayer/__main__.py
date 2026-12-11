@@ -179,14 +179,23 @@ def main(argv=None):
     # However the app quits, stop the players and render threads first.
     app.aboutToQuit.connect(win.canvas.shutdown)
     win.show_at_start(fullscreen=args.fullscreen or cfg.start_fullscreen)
+    if args.no_save_config:
+        win.save_session = lambda: None  # and the last session is left as it was
     if args.inputs:
+        win.restore_session(restore=False)  # files named on the command line instead
         win.load(args.inputs)
-        # A playlist's own settings apply on opening; options given on the
-        # command line win over them.
-        if overrides:
-            for name, value in overrides.items():
-                setattr(cfg, name, value)
-            win._settings_changed()
+    else:
+        win.restore_session(restore=cfg.restore_session and not args.no_save_config)
+    # A playlist's (or the restored session's) own settings apply on opening;
+    # options given on the command line win over them.
+    if overrides and win.canvas.tiles:
+        for name, value in overrides.items():
+            setattr(cfg, name, value)
+        win._settings_changed()
+    from . import settings_file
+    problem = settings_file.take_problem()
+    if problem:
+        win.toast(problem, 10_000)
 
     if args.quit_after:
         QTimer.singleShot(int(max(args.quit_after - 10, 1) * 1000), win.canvas.tile_fps)

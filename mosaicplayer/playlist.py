@@ -184,18 +184,56 @@ def read_gpls(path: str | os.PathLike) -> Playlist:
         vp = dict(video_params.get(idx, {}))
         if "://" not in uri and not Path(uri).is_absolute():
             uri = str((base / uri).resolve())  # relative to the playlist (GridPlayer #109)
-        entries.append(Entry(
-            path=uri,
-            muted=bool(vp.pop("is_muted", True)),
-            paused=bool(vp.pop("is_paused", False)),
-            volume=_number(vp.pop("volume", 1.0), 1.0, 0.0, 1.5),
-            rate=_number(vp.pop("rate", 1.0), 1.0, 0.1, 8.0),
-            start_random=bool(vp.pop("is_start_random", False)),
-            position=_number(vp.pop("current_position", 0), 0.0, 0.0, 1e12) / 1000,
-            size_weight=_number(vp.pop("gm_size_weight", 1.0), 1.0, MIN_WEIGHT, MAX_WEIGHT),
-            extra=vp,
-        ))
+        entries.append(entry_from_params(uri, vp))
     return Playlist(entries, params)
+
+
+def entry_from_params(path: str, params: dict) -> Entry:
+    """An Entry from GridPlayer-style per-video fields (checked; the rest kept in extra)."""
+    vp = dict(params)
+    return Entry(
+        path=path,
+        muted=bool(vp.pop("is_muted", True)),
+        paused=bool(vp.pop("is_paused", False)),
+        volume=_number(vp.pop("volume", 1.0), 1.0, 0.0, 1.5),
+        rate=_number(vp.pop("rate", 1.0), 1.0, 0.1, 8.0),
+        start_random=bool(vp.pop("is_start_random", False)),
+        position=_number(vp.pop("current_position", 0), 0.0, 0.0, 1e12) / 1000,
+        size_weight=_number(vp.pop("gm_size_weight", 1.0), 1.0, MIN_WEIGHT, MAX_WEIGHT),
+        extra=vp,
+    )
+
+
+def session_to_dict(playlist: Playlist, save_positions=True, save_paused=True) -> dict:
+    """The wall as JSON for settings.json (plan 2.8): like a .gpls, plus each
+    tile's "Play folder" queue."""
+    tiles = []
+    for e in playlist.entries:
+        item = {"path": e.path, **e.to_gpls_params(save_positions, save_paused)}
+        if e.queue:
+            item["queue"] = list(e.queue)
+        tiles.append(item)
+    return {"params": playlist.params, "tiles": tiles}
+
+
+def session_from_dict(data) -> Playlist:
+    """The saved wall back; damaged items are skipped (missing files are kept)."""
+    if not isinstance(data, dict):
+        return Playlist()
+    params = data.get("params")
+    entries = []
+    tiles = data.get("tiles")
+    for item in tiles if isinstance(tiles, list) else []:
+        if not isinstance(item, dict) or not isinstance(item.get("path"), str):
+            continue
+        fields_ = dict(item)
+        path = fields_.pop("path")
+        queue = fields_.pop("queue", [])
+        entry = entry_from_params(path, fields_)
+        if isinstance(queue, list):
+            entry.queue = [q for q in queue if isinstance(q, str)]
+        entries.append(entry)
+    return Playlist(entries, params if isinstance(params, dict) else {})
 
 
 def write_gpls(path: str | os.PathLike, playlist: Playlist, save_positions=True,

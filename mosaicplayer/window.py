@@ -7,19 +7,20 @@ import sys
 from dataclasses import fields
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QPointF, QSettings, Qt, QTimer, QUrl
+from PySide6.QtCore import QByteArray, QEvent, QPointF, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (QDialog, QFileDialog, QInputDialog, QLabel, QMainWindow,
                                QMenu, QMessageBox, QSplitter, QVBoxLayout, QWidget)
 
-from . import APP_NAME, __version__, winmode
+from . import APP_NAME, __version__, settings_file, winmode
 from .canvas import MAX_TILES, Canvas
 from .audio import MASTER_STEP
 from .config import PLAYLIST_FIELDS, Config
 from .footer import Footer
 from .layout import BALANCE_MODES, LAYOUT_MODES
 from .playlist import (GIF, IMAGE, MEDIA_EXTENSIONS, PLAYLIST_EXTENSIONS, Entry, Playlist,
-                       expand_inputs, is_media, local_path, natural_key, write_gpls)
+                       expand_inputs, is_media, local_path, natural_key, session_from_dict,
+                       session_to_dict, write_gpls)
 from .tile import Tile
 from .settings_dialog import RELOAD_FIELDS, SettingsDialog
 from .sidebar import Sidebar
@@ -98,7 +99,7 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(APP_NAME)
         self.resize(1600, 900)
         self.setAcceptDrops(True)
-        self._store = QSettings("mosaicplayer", "window")
+        self._store = settings_file.section("window")  # geometry, full screen, last folder
         self._playlist_params: dict = {}
         self._playlist_path: str | None = None
         self._paused_by_minimize = False
@@ -148,6 +149,12 @@ class MainWindow(QMainWindow):
         self.canvas.tiles_changed.connect(
             lambda: self.sidebar.set_open_paths([t.entry.path for t in self.canvas.tiles]))
         self.canvas.message.connect(self.toast)
+        # The wall is saved a moment after it changes as well as on closing, so
+        # a crash or power cut loses little (plan 2.8).
+        self._save_session_timer = QTimer(self, singleShot=True, interval=2000)
+        self._save_session_timer.timeout.connect(self.save_session)
+        self._session_ready = False  # nothing is saved before the last one is restored
+        self.canvas.tiles_changed.connect(self._session_changed)
 
         self._toast = QLabel(self)
         self._toast.setTextFormat(Qt.PlainText)  # file names may contain "<", "&", …
@@ -168,12 +175,15 @@ class MainWindow(QMainWindow):
 
         self._build_menus()
         self._apply_window_config()
-        geometry = self._store.value("geometry")
-        if geometry is not None:
-            self.restoreGeometry(geometry)
-            self._before_fullscreen = (geometry, self.mode)
+        geometry = self._store.get("geometry")
+        if isinstance(geometry, str) and geometry:
+            # Size, position and monitor (restoreGeometry keeps it on a screen
+            # that is still there).
+            geometry = QByteArray.fromBase64(geometry.encode("ascii", "ignore"))
+            if self.restoreGeometry(geometry):
+                self._before_fullscreen = (geometry, self.mode)
         # Closed in full screen: show_at_start() goes back to it.
-        self._saved_fullscreen = str(self._store.value("fullscreen", "")).lower() == "true"
+        self._saved_fullscreen = self._store.get("fullscreen") is True
         self.footer.set_mode(self.mode)
 
     # --- menus --------------------------------------------------------------
@@ -588,20 +598,25 @@ class MainWindow(QMainWindow):
         self.cfg.save()
 
     def _last_dir(self) -> str:
-        return self._store.value("last_dir", str(Path.home()))
+        last = self._store.get("last_dir")
+        return last if isinstance(last, str) and last else str(Path.home())
+
+    def _set_last_dir(self, folder: str):
+        self._store["last_dir"] = folder
+        settings_file.update_section("window", last_dir=folder)
 
     def open_files(self):
         files, _ = QFileDialog.getOpenFileNames(self, "Open videos or playlist", self._last_dir(),
                                                 VIDEO_FILTER)
         if files:
-            self._store.setValue("last_dir", str(Path(files[0]).parent))
+            self._set_last_dir(str(Path(files[0]).parent))
             self.load(files)
 
     def open_folder(self):
         folder = QFileDialog.getExistingDirectory(self, "Add folder (includes subfolders)",
                                                   self._last_dir())
         if folder:
-            self._store.setValue("last_dir", folder)
+            self._set_last_dir(folder)
             self.load([folder], recursive=True)  # the menu item says "with subfolders"
 
     def open_playlist(self):
@@ -641,6 +656,60 @@ class MainWindow(QMainWindow):
                    save_positions=self.cfg.save_positions, save_paused=self.cfg.save_paused)
         self._remember_playlist(path)
         self.toast(f"Saved {Path(path).name}")
+
+    # --- last session (plan 2.8) ----------------------------------------------
+
+    def _session_changed(self):
+        if self._session_ready:
+            self._save_session_timer.start()
+
+    def save_session(self):
+        """Keep the wall (files, per-tile volume and mute, positions if that
+        setting is on, layout settings) in settings.json for the next start."""
+        if not self._session_ready:
+            return
+        self._save_session_timer.stop()
+        self.canvas.snapshot_positions()
+        params = dict(self._playlist_params)
+        params[PLAYLIST_SETTINGS_KEY] = {**self.cfg.playlist_settings(),
+                                         "seed": self.canvas.layout_seed}
+        data = session_to_dict(Playlist(self.canvas.entries(), params),
+                               save_positions=self.cfg.save_positions,
+                               save_paused=self.cfg.save_paused)
+        data["playlist_path"] = self._playlist_path
+        settings_file.write_section("session", data)
+
+    def restore_session(self, restore=True) -> int:
+        """Bring back the wall as it was closed; returns the number of tiles.
+
+        Files that are gone come back as tiles that say "file not found", so
+        nothing disappears without notice; close them like any tile.
+        ``restore=False``: start empty (the saved session is replaced on the next save).
+        """
+        self._session_ready = True
+        if not restore or self.canvas.tiles:
+            return 0
+        data = settings_file.section("session")
+        playlist = session_from_dict(data)
+        entries = playlist.entries[:MAX_TILES]
+        if not entries:
+            return 0
+        self._playlist_params = playlist.params
+        path = data.get("playlist_path")
+        self._playlist_path = path if isinstance(path, str) and path else None
+        saved = playlist.params.get(PLAYLIST_SETTINGS_KEY)
+        self.cfg.use_defaults()
+        self.cfg.apply_playlist_settings(saved)
+        seed = saved.get("seed", 0) if isinstance(saved, dict) else 0
+        self.canvas.set_seed(seed if isinstance(seed, int) and not isinstance(seed, bool) else 0)
+        self._settings_changed()
+        self.canvas.add_entries(entries, keep_missing=True)
+        missing = sum(1 for e in entries if not os.path.isfile(e.path))
+        if missing:
+            self.toast(f"{missing} file{'s' * (missing > 1)} from the last session "
+                       f"{'were' if missing > 1 else 'was'} not found: shown as "
+                       "“file not found” tiles (close each one with its X or the Del key).", NOTICE_MS)
+        return len(entries)
 
     def close_all(self):
         self.canvas.clear()
@@ -1069,11 +1138,13 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event):
         # In full screen, save the geometry to return to, and full screen apart from it.
         full = self.mode == FULLSCREEN
-        self._store.setValue("fullscreen", full and not self._forced_fullscreen)
         geometry = self._before_fullscreen[0] if full else None
-        self._store.setValue("geometry", geometry or self.saveGeometry())
+        settings_file.update_section(
+            "window", fullscreen=full and not self._forced_fullscreen,
+            geometry=bytes((geometry or self.saveGeometry()).toBase64()).decode("ascii"))
         self._remember_library_width()
         self.cfg.save()
+        self.save_session()
         self.sidebar.shutdown()
         self.canvas.shutdown()
         super().closeEvent(event)

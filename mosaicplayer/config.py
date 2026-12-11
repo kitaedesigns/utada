@@ -1,4 +1,8 @@
-"""User settings, persisted with QSettings (~/.config/mosaicplayer/mosaicplayer.conf)."""
+"""User settings, saved in the "settings" section of settings.json (plan 2.8).
+
+Earlier versions kept them in QSettings (the registry on Windows); those are
+imported once, the first time there is no settings.json yet.
+"""
 
 from __future__ import annotations
 
@@ -7,6 +11,7 @@ from dataclasses import dataclass, field, fields
 
 from PySide6.QtCore import QSettings
 
+from . import settings_file
 from .options import AUTO, GPU_COPY, LOOP
 
 CONFIG_VERSION = 4
@@ -61,7 +66,10 @@ _RENAMED = ((("gridmosaic", "gridmosaic"), ("mosaicplayer", "mosaicplayer")),
 
 
 def import_old_settings() -> None:
-    """Copy settings saved under the old name the first time MosaicPlayer runs."""
+    """The first time there is no settings.json: bring in the QSettings of
+    earlier versions (under the old GridMosaic name, or MosaicPlayer's)."""
+    if settings_file.exists():
+        return
     for old_name, new_name in _RENAMED:
         new = QSettings(*new_name)
         if new.allKeys():
@@ -70,6 +78,33 @@ def import_old_settings() -> None:
         for key in old.allKeys():
             new.setValue(key, old.value(key))
         new.sync()
+    store = QSettings("mosaicplayer", "mosaicplayer")
+    settings = {key: store.value(key) for key in store.allKeys()
+                if key in _FIELD_NAMES or key == "config_version"}
+    window = QSettings("mosaicplayer", "window")
+    win = {}
+    geometry = window.value("geometry")
+    if geometry is not None:
+        try:
+            win["geometry"] = bytes(geometry.toBase64()).decode("ascii")
+        except AttributeError:
+            pass  # not a saved geometry
+    if window.contains("fullscreen"):
+        win["fullscreen"] = str(window.value("fullscreen")).lower() == "true"
+    if window.contains("last_dir"):
+        win["last_dir"] = str(window.value("last_dir"))
+    if settings or win:
+        # Values from QSettings may be strings (INI files); Config.load checks them.
+        settings_file.write_section("settings", {k: _jsonable(v) for k, v in settings.items()})
+        settings_file.write_section("window", win)
+
+
+def _jsonable(value):
+    if isinstance(value, (str, int, float, bool)) or value is None:
+        return value
+    if isinstance(value, (list, tuple)):
+        return [_jsonable(v) for v in value]
+    return str(value)
 
 
 @dataclass
@@ -123,6 +158,9 @@ class Config:
     transparency: str = "dark"  # what transparent GIFs/PNGs show: dark or checker
 
     # Playlists
+    # Plan 2.8: the wall as it was closed comes back at the next start (files
+    # that are gone show as error tiles).
+    restore_session: bool = True
     save_positions: bool = True
     save_paused: bool = False
     recent_files: list = field(default_factory=list)
@@ -152,18 +190,21 @@ class Config:
 
     @classmethod
     def load(cls) -> "Config":
-        store = QSettings("mosaicplayer", "mosaicplayer")
+        store = settings_file.section("settings")
         cfg = cls()
         for f in fields(cls):
-            if not store.contains(f.name):
+            if f.name not in store:
                 continue
-            value = _valid(f.name, store.value(f.name), getattr(cfg, f.name))
+            value = _valid(f.name, store[f.name], getattr(cfg, f.name))
             if value is not None:
                 setattr(cfg, f.name, value)
-        try:
-            version = int(store.value("config_version", 1))
-        except (TypeError, ValueError):
-            version = 1
+        if not store:
+            version = CONFIG_VERSION  # a new file: the defaults are already current
+        else:
+            try:
+                version = int(store.get("config_version", 1))
+            except (TypeError, ValueError):
+                version = 1
         if version < 2:
             # v2: equal-area puzzle. Move values still at the old defaults.
             if abs(cfg.max_crop - 0.12) < 1e-9:
@@ -189,13 +230,10 @@ class Config:
 
     def save(self) -> None:
         """Save the settings; playlist settings are saved as their defaults."""
-        store = QSettings("mosaicplayer", "mosaicplayer")
-        for f in fields(self):
-            value = self._defaults.get(f.name, getattr(self, f.name))
-            store.setValue(f.name, value)
-        store.setValue("config_version", CONFIG_VERSION)
-        store.remove("evenness")  # replaced by size_balance in v2
-        store.sync()
+        values = {f.name: self._defaults.get(f.name, getattr(self, f.name))
+                  for f in fields(self)}
+        values["config_version"] = CONFIG_VERSION
+        settings_file.write_section("settings", values)
 
     # --- playlist settings ---------------------------------------------------
 
@@ -229,6 +267,9 @@ class Config:
         self.recent_files = [path, *recent][: self.recent_limit]
 
 
+_FIELD_NAMES = frozenset(f.name for f in fields(Config))
+
+
 def _valid(name, raw, default):
     """``raw`` converted to the type of ``default`` and checked; None if unusable."""
     if isinstance(default, (int, float)) and not isinstance(default, bool) \
@@ -249,7 +290,7 @@ def _valid(name, raw, default):
 
 
 def _coerce(raw, default):
-    """QSettings returns strings from INI files; convert back to the field type."""
+    """Convert to the field type (values imported from QSettings INI files are strings)."""
     if isinstance(default, bool):
         return raw if isinstance(raw, bool) else str(raw).lower() in ("true", "1", "yes")
     if isinstance(default, int):

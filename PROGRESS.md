@@ -1,8 +1,27 @@
 # Progress
 
-## Status: Phase 2.7 done (2026-12-10). Next: 2.8 settings and persistence (with R22 playlists and tags).
+## Status: Phase 2.8 done (2026-12-11). Next: 2.9 zoom, pan and scrub. R22 (playlists and tags) follows 2.13, as its spec says.
 
 **App name: Diva Video Player** (decided 2026-11-20). It's in the window title, dialogs and About box, which credits MosaicPlayer. The Python package and internal identifiers keep the name `mosaicplayer`. Settings, thumbnails and logs move to `%APPDATA%` / `%LOCALAPPDATA%\Diva Video Player` with the JSON settings in 2.8.
+
+## Phase 2.8: settings and persistence (R8), done 2026-12-11
+**What changed**
+- **One settings file:** `%APPDATA%\Diva Video Player\settings.json`, with `schema_version`. Sections: `settings` (everything in Settings, the library, master volume and mute, layout, decoding), `window` (size, position and monitor, maximized or full screen, the last folder opened) and `session` (the last wall). Missing or unknown keys are fine both ways; bad values fall back to their defaults.
+- **Moved from the registry:** the first start with no settings.json copies the old QSettings (MosaicPlayer's, under `HKCU\Software\mosaicplayer`) into it, once. The registry entries are left as they were.
+- **Last session:** on by default (Settings > Playlists: "Reopen the last session's videos at start"). The wall comes back with each tile's volume, mute, queue and (if "Save playback positions" is on) position, plus the layout settings. It is saved 2 s after any change and on closing, so a crash loses little. Files named on the command line (or Open with) replace the session instead. Files that are gone come back as tiles that say "file not found", with a notice; close them like any tile (X or Del).
+- **Damaged file:** renamed `settings.corrupt-<date>-<time>.json`, the app starts with defaults and says so.
+- **Desktop shortcut** (`tools\make_shortcut.ps1`, `tools\diva.pyw`): "Diva Video Player" on the desktop runs this checkout without a console.
+- Not built here: the destination-folder list (2.11 isn't built yet; it will save in the same file). "Save playlist / Open playlist" stay as they were (GridPlayer `.gpls`); R22 replaces them with its playlists.
+
+**Acceptance (plan 2.8)**
+| Test | Result |
+|---|---|
+| Quit and relaunch restores everything | Pass: window mode, size and position (GUI test, 7 cases), settings (unit tests), the wall with per-tile volume and layout (GUI test), and through the real launcher (2 files, quit, start with no files: the same 2 tiles) |
+| Deleting settings.json starts clean without error | Pass (unit test: defaults, no notice) |
+| Corrupt settings.json is backed up and replaced with defaults | Pass: truncated JSON, a JSON list and binary junk (unit test); through the launcher: backup made, app started empty, notice shown |
+| Missing files from the last session | Pass: shown as "file not found" tiles, the others play, closing one is remembered |
+
+**Suite (app tests on desktop 2):** pyflakes clean; GUI 64 passed (1 new); unit 140 passed (5 new), 2 skipped, 1 xfailed, 1 xpassed.
 
 ## Phase 2.7: library sidebar (R7), done 2026-12-10
 **What changed**

@@ -166,9 +166,16 @@ GridPlayer. It opens and saves the same `.gpls` playlists, so you can use both.
 
 ### Is it free? Does it collect data?
 
-It's free and open source. It doesn't collect or send anything; it only goes
-online for web addresses you open and when you choose *Help → Check for
-updates*.
+It's free and open source. It doesn't collect or send anything, and it
+never goes online: it plays local files only and has no update check.
+
+### Where are my settings?
+
+In `%APPDATA%\Diva Video Player\settings.json`, together with the videos
+that were open when you closed it (they come back at the next start; turn
+that off in Settings > Playlists). Delete the file to start over. If it ever
+gets damaged, the app keeps a copy next to it and starts with defaults.
+Thumbnails are in `%LOCALAPPDATA%\Diva Video Player\thumbs`.
 
 ## Help and feedback
 
