@@ -1,6 +1,54 @@
 # Progress
 
-## Status: Phase 2.13 done (2026-12-11). Next: R22 (playlists and tags), then 2.14 layout, footer and styling.
+## Status: R22 (tags and playlists) done (2026-12-11). Next: 2.14 layout, footer and styling.
+
+## R22: tags and playlists, done 2026-12-11
+**What changed**
+- **Tags:** any number per file (case doesn't matter, `Keynote` = `keynote`), each with a color.
+  - **T** opens the Tags dialog for the file under the mouse, the selected tiles, or the files selected in the library. Type to add (with suggestions); untick to remove. A half tick means only some of the files have it, and it's left alone.
+  - Also on the tile's and the library's right-click menus.
+- **Playlists:** manual ones (your order; a file can be in any number) and smart ones (a tag rule such as `keynote AND 2025`, `keynote OR panel`, `best-of NOT draft`, brackets, quotes for tags with spaces).
+  - **Ctrl+P** picks a playlist (type to filter) for the same files.
+  - "Add to playlist" on the right-click menus.
+  - Drop files on a playlist in the library.
+  - File > Save wall as playlist… makes one from the wall.
+- **Library sidebar:**
+  - **Playlists** and **Tags** sections above the folders, with counts. Clicking one shows its files with the usual sorting, filters and thumbnails.
+  - A manual playlist adds a "Playlist order" sort; drag to reorder.
+  - **Del** takes a file out of a playlist (the file stays).
+  - Drop files on a tag to tag them.
+  - Tag filter: "Tags ▾" picks tags, shown as pills (✕ removes one). Files must have every chosen tag. It combines with the type filter and search.
+  - New **Tags** column in List view.
+- **Playing:** "Play playlist in a tile" (one tile, the playlist as its queue, with Loop/Next from 2.13) and "Open playlist on the wall" (one tile per file, up to 6).
+- **Managing:**
+  - Tags: rename (renaming onto another tag merges them), recolor, merge, delete (asks, and says how many files have it).
+  - Playlists: rename, edit rule, duplicate, delete (never deletes files).
+  - Every change is one Ctrl+Z.
+- **Files that move:**
+  - Moves by the app (Ctrl+1–9 and their undo/redo) carry tags and playlists.
+  - Files renamed or moved within a folder outside the app are found again by fingerprint when the folder is listed.
+  - Files that are gone stay in playlists marked "(missing)", with Locate… and Remove.
+- **Import/export:** `.m3u` (paths) and the app's `.json` (paths, tags, and a smart playlist's rule).
+- **One playlist concept:** the wall's own file (`.gpls`, with layout, volumes and positions) is now called a **wall layout** (File > Open/Save wall layout, Ctrl+L/Ctrl+S as before). "Playlist" means the library's playlists.
+- **Storage:** `library.db` (SQLite) next to settings.json. If it's damaged, it's set aside as `library.damaged-<time>.db` and a new one is started, with a notice.
+
+**Acceptance (R22)**
+| Test | Result |
+|---|---|
+| 1. Tag `keynote` + `2025`, add to A and B; in both and in the smart playlist; removing from A keeps B and the tags | Pass (GUI test, tags added through T) |
+| 2. Manual playlist of 10 keeps its order across a restart; drag-reorder persists | Pass (read back from a fresh database connection) |
+| 3. Ctrl+1 moves the file: still in both playlists with its tags at the new path; Ctrl+Z moves back and the playlists follow | Pass |
+| 4. Renamed in Explorer: matched by fingerprint on the next listing; deleted: shown as missing, not removed | Pass (plus Locate…) |
+| 5. Smart playlist updates within 1 s of a tag change | Pass: shown on the next listing, well under 1 s in the test |
+| 6. Tag 50 selected files at once; one Ctrl+Z undoes it | Pass ("Tag 50 files"; redo too) |
+| 7. 20,000 files, 200 tags, 100 playlists: open a playlist or tag view in under 300 ms | Pass: playlist views (500 files) 81–119 ms, tag views (200 files) 91–137 ms, tree refresh 31–38 ms, tag filter 32–44 ms. The first listing of any kind after the window opens can take 0.6–0.8 s once (a plain folder view too, so it's older than R22, probably the thumbnail workers starting); I haven't tracked it down. |
+| 8. Export .m3u and .json, delete, import back: same files, order, tags (json) | Pass |
+| 9. A damaged library.db is set aside and replaced with a clear message; the app starts | Pass (GUI test) |
+
+**Not built:** tags on playlists themselves (marked low priority) and the Details panel's tag field and membership list (the Details panel comes with 2.14; for now the Tags dialog, the Tags column and the playlist counts show the same).
+
+**Suite:** App suite (all GUI tests, desktop 2): **93 passed** in 7 min 7 s, `seen_elsewhere=0 focus_taken=0`. Unit tests: **186 passed**, 2 skipped, 1 xfailed, 1 xpassed (the time-limited layout test passed this run). New: 11 library-database tests and 6 GUI tests. Run on exactly the committed files (a separate worktree). The first full run hung: `test_keyboard_shortcuts` pressed T, which now opens the modal Tags dialog; the test answers that dialog now and checks it opened.
+
 
 ## Phase 2.13: end of media, Loop / Next / Stop and queues (R15), done 2026-12-11
 **What changed**

@@ -1,0 +1,240 @@
+"""Tags and playlists database (R22), no Qt."""
+
+import json
+import os
+import time
+
+import pytest
+
+from mosaicplayer.librarydb import (MANUAL, SMART, LibraryDB, RuleError, parse_rule,
+                                    path_key)
+
+
+@pytest.fixture
+def files(tmp_path):
+    folder = tmp_path / "talks"
+    folder.mkdir()
+    out = []
+    for i in range(10):
+        p = folder / f"talk{i}.mp4"
+        p.write_bytes(os.urandom(2000 + i))
+        out.append(str(p))
+    return out
+
+
+@pytest.fixture
+def db(tmp_path):
+    d = LibraryDB(tmp_path / "cfg" / "library.db")
+    yield d
+    d.close()
+
+
+def names(items):
+    return [os.path.basename(i.path) for i in items]
+
+
+def test_tags_playlists_and_a_smart_rule(db, files):
+    f = files[0]
+    db.edit_tags([f], add=["keynote", "2025"])
+    assert db.tags_of(f) == ["2025", "keynote"]
+    a, _ = db.create_playlist("A", paths=[f, files[1]])
+    b, _ = db.create_playlist("B", paths=[files[2], f])
+    smart, _ = db.create_playlist("Best", SMART, "keynote AND 2025")
+    assert names(db.items(a)) == ["talk0.mp4", "talk1.mp4"]
+    assert names(db.items(b)) == ["talk2.mp4", "talk0.mp4"]
+    assert names(db.items(smart)) == ["talk0.mp4"]
+    first = db.items(a)[0]
+    db.remove_items(a, [first.item_id])
+    assert names(db.items(a)) == ["talk1.mp4"]
+    assert "talk0.mp4" in names(db.items(b)) and db.tags_of(f) == ["2025", "keynote"]
+    assert db.playlists_of(f) == ["B"]
+    # the smart playlist follows tags at once
+    db.edit_tags([files[3]], add=["Keynote", "2025"])  # any case: the same tag
+    assert names(db.items(smart)) == ["talk0.mp4", "talk3.mp4"]
+    db.edit_tags([f], remove=["2025"])
+    assert names(db.items(smart)) == ["talk3.mp4"]
+    assert [t.name for t in db.tags()] == ["2025", "keynote"]
+
+
+def test_rules():
+    assert parse_rule("a b") == ("and", ("tag", "a"), ("tag", "b"))
+    assert parse_rule("best-of NOT draft") == ("and", ("tag", "best-of"),
+                                               ("not", ("tag", "draft")))
+    assert parse_rule('keynote or "Q&A panel"') == ("or", ("tag", "keynote"),
+                                                    ("tag", "Q&A panel"))
+    assert parse_rule("(a OR b) and not c")[0] == "and"
+    for bad in ("", "(a", "a OR", "a )"):
+        with pytest.raises(RuleError):
+            parse_rule(bad)
+
+
+def test_rule_results(db, files):
+    db.edit_tags(files[:4], add=["keynote"])
+    db.edit_tags(files[2:6], add=["panel"])
+    db.edit_tags([files[3]], add=["draft"])
+    ev = lambda rule: sorted(os.path.basename(db.path_of(m)) for m in db.evaluate(rule))  # noqa
+    assert ev("keynote AND panel") == ["talk2.mp4", "talk3.mp4"]
+    assert ev("keynote OR panel") == [f"talk{i}.mp4" for i in range(6)]
+    assert ev("panel NOT draft") == ["talk2.mp4", "talk4.mp4", "talk5.mp4"]
+    assert ev("NOT keynote") == ["talk4.mp4", "talk5.mp4"]  # among files the library knows
+    assert ev("nosuchtag") == []
+
+
+def test_order_persists_and_reorders(tmp_path, files):
+    path = tmp_path / "library.db"
+    db = LibraryDB(path)
+    pid, _ = db.create_playlist("Ten", paths=files)
+    items = db.items(pid)
+    db.move_items(pid, [items[7].item_id, items[8].item_id], before=items[1].item_id)
+    order = names(db.items(pid))
+    assert order[:4] == ["talk0.mp4", "talk7.mp4", "talk8.mp4", "talk1.mp4"]
+    db.close()
+    again = LibraryDB(path)  # a restart
+    assert names(again.items(pid)) == order
+    assert again.add_to_playlist(pid, [files[0]]).ops == []  # no duplicates by default
+    again.close()
+
+
+def test_one_undo_for_fifty_files(db, tmp_path):
+    many = []
+    for i in range(50):
+        p = tmp_path / f"m{i}.jpg"
+        p.write_bytes(b"x" * (i + 1))
+        many.append(str(p))
+    change = db.edit_tags(many, add=["sorted", "batch"])
+    assert change.label == "Tag 50 files"
+    assert all(db.tags_of(p) == ["batch", "sorted"] for p in many)
+    db.undo(change)
+    assert all(db.tags_of(p) == [] for p in many)
+    db.redo(change)
+    assert all(db.tags_of(p) == ["batch", "sorted"] for p in many)
+
+
+def test_manage_tags_and_playlists_undo(db, files):
+    db.edit_tags(files[:3], add=["kenote"])
+    db.edit_tags(files[2:4], add=["keynote"])
+    typo, real = db.tag_id("kenote"), db.tag_id("keynote")
+    merge = db.rename_tag(typo, "Keynote")  # renaming onto another tag merges them
+    assert db.tag_id("kenote") is None
+    assert len(db.media_with_tag(real)) == 4
+    db.undo(merge)
+    assert len(db.media_with_tag(typo)) == 3 and len(db.media_with_tag(real)) == 2
+    delete = db.delete_tag(real)
+    assert db.tags_of(files[3]) == []
+    db.undo(delete)
+    assert db.tags_of(files[3]) == ["keynote"]
+    pid, _ = db.create_playlist("Keep", paths=files[:5])
+    gone = db.delete_playlist(pid)
+    assert db.playlist(pid) is None and all(os.path.exists(f) for f in files)
+    db.undo(gone)
+    assert names(db.items(pid)) == [f"talk{i}.mp4" for i in range(5)]
+    copy, _ = db.duplicate_playlist(pid)
+    assert db.playlist(copy).name == "Keep (copy)" and len(db.items(copy)) == 5
+    db.undo(db.rename_playlist(pid, "Renamed"))
+    assert db.playlist(pid).name == "Keep"
+
+
+def test_moves_and_renames_outside(db, files, tmp_path):
+    f = files[0]
+    db.edit_tags([f], add=["keynote"])
+    a, _ = db.create_playlist("A", paths=[f])
+    b, _ = db.create_playlist("B", paths=[f])
+    # moved by the app (Send to folder): follows, and back again on undo
+    other = tmp_path / "sorted"
+    other.mkdir()
+    new = str(other / "talk0.mp4")
+    os.replace(f, new)
+    assert db.moved(f, new)
+    assert db.items(a)[0].path == new and db.items(b)[0].path == new
+    assert db.tags_of(new) == ["keynote"]
+    os.replace(new, f)
+    db.moved(new, f)
+    assert db.items(a)[0].path == f
+    # renamed in Explorer: found again by fingerprint when the folder is listed
+    renamed = os.path.join(os.path.dirname(f), "renamed.mp4")
+    os.replace(f, renamed)
+    listed = [p for p in files if os.path.exists(p)] + [renamed]
+    assert db.reconcile(os.path.dirname(f), listed) == 1
+    assert db.items(a)[0].path == renamed and db.tags_of(renamed) == ["keynote"]
+    # deleted in Explorer: still listed (shown as missing), never dropped
+    os.remove(renamed)
+    assert db.reconcile(os.path.dirname(f), [p for p in files if os.path.exists(p)]) == 0
+    assert names(db.items(a)) == ["renamed.mp4"] and not os.path.exists(db.items(a)[0].path)
+    # Locate…
+    assert db.relocate(renamed, files[5])
+    assert db.items(a)[0].path == files[5]
+
+
+def test_export_import(db, files, tmp_path):
+    db.edit_tags(files[:2], add=["keynote"])
+    db.edit_tags([files[1]], add=["2025"])
+    pid, _ = db.create_playlist("Mine", paths=[files[3], files[1], files[0]])
+    m3u, js = tmp_path / "mine.m3u", tmp_path / "mine.json"
+    db.export_m3u(pid, m3u)
+    db.export_json(pid, js)
+    order = names(db.items(pid))
+    db.delete_playlist(pid)
+    db.edit_tags(files[:2], remove=["keynote", "2025"])
+    back, _ = db.import_file(str(m3u))
+    assert names(db.items(back)) == order and db.playlist(back).name == "mine"
+    assert db.tags_of(files[1]) == []
+    back, _ = db.import_file(str(js))
+    assert names(db.items(back)) == order and db.playlist(back).name == "Mine"
+    assert db.tags_of(files[1]) == ["2025", "keynote"] and db.tags_of(files[0]) == ["keynote"]
+    data = json.loads(js.read_text(encoding="utf-8"))
+    assert data["items"][1]["tags"] == ["2025", "keynote"]
+    bad = tmp_path / "bad.json"
+    bad.write_text("{}")
+    with pytest.raises(ValueError):
+        db.import_file(str(bad))
+
+
+def test_a_damaged_file_is_set_aside(tmp_path):
+    path = tmp_path / "library.db"
+    path.write_bytes(b"this is not a database" * 100)
+    db = LibraryDB(path)
+    assert db.recovered_from and os.path.exists(db.recovered_from)
+    assert open(db.recovered_from, "rb").read().startswith(b"this is not")
+    pid, _ = db.create_playlist("Works")
+    assert db.playlist(pid).name == "Works"
+    db.close()
+
+
+def test_large_library_is_quick(tmp_path):
+    """20,000 files, 200 tags, 100 playlists: a tag or playlist view's query."""
+    db = LibraryDB(tmp_path / "library.db")
+    con = db.con
+    con.executemany("INSERT INTO media (id, path, key, size, mtime) VALUES (?, ?, ?, 1, 0)",
+                    [(i, f"D:\\lib\\f{i}.mp4", path_key(f"D:\\lib\\f{i}.mp4"))
+                     for i in range(1, 20001)])
+    con.executemany("INSERT INTO tag (id, name, key, color) VALUES (?, ?, ?, NULL)",
+                    [(t, f"tag{t}", f"tag{t}") for t in range(1, 201)])
+    con.executemany("INSERT OR IGNORE INTO media_tag VALUES (?, ?)",
+                    [(m, t) for m in range(1, 20001) for t in (m % 200 + 1, (m * 7) % 200 + 1)])
+    con.executemany("INSERT INTO playlist (id, name, kind, rule, sort_order) VALUES "
+                    "(?, ?, 'manual', '', 0)", [(p, f"list{p}") for p in range(1, 101)])
+    con.executemany("INSERT INTO playlist_item (playlist_id, media_id, position) VALUES (?, ?, ?)",
+                    [(p, m, k) for p in range(1, 101)
+                     for k, m in enumerate(range(p * 37 % 20000 + 1, p * 37 % 20000 + 501))
+                     if m <= 20000])
+    con.commit()
+    start = time.perf_counter()
+    db.playlists()
+    lists = time.perf_counter() - start
+    start = time.perf_counter()
+    db.items(50)
+    playlist = time.perf_counter() - start
+    start = time.perf_counter()
+    db.tag_items(7)
+    tag = time.perf_counter() - start
+    print(f"\nplaylists list {lists*1000:.0f} ms, playlist {playlist*1000:.0f} ms, "
+          f"tag {tag*1000:.0f} ms")
+    assert max(lists, playlist, tag) < 0.3
+    db.close()
+
+
+def test_kinds_are_manual_or_smart(db):
+    pid, _ = db.create_playlist("x")
+    assert db.playlist(pid).kind == MANUAL
+    with pytest.raises(RuleError):
+        db.create_playlist("bad", SMART, "a AND")

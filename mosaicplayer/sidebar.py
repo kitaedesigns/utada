@@ -27,25 +27,31 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QC
                                QStyle, QStyledItemDelegate, QTableView, QToolButton, QToolTip,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from . import library
+from . import library, librarydb, tagui
 from .config import Config
+from .librarydb import MANUAL, SMART
 from .library import (KIND_BADGES, KIND_FILTERS, KIND_LABELS, PROBED_FIELDS, RECENT_WINDOWS,
                       SORT_FIELDS, FileItem)
-from .playlist import VIDEO
+from .playlist import VIDEO, media_kind
 from .thumbs import ThumbService, file_key
 
 log = logging.getLogger(__name__)
 
 ACCENT = QColor(76, 141, 255)
 PANEL = "#1c1c1e"
-COLUMNS = ("name", "type", "duration", "resolution", "size", "modified", "created")
+COLUMNS = ("name", "type", "duration", "resolution", "size", "modified", "created", "tags")
 COLUMN_TITLES = {"name": "Name", "type": "Type", "duration": "Duration",
                  "resolution": "Resolution", "size": "Size", "modified": "Date modified",
-                 "created": "Date created"}
+                 "created": "Date created", "tags": "Tags"}
 PIXMAP_CACHE = 600  # thumbnails kept in memory
 WATCH_LIMIT = 200  # folders watched for changes at once (subfolder mode)
 RECENT = "::recent"  # the tree's Recent entry
+PLAYLIST = "::playlist:"  # + id: a playlist in the tree (R22)
+TAG = "::tag:"  # + id: a tag in the tree
+GROUP = "::group:"  # the Playlists and Tags headings
+ITEMS_MIME = "application/x-diva-playlist-items"  # a drag inside a manual playlist
 ROLE_PATH = Qt.UserRole + 1
+ROLE_KIND = Qt.UserRole + 3  # a playlist's kind (manual or smart)
 
 STYLE = f"""
 QWidget#library {{ background: {PANEL}; color: #e8e8ea; }}
@@ -75,6 +81,8 @@ class FileListModel(QAbstractTableModel):
     """The listed files, filtered and sorted; one row per file."""
 
     sort_requested = Signal(str, bool)  # field, descending (a header was clicked)
+    reorder_requested = Signal(list, object)  # playlist item ids, before this item (None: end)
+    files_dropped = Signal(list)  # files dragged in from outside (a manual playlist adds them)
 
     def __init__(self, service: ThumbService, parent=None):
         super().__init__(parent)
@@ -92,6 +100,10 @@ class FileListModel(QAbstractTableModel):
         self.sort_field, self.descending = "name", False
         self.kind, self.text, self.since = "all", "", None
         self.wants_thumbs = True  # Grid view (List view shows small ones too)
+        self.tag_text: dict[str, str] = {}  # path key -> "tag, tag" (the Tags column)
+        self.tag_keys: set[str] | None = None  # the tag filter: only these paths
+        self.accepts_drops = False  # a manual playlist view
+        self.reorder_enabled = False  # ... in its own order, unfiltered
         service.thumb_ready.connect(self._on_thumb)
         service.info_ready.connect(self._on_info)
         self._resort = QTimer(self, singleShot=True, interval=400)
@@ -112,15 +124,25 @@ class FileListModel(QAbstractTableModel):
                     self._no_thumb.add(self.keys[item.path])
         self.apply()
 
-    def configure(self, field: str, descending: bool, kind: str, text: str, since):
+    def configure(self, field: str, descending: bool, kind: str, text: str, since,
+                  tag_keys: set[str] | None = None):
         self.sort_field, self.descending = field, descending
         self.kind, self.text, self.since = kind, text, since
+        self.tag_keys = tag_keys
         self.apply()
+
+    def set_tag_text(self, tags: dict[str, list[str]]):
+        self.tag_text = {k: ", ".join(v) for k, v in tags.items()}
+        if self.rows:
+            column = COLUMNS.index("tags")
+            self.dataChanged.emit(self.index(0, column), self.index(len(self.rows) - 1, column))
 
     def apply(self):
         """Filter and sort again (keeps the views' selection by file)."""
         self.layoutAboutToBeChanged.emit()
         rows = library.filter_items(self.items, self.kind, self.text, self.since)
+        if self.tag_keys is not None:
+            rows = [i for i in rows if _key(i.path) in self.tag_keys]
         if self.sort_field in PROBED_FIELDS:
             for item in rows:  # sorting by them needs every file's details
                 if self._missing_info(item):
@@ -144,7 +166,7 @@ class FileListModel(QAbstractTableModel):
         return sum(1 for i in self.rows if self._missing_info(i))
 
     def _missing_info(self, item: FileItem) -> bool:
-        return item.width is None and self.keys[item.path] not in self._no_info
+        return item.width is None and not item.missing and self.keys[item.path] not in self._no_info
 
     def item(self, row: int) -> FileItem | None:
         return self.rows[row] if 0 <= row < len(self.rows) else None
@@ -191,14 +213,14 @@ class FileListModel(QAbstractTableModel):
 
     def _ask_thumb(self, item: FileItem):
         key = self.keys[item.path]
-        if key in self._asked_thumb or key in self._no_thumb:
+        if key in self._asked_thumb or key in self._no_thumb or item.missing:
             return
         self._asked_thumb.add(key)
         self.service.request_thumb(key, item.path, item.kind)
 
     def _ask_info(self, item: FileItem, urgent=True):
         key = self.keys[item.path]
-        if key in self._asked_info and urgent is False:
+        if (key in self._asked_info and urgent is False) or item.missing:
             return
         self._asked_info.add(key)
         self.service.request_info(key, item.path, item.kind, urgent=urgent)
@@ -243,9 +265,13 @@ class FileListModel(QAbstractTableModel):
             return None
         column = COLUMNS[index.column()]
         if role == Qt.DisplayRole:
-            if column in ("duration", "resolution") and item.width is None:
+            if column == "tags":
+                return self.tag_text.get(_key(item.path), "")
+            if column in ("duration", "resolution") and item.width is None and not item.missing:
                 self._ask_info(item)  # List view: details for the rows on screen
             return _cell(item, column)
+        if role == Qt.ForegroundRole and item.missing:
+            return QColor(142, 142, 147)
         if role == Qt.DecorationRole and column == "name":
             # An icon, not a pixmap: views draw a pixmap at its own size, an icon
             # at the table's icon size.
@@ -261,7 +287,7 @@ class FileListModel(QAbstractTableModel):
                 icon = self._icons[key] = QIcon(_boxed(pixmap))
             return icon
         if role == Qt.ToolTipRole:
-            return item.path
+            return f"Not found: {item.path}" if item.missing else item.path
         if role == ROLE_PATH:
             return item.path
         if role == Qt.TextAlignmentRole and column in ("duration", "size"):
@@ -270,24 +296,58 @@ class FileListModel(QAbstractTableModel):
 
     def flags(self, index):
         if not index.isValid():
-            return Qt.NoItemFlags
-        return Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsDragEnabled
+            return Qt.ItemIsDropEnabled if self.accepts_drops else Qt.NoItemFlags
+        flags = Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsDragEnabled
+        return flags | Qt.ItemIsDropEnabled if self.accepts_drops else flags
 
     def mimeTypes(self):
-        return ["text/uri-list"]
+        return ["text/uri-list", ITEMS_MIME]
 
     def mimeData(self, indexes):
-        paths = []
+        paths, ids = [], []
         for index in indexes:
             item = self.item(index.row())
             if item is not None and item.path not in paths:
                 paths.append(item.path)
+                if item.item_id is not None:
+                    ids.append(str(item.item_id))
         data = QMimeData()
         data.setUrls([QUrl.fromLocalFile(p) for p in paths])
+        if ids:
+            data.setData(ITEMS_MIME, ",".join(ids).encode())
         return data
 
     def supportedDragActions(self):
-        return Qt.CopyAction
+        return Qt.CopyAction | Qt.MoveAction
+
+    def supportedDropActions(self):
+        return Qt.CopyAction | Qt.MoveAction
+
+    def canDropMimeData(self, data, action, row, column, parent):
+        if not self.accepts_drops:
+            return False
+        if data.hasFormat(ITEMS_MIME):
+            return self.reorder_enabled
+        return data.hasUrls()
+
+    def dropMimeData(self, data, action, row, column, parent):
+        """A drag inside a manual playlist reorders it; files from elsewhere are added.
+        Returns False: the playlist changes in the database, then the view lists it."""
+        if not self.canDropMimeData(data, action, row, column, parent):
+            return False
+        if data.hasFormat(ITEMS_MIME):
+            ids = [int(x) for x in bytes(data.data(ITEMS_MIME)).decode().split(",") if x]
+            target = parent.row() if parent.isValid() else row
+            before = self.rows[target].item_id if 0 <= target < len(self.rows) else None
+            while before in ids:  # dropped onto itself: the next one not moving
+                target += 1
+                before = self.rows[target].item_id if target < len(self.rows) else None
+            self.reorder_requested.emit(ids, before)
+        else:
+            paths = [u.toLocalFile() for u in data.urls() if u.isLocalFile()]
+            if paths:
+                self.files_dropped.emit(paths)
+        return False
 
     def sort(self, column, order=Qt.AscendingOrder):
         self.sort_requested.emit(COLUMNS[column], order == Qt.DescendingOrder)
@@ -295,7 +355,7 @@ class FileListModel(QAbstractTableModel):
 
 def _cell(item: FileItem, column: str) -> str:
     if column == "name":
-        return item.name
+        return f"{item.name}  (missing)" if item.missing else item.name
     if column == "type":
         return KIND_LABELS.get(item.kind, "")
     if column == "duration":
@@ -368,7 +428,8 @@ class ThumbDelegate(QStyledItemDelegate):
         else:
             p.setPen(QColor(120, 120, 124))
             p.drawText(box, Qt.AlignCenter,
-                       "No preview" if self.model.thumb_failed(item) else "…")
+                       "Missing" if item.missing
+                       else "No preview" if self.model.thumb_failed(item) else "…")
         small = QFont(option.font)
         small.setPixelSize(10)
         small.setBold(True)
@@ -489,6 +550,7 @@ class _Lister(QObject):
         super().__init__(parent)
         self._pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="library")
         self.generation = 0
+        self.db = None  # R22: tagged files renamed outside the app are found again
 
     def list(self, folders: list[str], recursive: bool) -> int:
         self.generation += 1
@@ -502,12 +564,30 @@ class _Lister(QObject):
                                                   cancelled=lambda: gen != self.generation)
                 items += found
                 complete = complete and done
+                if self.db is not None and done:
+                    try:
+                        self.db.reconcile(folder, [i.path for i in found], recursive)
+                    except Exception:
+                        log.exception("matching moved files in %s failed", folder)
                 dirs.append(folder)
                 if recursive:
                     dirs += _walk_dirs(folder, WATCH_LIMIT - len(dirs))
             if gen == self.generation:
                 self.listed.emit(gen, items, complete)
                 self.watched.emit(gen, dirs[:WATCH_LIMIT])
+        self._pool.submit(_logged(work))
+        return gen
+
+    def list_items(self, load) -> int:
+        """A playlist or tag view: ``load()`` gives its entries (librarydb.Item)."""
+        self.generation += 1
+        gen = self.generation
+
+        def work():
+            items = [_file_item(i) for i in load()]
+            if gen == self.generation:
+                self.listed.emit(gen, items, True)
+                self.watched.emit(gen, [])
         self._pool.submit(_logged(work))
         return gen
 
@@ -520,6 +600,73 @@ class _Lister(QObject):
     def shutdown(self):
         self.generation += 1
         self._pool.shutdown(wait=False, cancel_futures=True)
+
+
+def _file_item(entry) -> FileItem:
+    """A row for a playlist or tag entry; a file that's gone is kept, marked missing."""
+    path = entry.path
+    name = os.path.basename(path)
+    kind = media_kind(path) or VIDEO
+    try:
+        st = os.stat(path)
+        return FileItem(path, name, kind, st.st_size, st.st_mtime,
+                        getattr(st, "st_birthtime", st.st_ctime),
+                        position=entry.position, item_id=entry.item_id)
+    except OSError:
+        return FileItem(path, name, kind, 0, 0.0, 0.0, missing=True,
+                        position=entry.position, item_id=entry.item_id)
+
+
+def _ref(location) -> tuple[str, int] | None:
+    """("playlist" | "tag", id) for a playlist or tag location."""
+    for prefix, kind in ((PLAYLIST, "playlist"), (TAG, "tag")):
+        if isinstance(location, str) and location.startswith(prefix):
+            try:
+                return kind, int(location[len(prefix):])
+            except ValueError:
+                return None
+    return None
+
+
+class _Tree(QTreeWidget):
+    """The folder tree; files dropped on a playlist are added to it, on a tag get it."""
+
+    files_dropped = Signal(str, list)  # location, paths
+
+    def __init__(self):
+        super().__init__()
+        self.setAcceptDrops(True)
+
+    def _target(self, event):
+        item = self.itemAt(event.position().toPoint())
+        location = item.data(0, ROLE_PATH) if item is not None else None
+        if _ref(location) is None:
+            return None
+        if location.startswith(PLAYLIST) and item.data(0, ROLE_KIND) != MANUAL:
+            return None  # a smart playlist follows its rule
+        return location
+
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event):
+        if event.mimeData().hasUrls() and self._target(event):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dropEvent(self, event):
+        location = self._target(event)
+        paths = [u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile()]
+        paths = [p for p in paths if librarydb.is_media(p)]
+        if location and paths:
+            event.acceptProposedAction()
+            self.files_dropped.emit(location, paths)
+        else:
+            event.ignore()
 
 
 def _walk_dirs(folder: str, limit: int) -> list[str]:
@@ -564,6 +711,9 @@ class _Keys(QObject):
             Qt.Key_Delete, Qt.Key_Backspace}  # Del here never closes a tile
 
     def eventFilter(self, obj, event):
+        if (event.type() == QEvent.KeyPress and event.key() in (Qt.Key_Delete, Qt.Key_Backspace)
+                and not event.modifiers() and obj is not self.parent().tree):
+            return self.parent().remove_selected_from_playlist()
         if (event.type() == QEvent.KeyPress and event.key() == Qt.Key_Delete
                 and event.modifiers() & Qt.ShiftModifier):
             sidebar = self.parent()
@@ -598,6 +748,8 @@ class Sidebar(QWidget):
         self.service = service or ThumbService(parent=self)
         self.model = FileListModel(self.service, self)
         self.model.sort_requested.connect(self._header_sort)
+        self.model.reorder_requested.connect(self._reorder)
+        self.model.files_dropped.connect(self._files_into_playlist)
         self.lister = _Lister(self)
         self.lister.listed.connect(self._on_listed)
         self.lister.children.connect(self._on_children)
@@ -607,6 +759,10 @@ class Sidebar(QWidget):
         self.on_wall: set[str] = set()  # normcased paths shown in tiles
         self.disk_delete = False  # Settings: "Enable delete-from-disk commands"
         self.destinations: list[tuple[str, str]] = []  # (label, color), plan 2.11
+        self.tagging = None  # R22: tags and playlists (set_tagging)
+        self.db = None
+        self._tag_keys: set[str] | None = None
+        self._pills: list[QToolButton] = []
         self._listing_gen = 0
         self._watcher = QFileSystemWatcher(self)
         self._watcher.directoryChanged.connect(lambda _d: self._relist.start())
@@ -650,7 +806,8 @@ class Sidebar(QWidget):
 
         self.split = QSplitter(Qt.Vertical)
         self.split.setChildrenCollapsible(False)
-        self.tree = QTreeWidget()
+        self.tree = _Tree()
+        self.tree.files_dropped.connect(self._tree_drop)
         self.tree.setHeaderHidden(True)
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._tree_menu)
@@ -681,6 +838,15 @@ class Sidebar(QWidget):
             kinds.addWidget(b)
         kinds.addStretch(1)
         files_col.addLayout(kinds)
+
+        self.tag_row = QHBoxLayout()  # R22: the tag filter, as pills
+        self.tag_row.setSpacing(4)
+        self.tag_button = _tool("Tags ▾", "Show only files that have these tags")
+        self.tag_button.clicked.connect(self._tag_filter_menu)
+        self.tag_row.addWidget(self.tag_button)
+        self.tag_row.addStretch(1)
+        self.tag_button.hide()
+        files_col.addLayout(self.tag_row)
 
         sorting = QHBoxLayout()
         self.sort_box = QComboBox()
@@ -803,10 +969,11 @@ class Sidebar(QWidget):
         self.list_button.setChecked(c.library_view == "list")
         self.stack.setCurrentWidget(self.grid if c.library_view == "grid" else self.table)
         self._kind_button[c.library_kind].setChecked(True)
-        self.sort_box.setCurrentIndex(self.sort_box.findData(c.library_sort))
+        self.sort_box.setCurrentIndex(self.sort_box.findData(self._sort()[0]))
         self.order_button.setText("↓" if c.library_sort_desc else "↑")
         self.order_button.setToolTip("Descending (click for ascending)" if c.library_sort_desc
                                      else "Ascending (click for descending)")
+        self._sync_sort_box()
         recent = c.library_recent_on or self.location == RECENT
         self.recent_button.setChecked(recent)
         self.recent_button.setEnabled(self.location != RECENT)
@@ -817,11 +984,20 @@ class Sidebar(QWidget):
         self.subfolders.blockSignals(True)
         self.subfolders.setChecked(c.library_subfolders)
         self.subfolders.blockSignals(False)
-        self.subfolders.setEnabled(self.location != RECENT)
+        self.subfolders.setEnabled(self.location != RECENT and _ref(self.location) is None)
         self.size_slider.blockSignals(True)
         self.size_slider.setValue(c.library_thumb)
         self.size_slider.blockSignals(False)
         self.size_slider.setVisible(c.library_view == "grid")
+        ref = _ref(self.location)
+        if ref is None:
+            self.add_all_button.setText("Add all")
+            self.play_button.setText("Play folder in a tile")
+        else:
+            what = "playlist" if ref[0] == "playlist" else "these"
+            self.add_all_button.setText("Open playlist on the wall" if what == "playlist"
+                                        else "Add all")
+            self.play_button.setText(f"Play {what} in a tile")
         self.delegate.size = c.library_thumb
         self.grid.setGridSize(self.delegate.cell_size())
         hidden = set(c.library_hidden_columns)
@@ -840,16 +1016,52 @@ class Sidebar(QWidget):
         self._configure_model()
 
     def _sort(self):
-        """(field, descending) in effect: Recent always sorts newest first."""
+        """(field, descending) in effect: Recent always sorts newest first; a
+        manual playlist has its own sort (its order, unless you choose another)."""
         if self.cfg.library_recent_on or self.location == RECENT:
             return "modified", True
+        if self._manual_view():
+            return self.cfg.library_playlist_sort, self.cfg.library_playlist_desc
         return self.cfg.library_sort, self.cfg.library_sort_desc
+
+    def _manual_view(self) -> bool:
+        info = self.view_playlist()
+        return info is not None and info.kind == MANUAL
+
+    def view_playlist(self):
+        """The playlist shown in the file pane, if one is (kept until it changes)."""
+        ref = _ref(self.location)
+        if ref is None or ref[0] != "playlist" or self.db is None:
+            return None
+        cached = getattr(self, "_view_info", None)
+        if cached is None or cached[0] != ref[1]:
+            cached = self._view_info = (ref[1], self.db.playlist(ref[1]))
+        return cached[1]
+
+    def _sync_sort_box(self):
+        at = self.sort_box.findData("playlist")
+        if self._manual_view() and at < 0:
+            self.sort_box.insertItem(0, "Playlist order", "playlist")
+        elif not self._manual_view() and at >= 0:
+            self.sort_box.removeItem(at)
 
     def _configure_model(self):
         field, desc = self._sort()
         recent = self.cfg.library_recent_on or self.location == RECENT
         since = library.recent_since(self.cfg.library_recent) if recent else None
-        self.model.configure(field, desc, self.cfg.library_kind, self.search.text(), since)
+        manual = self._manual_view()
+        self.model.accepts_drops = manual
+        # Dragging reorders only what you see in the playlist's own order, unfiltered.
+        self.model.reorder_enabled = (manual and field == "playlist" and not desc and not recent
+                                      and self.cfg.library_kind == "all"
+                                      and not self.search.text().strip()
+                                      and self._tag_keys is None)
+        for view in (self.grid, self.table):
+            view.setDragDropMode(QAbstractItemView.DragDrop if manual
+                                 else QAbstractItemView.DragOnly)
+            view.setDropIndicatorShown(manual)
+        self.model.configure(field, desc, self.cfg.library_kind, self.search.text(), since,
+                             self._tag_keys)
 
     def _changed(self):
         self._save.start()
@@ -864,12 +1076,17 @@ class Sidebar(QWidget):
         self._changed()
 
     def set_sort(self, field: str, descending: bool):
-        self.cfg.library_sort, self.cfg.library_sort_desc = field, descending
+        if self._manual_view():
+            self.cfg.library_playlist_sort, self.cfg.library_playlist_desc = field, descending
+        elif field == "playlist":
+            return
+        else:
+            self.cfg.library_sort, self.cfg.library_sort_desc = field, descending
         self.cfg.library_recent_on = False
         self._changed()
 
     def _header_sort(self, field: str, descending: bool):
-        if self.location == RECENT:
+        if self.location == RECENT or field not in SORT_FIELDS:
             self._apply_view()  # Recent keeps its order; put the indicator back
             return
         self.set_sort(field, descending)
@@ -926,6 +1143,8 @@ class Sidebar(QWidget):
         recent.setData(0, ROLE_PATH, RECENT)
         recent.setToolTip(0, "Recently modified media in all library folders")
         self.tree.addTopLevelItem(recent)
+        if self.db is not None:
+            self._db_tree()
         pinned = [p for p in self.cfg.library_pinned if os.path.isdir(p)]
         if pinned:
             group = QTreeWidgetItem(["Pinned"])
@@ -944,6 +1163,46 @@ class Sidebar(QWidget):
             hint = QTreeWidgetItem(["Open a folder to start"])
             hint.setFlags(Qt.NoItemFlags)
             group.addChild(hint)
+        for item in self._items_for(self.location)[:1]:  # keep showing where we are
+            self.tree.blockSignals(True)
+            self.tree.setCurrentItem(item)
+            self.tree.blockSignals(False)
+
+    def _db_tree(self):
+        """Playlists and Tags, above the folders (R22)."""
+        group = QTreeWidgetItem(["Playlists"])
+        group.setFlags(Qt.ItemIsEnabled)
+        group.setData(0, ROLE_PATH, GROUP + "playlists")
+        group.setToolTip(0, "Right-click for a new playlist or to import one")
+        self.tree.addTopLevelItem(group)
+        for p in self.db.playlists():
+            smart = p.kind == SMART
+            item = QTreeWidgetItem([f"{'⚡ ' if smart else ''}{p.name}  ({p.count})"])
+            item.setData(0, ROLE_PATH, f"{PLAYLIST}{p.id}")
+            item.setData(0, ROLE_KIND, p.kind)
+            item.setToolTip(0, f"Smart playlist: {p.rule}" if smart
+                            else f"{p.count} files. Drop files here to add them.")
+            group.addChild(item)
+        if not group.childCount():
+            hint = QTreeWidgetItem(["Right-click a file: Add to playlist"])
+            hint.setFlags(Qt.NoItemFlags)
+            group.addChild(hint)
+        group.setExpanded(True)
+        group = QTreeWidgetItem(["Tags"])
+        group.setFlags(Qt.ItemIsEnabled)
+        group.setData(0, ROLE_PATH, GROUP + "tags")
+        self.tree.addTopLevelItem(group)
+        for t in self.db.tags():
+            item = QTreeWidgetItem([f"{t.name}  ({t.count})"])
+            item.setIcon(0, tagui.swatch(t.color, 10))
+            item.setData(0, ROLE_PATH, f"{TAG}{t.id}")
+            item.setToolTip(0, f"Files tagged “{t.name}”. Drop files here to tag them.")
+            group.addChild(item)
+        if not group.childCount():
+            hint = QTreeWidgetItem(["Press T on a file to tag it"])
+            hint.setFlags(Qt.NoItemFlags)
+            group.addChild(hint)
+        group.setExpanded(True)
 
     def _folder_item(self, path: str, full_name=False) -> QTreeWidgetItem:
         name = os.path.basename(path.rstrip("\\/")) or path
@@ -955,7 +1214,8 @@ class Sidebar(QWidget):
 
     def _expanded(self, item: QTreeWidgetItem):
         path = item.data(0, ROLE_PATH)
-        if not path or path == RECENT or item.data(0, Qt.UserRole + 2):
+        if (not path or path == RECENT or path.startswith("::")
+                or item.data(0, Qt.UserRole + 2)):
             return
         item.setData(0, Qt.UserRole + 2, True)  # loaded (or loading)
         self.lister.subfolders(path)
@@ -982,7 +1242,7 @@ class Sidebar(QWidget):
         if item is None:
             return
         path = item.data(0, ROLE_PATH)
-        if path:
+        if path and not path.startswith(GROUP):
             self.show_location(path, from_tree=True)
 
     def show_location(self, path: str, from_tree=False):
@@ -1007,6 +1267,18 @@ class Sidebar(QWidget):
             self.model.forget_requests()
             self.grid.scrollToTop()
             self.table.scrollToTop()
+        ref = _ref(self.location)
+        if ref is not None:
+            if self.db is None:
+                self.model.set_items([])
+                return
+            kind, ident = ref
+            load = ((lambda: self.db.items(ident)) if kind == "playlist"
+                    else (lambda: self.db.tag_items(ident)))
+            self._keep_selection = self.selected_paths() if keep else []
+            self.status.setText("Listing…")
+            self._listing_gen = self.lister.list_items(load)
+            return
         if self.location == RECENT:
             folders, recursive = self._roots(), True
         else:
@@ -1020,6 +1292,8 @@ class Sidebar(QWidget):
             return
         self.complete = complete
         self.model.set_items(items)
+        if self.db is not None:
+            self.model.set_tag_text(self.db.tags_for([i.path for i in items]))
         if getattr(self, "_keep_selection", None):
             self.select_paths(self._keep_selection)
         self._update_status()
@@ -1072,7 +1346,144 @@ class Sidebar(QWidget):
         return [self.model.rows[r].path for r in rows if r < len(self.model.rows)]
 
     def shown_paths(self) -> list[str]:
-        return [i.path for i in self.model.rows]
+        """Files shown, in order (a missing playlist entry can't be played)."""
+        return [i.path for i in self.model.rows if not i.missing]
+
+    def selected_items(self) -> list[FileItem]:
+        rows = sorted({i.row() for i in self.grid.selectionModel().selectedIndexes()})
+        return [self.model.rows[r] for r in rows if r < len(self.model.rows)]
+
+    # --- tags and playlists (R22) ---
+
+    def set_tagging(self, tagging):
+        """Turn on the Playlists and Tags sections (the window's ``tagui.Tagging``)."""
+        self.tagging = tagging
+        self.db = self.lister.db = tagging.db
+        tagging.changed.connect(self.refresh_db)
+        self.tag_button.show()
+        self._refresh_tag_filter()
+        self._load_tree()
+        target = self.cfg.library_folder
+        if _ref(target) is not None and self._ref_exists(_ref(target)):
+            self.show_location(target)
+        else:
+            self._apply_view()
+
+    def _ref_exists(self, ref) -> bool:
+        kind, ident = ref
+        if kind == "playlist":
+            return self.db.playlist(ident) is not None
+        return any(t.id == ident for t in self.db.tags())
+
+    def refresh_db(self):
+        """Tags or playlists changed: the tree, the filter and the files shown."""
+        if self.db is None:
+            return
+        self._view_info = None
+        known = {librarydb.tag_key(t.name) for t in self.db.tags()}
+        kept = [n for n in self.cfg.library_tag_filter if librarydb.tag_key(n) in known]
+        if kept != list(self.cfg.library_tag_filter):
+            self.cfg.library_tag_filter = kept
+            self._save.start()
+        self._refresh_tag_filter()
+        ref = _ref(self.location)
+        if ref is not None and not self._ref_exists(ref):
+            self.location = None  # deleted: show the first folder instead
+            self._load_tree()
+            roots = self._roots()
+            self.show_location(roots[0] if roots else RECENT)
+            return
+        self._load_tree()
+        self._apply_view()
+        if ref is not None:
+            self._list(keep=True)
+        else:
+            self.model.set_tag_text(self.db.tags_for([i.path for i in self.model.items]))
+
+    def _refresh_tag_filter(self):
+        names = list(self.cfg.library_tag_filter) if self.db is not None else []
+        self._tag_keys = self.db.paths_with_tags(names) if names else None
+        for pill in self._pills:
+            self.tag_row.removeWidget(pill)
+            pill.deleteLater()
+        self._pills = []
+        for n, name in enumerate(names):
+            pill = _tool(f"{name}  ✕", "Stop filtering by this tag")
+            pill.setStyleSheet("QToolButton { background: rgba(76,141,255,0.28); "
+                               "border-radius: 9px; padding: 1px 8px; }")
+            pill.clicked.connect(lambda _=False, name=name: self.set_tag_filter(
+                [x for x in self.cfg.library_tag_filter if x != name]))
+            self.tag_row.insertWidget(1 + n, pill)
+            self._pills.append(pill)
+
+    def set_tag_filter(self, names: list[str]):
+        """Show only files that have every one of these tags (with the type
+        filter and search)."""
+        self.cfg.library_tag_filter = list(dict.fromkeys(names))
+        self._save.start()
+        self._refresh_tag_filter()
+        self._configure_model()
+
+    def _tag_filter_menu(self):
+        menu = QMenu(self)
+        chosen = {librarydb.tag_key(n) for n in self.cfg.library_tag_filter}
+        tags = self.db.tags() if self.db is not None else []
+        for t in tags:
+            act = menu.addAction(tagui.swatch(t.color), f"{t.name}  ({t.count})")
+            act.setCheckable(True)
+            act.setChecked(librarydb.tag_key(t.name) in chosen)
+            act.toggled.connect(lambda on, name=t.name: self.set_tag_filter(
+                [*self.cfg.library_tag_filter, name] if on
+                else [x for x in self.cfg.library_tag_filter
+                      if librarydb.tag_key(x) != librarydb.tag_key(name)]))
+        if not tags:
+            menu.addAction("No tags yet: press T on a file").setEnabled(False)
+        elif chosen:
+            menu.addSeparator()
+            menu.addAction("Show all files", lambda: self.set_tag_filter([]))
+        menu.exec(self.tag_button.mapToGlobal(self.tag_button.rect().bottomLeft()))
+
+    def _tree_drop(self, location: str, paths: list[str]):
+        if self.tagging is None:
+            return
+        kind, ident = _ref(location)
+        if kind == "playlist":
+            self.tagging.add_to_playlist(paths, ident)
+        else:
+            tag = next((t for t in self.db.tags() if t.id == ident), None)
+            if tag is not None:
+                self.tagging.add_tags(paths, [tag.name])
+
+    def _files_into_playlist(self, paths: list[str]):
+        info = self.view_playlist()
+        paths = [p for p in paths if librarydb.is_media(p)]
+        if info is not None and info.kind == MANUAL and paths and self.tagging is not None:
+            self.tagging.add_to_playlist(paths, info.id)
+
+    def _reorder(self, item_ids: list, before):
+        info = self.view_playlist()
+        if info is not None and self.tagging is not None:
+            self.tagging.move_items(info.id, item_ids, before)
+
+    def remove_selected_from_playlist(self) -> bool:
+        """Del in a manual playlist: take the selected entries out (the files stay)."""
+        info = self.view_playlist()
+        if info is None or info.kind != MANUAL or self.tagging is None:
+            return False
+        ids = [i.item_id for i in self.selected_items() if i.item_id is not None]
+        if ids:
+            self.tagging.remove_items(info.id, ids)
+        return True
+
+    def locate(self, old: str):
+        """Point a missing entry at the file where it is now (tags and playlists follow)."""
+        folder = os.path.dirname(old)
+        new, _ = QFileDialog.getOpenFileName(
+            self, f"Locate {os.path.basename(old)}",
+            folder if os.path.isdir(folder) else os.path.expanduser("~"))
+        if new and self.db is not None:
+            self.db.relocate(old, new)
+            self.refresh_db()
 
     def select_paths(self, paths: list[str]):
         selection = self.grid.selectionModel()
@@ -1135,16 +1546,34 @@ class Sidebar(QWidget):
             view.selectionModel().select(
                 index, view.selectionModel().SelectionFlag.ClearAndSelect
                 | view.selectionModel().SelectionFlag.Rows)
-        paths = self.selected_paths()
+        chosen = self.selected_items()
+        paths = [i.path for i in chosen]
         menu = QMenu(self)
         if paths:
-            fresh = [p for p in paths if os.path.normcase(os.path.abspath(p)) not in self.on_wall]
+            missing = [i.path for i in chosen if i.missing]
+            fresh = [p for p in paths if os.path.normcase(os.path.abspath(p)) not in self.on_wall
+                     and p not in missing]
             add = menu.addAction("Add to wall\tEnter", lambda: self.add_requested.emit(fresh))
             add.setEnabled(bool(fresh))
             if not fresh:
                 add.setToolTip("Already on the wall")
             menu.addAction("Play these in one tile",
                            lambda: self.play_folder_requested.emit(paths)).setEnabled(len(paths) > 1)
+            if self.tagging is not None:
+                menu.addSeparator()
+                menu.addAction("Tags…\tT", lambda: self.tagging.edit_tags(paths))
+                self.tagging.playlist_menu(menu.addMenu("Add to playlist"), paths)
+                info = self.view_playlist()
+                if info is not None and info.kind == MANUAL:
+                    menu.addAction("Remove from playlist\tDel", self.remove_selected_from_playlist)
+                ref = _ref(self.location)
+                if ref is not None and ref[0] == "tag":
+                    tag = next((t for t in self.db.tags() if t.id == ref[1]), None)
+                    if tag is not None:
+                        menu.addAction(f"Remove tag “{tag.name}”",
+                                       lambda: self.tagging.remove_tag(paths, tag.name))
+                if len(missing) == 1:
+                    menu.addAction("Locate…", lambda: self.locate(missing[0]))
             menu.addSeparator()
             menu.addAction("Show in Explorer", lambda: reveal_in_explorer(paths[0]))
             menu.addAction("Copy path", lambda: QApplication.clipboard().setText(
@@ -1158,7 +1587,7 @@ class Sidebar(QWidget):
             if self.disk_delete:
                 menu.addAction("Delete file…\tShift+Del", lambda: self.delete_requested.emit(paths))
             menu.addSeparator()
-        menu.addAction("Play folder in a tile", self.play_folder).setEnabled(bool(self.model.rows))
+        menu.addAction(self.play_button.text(), self.play_folder).setEnabled(bool(self.model.rows))
         menu.addAction("Add all to wall", self.add_all).setEnabled(bool(self.model.rows))
         menu.exec(view.viewport().mapToGlobal(pos))
 
@@ -1166,6 +1595,28 @@ class Sidebar(QWidget):
         item = self.tree.itemAt(pos)
         path = item.data(0, ROLE_PATH) if item is not None else None
         menu = QMenu(self)
+        ref = _ref(path)
+        if self.tagging is not None and (ref is not None or (path or "").startswith(GROUP)):
+            if ref is not None and ref[0] == "playlist":
+                pid = ref[1]
+                self.tagging.playlist_items_menu(menu, pid,
+                                                 lambda: [i.path for i in self.db.items(pid)])
+            elif ref is not None:
+                tid = ref[1]
+                menu.addAction("Play in a tile", lambda: self.play_folder_requested.emit(
+                    [i.path for i in self.db.tag_items(tid) if os.path.exists(i.path)]))
+                menu.addAction("Filter by this tag", lambda: self.set_tag_filter(
+                    [t.name for t in self.db.tags() if t.id == tid]))
+                menu.addSeparator()
+                self.tagging.tag_menu(menu, tid)
+            elif path == GROUP + "playlists":
+                menu.addAction("New playlist…", self.tagging.new_playlist)
+                menu.addAction("New smart playlist…", self.tagging.new_smart_playlist)
+                menu.addAction("Import playlist…", self.tagging.import_playlist)
+            else:
+                menu.addAction("Tag files with T, or right-click a file > Tags…").setEnabled(False)
+            menu.exec(self.tree.viewport().mapToGlobal(pos))
+            return
         if path and path != RECENT:
             menu.addAction("Show here", lambda: self.show_location(path))
             pinned = path in self.cfg.library_pinned

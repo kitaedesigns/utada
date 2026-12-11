@@ -42,8 +42,12 @@ or at 60 fps.
 - **Sort as you watch.** Move or copy the file you're watching to one of your
   folders with one key or click, safely (nothing is overwritten, moves to
   another drive are checked before the original goes) and undoable.
-- **Playlists** that remember positions, sizes and the layout. Opens
-  GridPlayer `.gpls` and VLC `.m3u` playlists.
+- **Tags and playlists.** Give any file as many tags as you like (`keynote`,
+  `2025`, `best-of`), browse by tag, filter by tags, and keep playlists: one
+  file can be in many. Smart playlists follow a tag rule such as
+  `keynote AND 2025`. Tags and playlists follow files you move with the app.
+- **Wall layouts** that remember positions, sizes and the layout. Opens
+  GridPlayer `.gpls` and VLC `.m3u` files.
 - **Free and open source.** No ads, no account, works offline.
 
 ## Use it for
@@ -94,7 +98,10 @@ Prefer to run it from source? See the [technical notes](docs/TECHNICAL.md).
    bar) to move the file there. **Ctrl+Z** puts it back. With the tile in **Next**
    mode (the mode button on its bar, or "All" in the footer), the next file in
    the folder shows at once, so you can sort a folder one key at a time.
-5. Press **Ctrl+S** to save everything as a playlist.
+5. Press **T** to tag the file you're watching (or the files selected in the
+   library), **Ctrl+P** to add it to a playlist. Your playlists and tags are in
+   the library on the left; click one to see its files.
+6. Press **Ctrl+S** to save the whole wall (layout, volumes, positions).
 
 Right-click anywhere for all options.
 
@@ -121,13 +128,15 @@ Right-click anywhere for all options.
 | Ctrl+click, Shift+click, Ctrl+A, Esc | select tiles, select all, clear selection |
 | Ctrl+Shift+Del, "Clear all" in the footer | close every tile (asks above 3; undoable) |
 | Ctrl+1–9, Ctrl+Shift+1–9 | move, copy the file to destination 1–9 (undo with Ctrl+Z) |
+| T, Ctrl+P | tags of the file (or the selected files), add to a playlist |
+| Del in a playlist (library) | take the file out of the playlist (the file stays) |
 | Shift+Del | send the file to the Recycle Bin (only if turned on in Settings; always asks) |
 | Alt+1–5, B, R, C, [ ] | layout, tile sizes, reshuffle, crop, gap |
 | F11 or F, F10, Ctrl+T, F3 or H | full screen, maximize, always on top, diagnostics |
 | Ctrl+B, Ctrl+Shift+G, Ctrl+Shift+L | library on/off, thumbnails, details |
 | Double-click or Enter in the library | add the selected files to the wall |
-| Ctrl+O, Ctrl+Shift+O, Ctrl+L | open videos, folder, playlist |
-| Ctrl+N, Ctrl+S, Ctrl+Shift+S | new, save playlist, save as |
+| Ctrl+O, Ctrl+Shift+O, Ctrl+L | open videos, folder, wall layout |
+| Ctrl+N, Ctrl+S, Ctrl+Shift+S | new, save wall layout, save as |
 | Ctrl+, , F1 | settings, help |
 
 </details>

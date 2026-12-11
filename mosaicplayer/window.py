@@ -13,7 +13,8 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QFileDialog, QInputDialog, QL
                                QMainWindow, QMenu, QMessageBox, QPushButton, QSplitter,
                                QVBoxLayout, QWidget)
 
-from . import APP_NAME, __version__, destinations, fileops, sendto, settings_file, trash, winmode
+from . import (APP_NAME, __version__, destinations, fileops, librarydb, sendto, settings_file,
+               tagui, trash, winmode)
 from .canvas import MAX_TILES, Canvas
 from .undo import Step, UndoStack
 from .zoom import KEY_STEP as ZOOM_KEY_STEP
@@ -47,6 +48,7 @@ HELP = f"""<h3>{APP_NAME} keys</h3><table cellspacing=4>
 <tr><td><b>Ctrl+Z</b>, <b>Ctrl+Shift+Z</b></td><td>undo, redo closing tiles</td><td><b>Ctrl+Shift+Del</b></td><td>clear all (asks above 3)</td></tr>
 <tr><td><b>Ctrl+click</b>, <b>Shift+click</b></td><td>select tiles</td><td><b>Ctrl+A</b>, <b>Esc</b></td><td>select all, clear selection</td></tr>
 <tr><td><b>Ctrl+1</b>–<b>Ctrl+9</b></td><td>move the file to destination 1–9</td><td><b>Ctrl+Shift+1</b>–<b>9</b></td><td>copy it there</td></tr>
+<tr><td><b>T</b></td><td>tags of the file (or the selected files)</td><td><b>Ctrl+P</b></td><td>add to a playlist</td></tr>
 <tr><td><b>Alt+1</b>–<b>Alt+5</b></td><td>puzzle, rows, columns, grid, fixed grid</td><td><b>R</b></td><td>reshuffle puzzle</td></tr>
 <tr><td><b>C</b></td><td>allow cropping on / off</td><td><b>[ ]</b></td><td>gap smaller / bigger</td></tr>
 <tr><td><b>B</b></td><td>puzzle tile sizes: equal / balanced / fill</td><td></td><td></td></tr>
@@ -56,8 +58,8 @@ HELP = f"""<h3>{APP_NAME} keys</h3><table cellspacing=4>
 <tr><td><b>F</b>, <b>F11</b></td><td>full screen</td><td><b>F10</b></td><td>maximize / restore</td></tr>
 <tr><td><b>Ctrl+T</b></td><td>always on top</td><td><b>F3</b>, <b>H</b></td><td>diagnostics (GPU, decoders, drops, switch times)</td></tr>
 <tr><td><b>Ctrl+O</b></td><td>open videos</td><td><b>Ctrl+Shift+O</b></td><td>add folder (with subfolders)</td></tr>
-<tr><td><b>Ctrl+L</b></td><td>open playlist</td><td></td><td></td></tr>
-<tr><td><b>Ctrl+S</b></td><td>save playlist</td><td><b>Ctrl+Shift+S</b></td><td>save playlist as</td></tr>
+<tr><td><b>Ctrl+L</b></td><td>open a wall layout</td><td></td><td></td></tr>
+<tr><td><b>Ctrl+S</b></td><td>save the wall layout</td><td><b>Ctrl+Shift+S</b></td><td>save the wall layout as</td></tr>
 <tr><td><b>Ctrl+N</b>, <b>Ctrl+W</b></td><td>new: clear all videos</td><td><b>Ctrl+Q</b></td><td>quit</td></tr>
 <tr><td colspan=4><i>Current tile: the one under the mouse, else the focused one, else the last one under the mouse, else the only one.</i></td></tr>
 <tr><td><b>Ctrl+,</b></td><td>settings</td><td><b>F1</b>, <b>?</b></td><td>this help</td></tr>
@@ -173,6 +175,17 @@ class MainWindow(QMainWindow):
             [t.entry.path for t in tiles], i, copy)
         self.canvas.move_menu_handler = self._move_menu_at
         self.footer.clear_clicked.connect(self.clear_all)
+        # R22: tags and playlists, in library.db next to settings.json; their
+        # changes are steps in the same undo history.
+        self.library_db = librarydb.LibraryDB(librarydb.default_path())
+        self.tagging = tagui.Tagging(self.library_db, self.history, self, toast=self.toast)
+        self.tagging.play_requested.connect(self.play_queue)
+        self.tagging.open_requested.connect(self.load)
+        self.sidebar.set_tagging(self.tagging)
+        if self.library_db.recovered_from:
+            QTimer.singleShot(500, lambda: self.toast(
+                "The tags and playlists file was damaged, so a new one was started. "
+                f"The old one was kept as {self.library_db.recovered_from}.", 15000))
         self.footer.mode_clicked.connect(self.cycle_all_end_action)
         self.canvas.tiles_changed.connect(
             lambda: self.footer.set_has_tiles(bool(self.canvas.tiles)))
@@ -277,12 +290,18 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         self._act(m, "Open videos…", self.open_files, ["Ctrl+O"])
         self._act(m, "Add folder (with subfolders)…", self.open_folder, ["Ctrl+Shift+O"])
-        self._act(m, "Open playlist…", self.open_playlist, ["Ctrl+L"])
-        self.recent_menu = m.addMenu("Recent playlists")
+        # The wall's own file (layout, volumes, positions; GridPlayer's .gpls).
+        # Playlists of files are the library's (R22): one playlist concept.
+        self._act(m, "Open wall layout…", self.open_playlist, ["Ctrl+L"])
+        self.recent_menu = m.addMenu("Recent wall layouts")
         self.recent_menu.aboutToShow.connect(self._fill_recent)
         m.addSeparator()
-        self._act(m, "Save playlist", self.save_playlist, ["Ctrl+S"])
-        self._act(m, "Save playlist as…", lambda: self.save_playlist(ask=True), ["Ctrl+Shift+S"])
+        self._act(m, "Save wall layout", self.save_playlist, ["Ctrl+S"])
+        self._act(m, "Save wall layout as…", lambda: self.save_playlist(ask=True),
+                  ["Ctrl+Shift+S"])
+        self._act(m, "Save wall as playlist…", self.save_wall_as_playlist)
+        self._act(m, "Import playlist…", lambda: self.tagging.import_playlist(
+            start_dir=self._last_dir()))
         m.addSeparator()
         self._act(m, "Close all videos", self.close_all, ["Ctrl+W"])
         self._act(m, "Quit", self.close, ["Ctrl+Q"])
@@ -313,6 +332,10 @@ class MainWindow(QMainWindow):
             sub.aboutToShow.connect(lambda sub=sub, copy=copy: self._fill_send_menu(
                 sub, (lambda paths: lambda: paths)(self._send_paths_now()), copy))
         self._act(m, "Recent moves…", self.show_recent_moves)
+        m.addSeparator()
+        self._act(m, "Tags…", lambda: self.tagging.edit_tags(self._send_paths_now()), ["T"])
+        self._act(m, "Add to playlist…", lambda: self.tagging.pick_playlist(
+            self._send_paths_now()), ["Ctrl+P"])
         for n in range(1, destinations.MAX_HOTKEYS + 1):
             self._act(None, f"Move to destination {n}",
                       lambda _=False, i=n - 1: self.send_targets(i, False), [f"Ctrl+{n}"])
@@ -521,6 +544,8 @@ class MainWindow(QMainWindow):
                 for copy in (False, True):
                     self._fill_send_menu(menu.addMenu("Copy to" if copy else "Move to"),
                                          lambda paths=paths: paths, copy)
+                menu.addAction("Tags…\tT", lambda: self.tagging.edit_tags(paths))
+                self.tagging.playlist_menu(menu.addMenu("Add to playlist"), paths)
             if self.cfg.allow_disk_delete:
                 menu.addAction("Delete file…\tShift+Del",
                                lambda: self.delete_from_disk([t.entry.path for t in targets]))
@@ -1193,6 +1218,7 @@ class MainWindow(QMainWindow):
             else:
                 failed.append((p, r))
         new_paths = {_key(m.source): m.target for m in moves}
+        self._db_follow([(m.source, m.target) for m in moves if not m.copy])
         left = self._place_tiles(states, new_paths, self.cfg.after_move == "keep")
         self._keep_advanced(moves, advanced)
         self._put_back_advanced(advanced, {_key(p) for p, _ in failed} | {_key(p) for p in skipped})
@@ -1218,6 +1244,19 @@ class MainWindow(QMainWindow):
         lines += [f"Not {verb.lower()}: {os.path.basename(p)}: {why}" for p, why in failed
                   if why != "cancelled"]
         self.toast("\n".join(lines), NOTICE_MS, action=("Undo", self.undo) if moves else None)
+
+    def _db_follow(self, pairs):
+        """Files the app moved keep their tags and playlists (R22)."""
+        changed = [self.library_db.moved(old, new) for old, new in pairs]
+        if any(changed):
+            self.tagging.changed.emit()
+
+    def save_wall_as_playlist(self):
+        paths = [t.entry.path for t in self.canvas.tiles if "://" not in t.entry.path]
+        if not paths:
+            self.toast("Nothing on the wall to save")
+            return
+        self.tagging.add_to_playlist(paths, tagui.NEW)
 
     @staticmethod
     def _keep_advanced(moves, advanced):
@@ -1260,6 +1299,7 @@ class MainWindow(QMainWindow):
             for m in ok:
                 m.undone = True
             destinations.save_recent(self.recent_moves)
+            self._db_follow([(m.target, m.source) for m in ok if not m.copy])
             back_paths = {_key(m.target): m.source for m in ok}
             self._place_tiles(closed, back_paths, True)
             states = [s for m in ok for s in getattr(m, "closed_tiles", [])]
@@ -1295,6 +1335,7 @@ class MainWindow(QMainWindow):
             for m in ok:
                 m.undone = False
             destinations.save_recent(self.recent_moves)
+            self._db_follow([(m.source, m.target) for m in ok if not m.copy])
             left = self._place_tiles(closed, {_key(m.source): m.target for m in ok},
                                      self.cfg.after_move == "keep")
             self._keep_states(ok, left)
@@ -1794,6 +1835,7 @@ class MainWindow(QMainWindow):
         self.save_session()
         self.sidebar.shutdown()
         self.canvas.shutdown()
+        self.library_db.close()
         super().closeEvent(event)
 
 

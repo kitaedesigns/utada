@@ -32,6 +32,8 @@ CHOICES = {
     "library_kind": {"all", "video", "gif", "image"},
     "library_sort": {"name", "modified", "created", "size", "type", "duration", "resolution"},
     "library_recent": {"today", "7d", "30d", "all"},
+    "library_playlist_sort": {"playlist", "name", "modified", "created", "size", "type",
+                              "duration", "resolution"},
 }
 
 # Allowed ranges for numbers (the same as in the settings window). Values out
@@ -204,6 +206,10 @@ class Config:
     library_roots: list = field(default_factory=list)
     library_pinned: list = field(default_factory=list)
     library_folder: str = ""
+    # R22: a manual playlist's own sort (its order by default), and the tag filter
+    library_playlist_sort: str = "playlist"
+    library_playlist_desc: bool = False
+    library_tag_filter: list = field(default_factory=list)
     thumb_cache_mb: int = 1024
 
     def __post_init__(self):

@@ -45,6 +45,11 @@ class FileItem:
     duration: float | None = None  # seconds; None until probed (0 for stills)
     width: int | None = None  # as shown, after rotation
     height: int | None = None
+    # Playlist and tag views (R22): a file that isn't there any more, and its
+    # place in a manual playlist.
+    missing: bool = False
+    position: int | None = None
+    item_id: int | None = None
 
     @property
     def pixels(self) -> int | None:
@@ -152,6 +157,9 @@ def sort_items(items: list[FileItem], field: str, descending=False) -> list[File
     by_name = sorted(items, key=lambda i: (natural_key(i.name), i.path.lower()))
     if field == "name":
         return by_name[::-1] if descending else by_name
+    if field == "playlist":  # a manual playlist's own order
+        ordered = sorted(by_name, key=lambda i: _missing_last(i.position, False))
+        return ordered[::-1] if descending else ordered
     if field == "type":
         # Stable: within a type, name order.
         return sorted(by_name, key=lambda i: _KIND_ORDER.get(i.kind, 9), reverse=descending)

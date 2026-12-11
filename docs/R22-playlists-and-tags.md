@@ -4,7 +4,7 @@
 |---|---|---|
 | R22 | A playlist system with tags. One file can be in any number of playlists and carry any number of tags. Playlists can be hand-built (ordered) or built automatically from tags. | Must |
 
-Status: **specified, not built.** Phase 1 is still at the decision gate, so no feature code yet. Slots into Phase 2 after 2.8 (settings) and 2.13 (queues), because it reuses both.
+Status: **built 2026-12-11** (see PROGRESS.md, "R22"). Interpretation chosen for "replaces Save/Open playlist": the wall's own file (layout, volumes, positions; `.gpls`) is now called a *wall layout*, and *playlist* means only the library's playlists. "Save wall as playlist…" turns the wall into one. Not built yet: tags on playlists (low priority) and the Details panel (comes with 2.14; until then the Tags dialog and the Tags column show a file's tags, and the playlist list shows membership counts).
 
 ## Interpretation (tags on files confirmed by you 2026-11-19)
 "Playlist with tags, so one video can be in multiple playlists" is read as:

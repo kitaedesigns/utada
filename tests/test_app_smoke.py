@@ -53,6 +53,7 @@ def window(app, tmp_path, monkeypatch):
     cfg = Config(autoplay_audio="none")  # tests stay silent (the default hears the first)
     monkeypatch.setattr(cfg, "save", lambda: None)
     settings_file.write_section("window", {})  # not the mode the last test closed in
+    (settings_file.config_dir() / "library.db").unlink(missing_ok=True)  # no tags from before
     win = MainWindow(cfg)
     win.resize(900, 600)
     win.show()
@@ -233,7 +234,7 @@ def test_wheel_acts_once_per_notch(app, window, clips):
     assert tile.entry.size_weight == 1.0
 
 
-def test_keyboard_shortcuts(app, window, clips):
+def test_keyboard_shortcuts(app, window, clips, monkeypatch):
     import time
     from PySide6.QtTest import QTest
     c = window.canvas
@@ -302,7 +303,13 @@ def test_keyboard_shortcuts(app, window, clips):
     heard = c.current
     key(Qt.Key_M, Qt.ControlModifier | Qt.ShiftModifier)  # hear only the current tile
     assert [t.audible for t in c.tiles] == [t is heard for t in c.tiles]
+    from PySide6.QtWidgets import QDialog
+    from mosaicplayer import tagui
+    opened = []  # the Tags dialog is modal: answer it instead of waiting
+    monkeypatch.setattr(tagui.TagDialog, "exec",
+                        lambda self: opened.append(self) or QDialog.Rejected)
     key(Qt.Key_T)  # bare T is for tags (R22)
+    assert len(opened) == 1  # it opened the Tags dialog for the current tile
     assert not cfg.stay_on_top
     # Off Windows, always on top re-shows the window: it must get focus back.
     key(Qt.Key_T, Qt.ControlModifier)
@@ -2329,3 +2336,291 @@ def test_next_mode_delete_shows_the_next_file(app, window, mixed, monkeypatch):
     finally:
         window.cfg.allow_disk_delete = False
         window._settings_changed()
+
+
+# --- R22: tags and playlists ---------------------------------------------------------
+
+@pytest.fixture
+def talks(tmp_path, clips):
+    """A library folder of 10 short clips."""
+    folder = tmp_path / "talks"
+    folder.mkdir()
+    for i in range(10):
+        shutil.copy(clips / f"c{i % 6}.mp4", folder / f"t{i}.mp4")
+    return folder
+
+
+def _answers(monkeypatch, *texts):
+    """QInputDialog.getText answers these, in turn."""
+    from PySide6.QtWidgets import QInputDialog
+    queue = list(texts)
+    monkeypatch.setattr(QInputDialog, "getText",
+                        staticmethod(lambda *a, **k: (queue.pop(0), True)))
+
+
+def _rows(s):
+    return [os.path.basename(i.path) for i in s.model.rows]
+
+
+def _show(app, s, location):
+    s.show_location(location)
+    assert _wait(app, lambda: s.status.text() != "Listing…" and s.location == location)
+    pump(app, 0.1)
+    return _rows(s)
+
+
+def test_tags_playlists_and_a_smart_playlist(app, window, talks, monkeypatch):
+    from PySide6.QtWidgets import QDialog
+    from mosaicplayer import tagui
+    from mosaicplayer.sidebar import PLAYLIST, TAG
+    s, db = window.sidebar, window.library_db
+    f = str(talks / "t0.mp4")
+    # T on the current tile opens the Tags dialog; type two tags
+    window.load([f])
+    assert _wait(app, lambda: window.canvas.tiles)
+    window.canvas.hovered = window.canvas.tiles[0]
+
+    def tag_dialog(dlg):
+        for name in ("keynote", "2025"):
+            dlg.entry.setText(name)
+            dlg.add_from_entry()
+        return QDialog.Accepted
+
+    monkeypatch.setattr(tagui.TagDialog, "exec", tag_dialog)
+    _run(window, "T").trigger()
+    assert db.tags_of(f) == ["2025", "keynote"]
+    # Add to playlists A and B (what the tile's and the library's menus call)
+    _answers(monkeypatch, "A", "B", "Best", "keynote AND 2025")
+    a = window.tagging.add_to_playlist([f, str(talks / "t1.mp4")], tagui.NEW)
+    b = window.tagging.add_to_playlist([str(talks / "t2.mp4"), f], tagui.NEW)
+    smart = window.tagging.new_smart_playlist()
+    texts = [s.tree.topLevelItem(i).text(0) for i in range(s.tree.topLevelItemCount())]
+    assert texts[:3] == ["Recent", "Playlists", "Tags"]
+    playlists = s.tree.topLevelItem(1)
+    assert [playlists.child(i).text(0) for i in range(playlists.childCount())] == [
+        "A  (2)", "B  (2)", "⚡ Best  (1)"]
+    assert _show(app, s, f"{PLAYLIST}{a}") == ["t0.mp4", "t1.mp4"]
+    assert _show(app, s, f"{PLAYLIST}{b}") == ["t2.mp4", "t0.mp4"]  # its own order
+    assert s.play_button.text() == "Play playlist in a tile"
+    assert _show(app, s, f"{PLAYLIST}{smart}") == ["t0.mp4"]
+    # Del in playlist A takes the file out of A only; its tags stay
+    _show(app, s, f"{PLAYLIST}{a}")
+    s.select_paths([f])
+    assert s.remove_selected_from_playlist()
+    assert _wait(app, lambda: _rows(s) == ["t1.mp4"])
+    assert db.playlists_of(f) == ["B"] and db.tags_of(f) == ["2025", "keynote"]
+    window.undo()
+    assert _wait(app, lambda: len(s.model.rows) == 2)
+    # the smart playlist follows a new tag within a second
+    _show(app, s, f"{PLAYLIST}{smart}")
+    start = time.monotonic()
+    window.tagging.add_tags([str(talks / "t5.mp4")], ["Keynote", "2025"])
+    assert _wait(app, lambda: len(s.model.rows) == 2)
+    assert time.monotonic() - start < 1.0
+    # a tag view, the Tags column and the tag filter
+    tid = db.tag_id("keynote")
+    assert _show(app, s, f"{TAG}{tid}") == ["t0.mp4", "t5.mp4"]
+    s.show_location(str(talks))
+    assert _wait(app, lambda: len(s.model.rows) == 10)
+    assert s.model.tag_text[os.path.normcase(os.path.abspath(f))] == "2025, keynote"
+    s.set_tag_filter(["keynote"])
+    assert _rows(s) == ["t0.mp4", "t5.mp4"]
+    assert [p.text() for p in s._pills] == ["keynote  ✕"]
+    s.search.setText("t5")
+    assert _rows(s) == ["t5.mp4"]
+    s.search.setText("")
+    s._pills[0].click()
+    assert len(s.model.rows) == 10 and not s._pills
+
+
+def test_manual_order_drag_and_restart(app, window, talks, monkeypatch):
+    from PySide6.QtCore import QMimeData, QModelIndex, QUrl
+    from mosaicplayer import tagui
+    from mosaicplayer.librarydb import LibraryDB, default_path
+    from mosaicplayer.sidebar import PLAYLIST
+    s, db = window.sidebar, window.library_db
+    files = [str(talks / f"t{i}.mp4") for i in range(10)]
+    _answers(monkeypatch, "Ten")
+    pid = window.tagging.add_to_playlist(files, tagui.NEW)
+    assert _show(app, s, f"{PLAYLIST}{pid}") == [f"t{i}.mp4" for i in range(10)]
+    assert s.sort_box.currentData() == "playlist" and s.model.reorder_enabled
+    # drag t7 and t8 before t1 (what the views do on a drop)
+    s.select_paths(files[7:9])
+    rows = sorted({i.row() for i in s.grid.selectionModel().selectedIndexes()})
+    data = s.model.mimeData([s.model.index(r, 0) for r in rows])
+    s.model.dropMimeData(data, Qt.MoveAction, 1, 0, QModelIndex())
+    order = ["t0.mp4", "t7.mp4", "t8.mp4", "t1.mp4", "t2.mp4", "t3.mp4", "t4.mp4", "t5.mp4",
+             "t6.mp4", "t9.mp4"]
+    assert _wait(app, lambda: _rows(s) == order)
+    again = LibraryDB(default_path())  # what a restart reads
+    assert [os.path.basename(i.path) for i in again.items(pid)] == order
+    again.close()
+    # another sort can't reorder by dragging, and the playlist keeps its order
+    s.set_sort("name", True)
+    assert not s.model.reorder_enabled
+    assert [os.path.basename(i.path) for i in db.items(pid)] == order
+    s.set_sort("playlist", False)
+    window.undo()  # the drag is one step
+    assert _wait(app, lambda: _rows(s) == [f"t{i}.mp4" for i in range(10)])
+    # files dropped from outside onto the view, and onto the playlist in the tree
+    extra = talks / "extra.mp4"
+    shutil.copy(files[0], extra)
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(str(extra))])
+    s.model.dropMimeData(mime, Qt.CopyAction, -1, 0, QModelIndex())
+    assert _wait(app, lambda: len(s.model.rows) == 11)
+    s._tree_drop(f"{PLAYLIST}{pid}", [str(extra)])  # already in it: nothing doubles
+    assert len(db.items(pid)) == 11
+
+
+def test_moved_renamed_and_missing_files_keep_their_place(app, window, talks, tmp_path,
+                                                          monkeypatch):
+    from PySide6.QtWidgets import QFileDialog
+    from mosaicplayer import destinations as D, tagui
+    from mosaicplayer.sidebar import PLAYLIST
+    s, db, c = window.sidebar, window.library_db, window.canvas
+    f = str(talks / "t3.mp4")
+    window.tagging.add_tags([f], ["keynote"])
+    _answers(monkeypatch, "A", "B")
+    a = window.tagging.add_to_playlist([f], tagui.NEW)
+    b = window.tagging.add_to_playlist([str(talks / "t0.mp4"), f], tagui.NEW)
+    out = tmp_path / "sorted"
+    out.mkdir()
+    window.destinations = [D.Destination("Sorted", str(out))]
+    window._sync_send()
+    window.load([f])
+    assert _wait(app, lambda: c.tiles and c.tiles[0].frames_drawn > 0)
+    c.hovered = c.tiles[0]
+    try:
+        _run(window, "Ctrl+1").trigger()
+        new = str(out / "t3.mp4")
+        assert _wait(app, lambda: window._job is None and os.path.exists(new))
+        assert db.items(a)[0].path == new and db.items(b)[1].path == new
+        assert db.tags_of(new) == ["keynote"]
+        window.undo()
+        assert _wait(app, lambda: window._job is None and os.path.exists(f))
+        assert db.items(a)[0].path == f and db.tags_of(f) == ["keynote"]
+    finally:
+        settings_file.write_section("destinations", {})
+        settings_file.write_section("recent_moves", {})
+    window.remove_tiles(list(c.tiles))
+    pump(app, 0.5)
+    # renamed outside the app: listing its folder finds it again
+    renamed = str(talks / "renamed.mp4")
+    os.replace(f, renamed)
+    s.show_location(str(talks))
+    assert _wait(app, lambda: db.items(a)[0].path == renamed)
+    assert db.tags_of(renamed) == ["keynote"]
+    # deleted outside the app: shown as missing, not dropped
+    os.remove(renamed)
+    assert _show(app, s, f"{PLAYLIST}{b}") == ["t0.mp4", "renamed.mp4"]
+    gone = s.model.rows[1]
+    assert gone.missing and s.model.data(s.model.index(1, 0)) == "renamed.mp4  (missing)"
+    assert s.shown_paths() == [str(talks / "t0.mp4")]  # nothing to play there
+    # Locate…
+    monkeypatch.setattr(QFileDialog, "getOpenFileName",
+                        staticmethod(lambda *a, **k: (str(talks / "t9.mp4"), "")))
+    s.locate(gone.path)
+    assert _wait(app, lambda: len(s.model.rows) == 2 and not s.model.rows[1].missing)
+    assert os.path.basename(s.model.rows[1].path) == "t9.mp4"
+
+
+def test_tag_fifty_files_one_undo(app, window, tmp_path, media, monkeypatch):
+    from PySide6.QtWidgets import QDialog, QLabel
+    from mosaicplayer import tagui
+    s, db = window.sidebar, window.library_db
+    folder = tmp_path / "many"
+    folder.mkdir()
+    for i in range(50):
+        shutil.copy(media / "still.jpg", folder / f"p{i:02d}.jpg")
+    s.show_location(str(folder))
+    assert _wait(app, lambda: len(s.model.rows) == 50)
+    s.select_paths(s.shown_paths())
+    seen = []
+
+    def tag_dialog(dlg):
+        seen.append(dlg.findChildren(QLabel)[0].text())
+        dlg.entry.setText("batch")  # typed, not added yet: OK adds it
+        dlg.accept()
+        return QDialog.Accepted
+
+    monkeypatch.setattr(tagui.TagDialog, "exec", tag_dialog)
+    window.tagging.edit_tags(s.selected_paths())
+    assert seen == ["Tags of 50 files"]
+    paths = s.shown_paths()
+    assert all(db.tags_of(p) == ["batch"] for p in paths)
+    assert window.history.undo_label() == "Tag 50 files"
+    window.undo()
+    assert all(db.tags_of(p) == [] for p in paths)
+    window.redo()
+    assert all(db.tags_of(p) == ["batch"] for p in paths)
+
+
+def test_playing_exporting_and_managing(app, window, talks, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QFileDialog, QMessageBox
+    from mosaicplayer import tagui
+    from mosaicplayer.sidebar import PLAYLIST
+    s, db, c = window.sidebar, window.library_db, window.canvas
+    files = [str(talks / f"t{i}.mp4") for i in (4, 2, 8)]
+    window.tagging.add_tags(files[:2], ["panel"])
+    _answers(monkeypatch, "Mine")
+    pid = window.tagging.add_to_playlist(files, tagui.NEW)
+    # Play playlist in a tile: one tile, the playlist as its queue
+    _show(app, s, f"{PLAYLIST}{pid}")
+    s.play_folder()
+    assert _wait(app, lambda: len(c.tiles) == 1)
+    assert c.tiles[0].entry.queue == files
+    window.remove_tiles(list(c.tiles))
+    # Open playlist on the wall: one tile per file
+    s.add_all()
+    assert _wait(app, lambda: len(c.tiles) == 3)
+    window.remove_tiles(list(c.tiles))
+    # export both ways, delete, import back
+    for name in ("mine.m3u", "mine.json"):
+        monkeypatch.setattr(QFileDialog, "getSaveFileName",
+                            staticmethod(lambda *a, n=name, **k: (str(tmp_path / n), "")))
+        window.tagging.export_playlist(pid)
+    monkeypatch.setattr(QMessageBox, "exec", lambda self: QMessageBox.Yes)
+    window.tagging.delete_playlist(pid)
+    assert db.playlist(pid) is None and all(os.path.exists(f) for f in files)
+    db.edit_tags(files, remove=["panel"])
+    back = window.tagging.import_playlist(str(tmp_path / "mine.json"))
+    assert [i.path for i in db.items(back)] == files and db.tags_of(files[0]) == ["panel"]
+    back2 = window.tagging.import_playlist(str(tmp_path / "mine.m3u"))
+    assert [i.path for i in db.items(back2)] == files
+    # rename and delete a tag; each undoable
+    _answers(monkeypatch, "Panels")
+    tid = db.tag_id("panel")
+    window.tagging.rename_tag(tid)
+    assert db.tags_of(files[0]) == ["Panels"]
+    window.undo()
+    assert db.tags_of(files[0]) == ["panel"]
+    window.tagging.delete_tag(tid)
+    assert db.tags_of(files[0]) == []
+    window.undo()
+    assert db.tags_of(files[0]) == ["panel"]
+
+
+def test_a_damaged_library_file_is_replaced_with_a_notice(app, tmp_path, monkeypatch):
+    from mosaicplayer.config import Config
+    from mosaicplayer.window import MainWindow
+    path = settings_file.config_dir() / "library.db"
+    path.write_bytes(b"not a database at all" * 50)
+    cfg = Config(autoplay_audio="none", library_open=False)
+    monkeypatch.setattr(cfg, "save", lambda: None)
+    settings_file.write_section("window", {})
+    win = MainWindow(cfg)
+    win.resize(900, 600)
+    win.show()
+    try:
+        backup = win.library_db.recovered_from
+        assert backup and os.path.exists(backup)
+        assert _wait(app, lambda: "damaged" in win._toast.text())
+        win.tagging.add_tags([__file__], ["works"])
+        assert win.library_db.tags_of(__file__) == ["works"]
+    finally:
+        win.close()
+        pump(app, 0.2)
+        win.deleteLater()
+        pump(app, 0.1)
+        os.remove(backup)
