@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (QDialog, QFileDialog, QInputDialog, QLabel, QMain
 
 from . import APP_NAME, __version__, settings_file, winmode
 from .canvas import MAX_TILES, Canvas
+from .zoom import KEY_STEP as ZOOM_KEY_STEP
 from .audio import MASTER_STEP
 from .config import PLAYLIST_FIELDS, Config
 from .footer import Footer
@@ -31,19 +32,20 @@ from .winmode import FULLSCREEN, MAXIMIZED, NORMAL
 
 HELP = f"""<h3>{APP_NAME} keys</h3><table cellspacing=4>
 <tr><td><b>Space</b></td><td>pause / play current tile</td><td><b>Click</b></td><td>pause one</td></tr>
-<tr><td><b>M</b></td><td>mute / unmute current tile</td><td><b>Middle-click</b></td><td>mute / unmute one</td></tr>
+<tr><td><b>M</b></td><td>mute / unmute current tile</td><td><b>Drag</b> a video</td><td>scrub (left = forward)</td></tr>
 <tr><td><b>↑ ↓</b></td><td>volume of current tile</td><td><b>Shift+Space</b>, <b>Shift+M</b></td><td>pause, mute all</td></tr>
 <tr><td><b>Ctrl+↑ ↓</b></td><td>master volume</td><td><b>Ctrl+M</b></td><td>master mute</td></tr>
 <tr><td><b>Ctrl+Shift+M</b></td><td>hear only the current tile</td><td></td><td></td></tr>
 <tr><td><b>PgDn</b>, <b>N</b></td><td>next file in the folder</td><td><b>PgUp</b>, <b>P</b></td><td>previous file in the folder</td></tr>
-<tr><td><b>Wheel</b></td><td>seek ±5 s (Shift ±30 s)</td><td><b>← →</b></td><td>seek current video (GIF, image: previous / next in folder)</td></tr>
-<tr><td><b>Ctrl+wheel</b></td><td>zoom into the hovered video</td><td><b>Z</b></td><td>reset zoom</td></tr>
+<tr><td><b>Wheel</b></td><td>zoom toward the mouse</td><td><b>← →</b></td><td>seek current video (GIF, image: previous / next in folder)</td></tr>
+<tr><td><b>+ / −</b></td><td>zoom in / out</td><td><b>0</b>, <b>Z</b></td><td>reset zoom (fit); <b>1</b>: 100 %</td></tr>
+<tr><td><b>Middle-drag</b>, <b>Shift+arrows</b></td><td>pan a zoomed tile</td><td><b>Shift+wheel</b></td><td>seek ±5 s</td></tr>
 <tr><td><b>Double-click</b>, <b>Enter</b></td><td>focus one video</td><td><b>Esc</b></td><td>show all / leave fullscreen</td></tr>
-<tr><td><b>Drag</b> a video</td><td>swap it with another</td><td><b>Del</b></td><td>remove current tile</td></tr>
-<tr><td><b>1</b>–<b>5</b></td><td>puzzle, rows, columns, grid, fixed grid</td><td><b>R</b></td><td>reshuffle puzzle</td></tr>
+<tr><td><b>Alt+drag</b> a tile</td><td>swap it with another</td><td><b>Del</b></td><td>remove current tile</td></tr>
+<tr><td><b>Alt+1</b>–<b>Alt+5</b></td><td>puzzle, rows, columns, grid, fixed grid</td><td><b>R</b></td><td>reshuffle puzzle</td></tr>
 <tr><td><b>C</b></td><td>allow cropping on / off</td><td><b>[ ]</b></td><td>gap smaller / bigger</td></tr>
 <tr><td><b>B</b></td><td>puzzle tile sizes: equal / balanced / fill</td><td></td><td></td></tr>
-<tr><td><b>+ / −</b>, <b>Alt+wheel</b></td><td>make current tile bigger / smaller</td><td><b>0</b></td><td>normal size</td></tr>
+<tr><td><b>Alt++ / Alt+−</b>, <b>Alt+wheel</b></td><td>make current tile bigger / smaller</td><td><b>Alt+0</b></td><td>normal size</td></tr>
 <tr><td><b>S</b></td><td>random positions for all</td><td></td><td></td></tr>
 <tr><td><b>Y</b></td><td>sync all to current video's time</td><td><b>Home</b></td><td>restart all</td></tr>
 <tr><td><b>F</b>, <b>F11</b></td><td>full screen</td><td><b>F10</b></td><td>maximize / restore</td></tr>
@@ -298,19 +300,30 @@ class MainWindow(QMainWindow):
                   self._current(lambda t: c.step_file(t, -1)), ["PgUp", "P"])
         self._act(m, "Replace current with random from its folder",
                   self._current(c.replace_with_random))
-        self._act(m, "Reset zoom of current tile", self._current(lambda t: t.reset_zoom()), ["Z"])
-        self._act(m, "Make current tile bigger", self._current(lambda t: c.resize_tile(t, 1)),
+        # Zoom and pan the current tile (plan 2.9); the wheel and middle-drag do too.
+        zoom = m.addMenu("Zoom")
+        self._act(zoom, "Zoom in", self._current(lambda t: c.zoom_step(t, ZOOM_KEY_STEP)),
                   ["+", "=", "Shift+="])
-        self._act(m, "Make current tile smaller", self._current(lambda t: c.resize_tile(t, -1)),
+        self._act(zoom, "Zoom out", self._current(lambda t: c.zoom_step(t, -ZOOM_KEY_STEP)),
                   ["-"])
-        self._act(m, "Normal size for current tile", self._current(c.reset_tile_size), ["0"])
+        self._act(zoom, "Reset zoom and pan (fit)", self._current(c.reset_zoom), ["0", "Z"])
+        self._act(zoom, "100 % (native size)", self._current(c.zoom_native), ["1"])
+        for label, key, x, y in (("left", "Left", -1, 0), ("right", "Right", 1, 0),
+                                 ("up", "Up", 0, -1), ("down", "Down", 0, 1)):
+            self._act(zoom, f"Pan {label}",
+                      self._current(lambda t, x=x, y=y: c.pan_step(t, x, y)), [f"Shift+{key}"])
+        self._act(m, "Make current tile bigger", self._current(lambda t: c.resize_tile(t, 1)),
+                  ["Alt+=", "Alt++"])
+        self._act(m, "Make current tile smaller", self._current(lambda t: c.resize_tile(t, -1)),
+                  ["Alt+-"])
+        self._act(m, "Normal size for current tile", self._current(c.reset_tile_size), ["Alt+0"])
         self._act(m, "Remove current tile", self._current(c.remove_tile), ["Del"])
 
         m = self.layout_menu = bar.addMenu("&Layout")
         group = QActionGroup(self)
         self.mode_actions = {}
         for i, (key, label) in enumerate(LAYOUT_MODES.items(), start=1):
-            act = self._act(m, label, lambda on, k=key: on and self.set_layout_mode(k), [str(i)],
+            act = self._act(m, label, lambda on, k=key: on and self.set_layout_mode(k), [f"Alt+{i}"],
                             checkable=True, checked=self.cfg.layout_mode == key)
             group.addAction(act)
             self.mode_actions[key] = act
@@ -408,11 +421,14 @@ class MainWindow(QMainWindow):
             menu.addAction("Play" if tile.paused else "Pause", tile.toggle_pause)
             menu.addAction("Restart", lambda: tile.seek_to(0))
             menu.addAction("Jump to random position", tile.seek_random)
-            menu.addAction("Reset zoom", tile.reset_zoom)
+            zoom = menu.addMenu("Zoom")
+            zoom.addAction("Reset zoom and pan (fit)\t0", lambda: c.reset_zoom(tile)).setEnabled(
+                tile.zoomed)
+            zoom.addAction("100 % (native size)\t1", lambda: c.zoom_native(tile))
             size = menu.addMenu(f"Size (×{tile.entry.size_weight:g})")
-            size.addAction("Bigger\t+", lambda: c.resize_tile(tile, 1))
-            size.addAction("Smaller\t−", lambda: c.resize_tile(tile, -1))
-            size.addAction("Normal\t0", lambda: c.reset_tile_size(tile))
+            size.addAction("Bigger\tAlt++", lambda: c.resize_tile(tile, 1))
+            size.addAction("Smaller\tAlt+−", lambda: c.resize_tile(tile, -1))
+            size.addAction("Normal\tAlt+0", lambda: c.reset_tile_size(tile))
             menu.addAction("Sync all to this video", lambda: c.sync_to(tile))
             menu.addAction("Replace with random from folder", lambda: c.replace_with_random(tile))
             speed = menu.addMenu("Speed")

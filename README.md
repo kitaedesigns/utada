@@ -82,9 +82,9 @@ Prefer to run it from source? See the [technical notes](docs/TECHNICAL.md).
 ## How to use
 
 1. Drag videos or a whole folder onto the window (or press **Ctrl+O**).
-2. Press **1–5** to switch layouts, **B** for equal or fill-the-screen sizes.
-3. Point at a video and press **+** or **−** to resize it, or drag it onto
-   another to swap them.
+2. Point at a video and turn the mouse wheel to zoom in where you point;
+   hold the middle button to move around. Drag left or right to scrub.
+3. Press **Alt+1–5** to switch layouts. Alt+drag a video onto another to swap them.
 4. Press **Ctrl+S** to save everything as a playlist.
 
 Right-click anywhere for all options.
@@ -95,17 +95,19 @@ Right-click anywhere for all options.
 | | |
 |---|---|
 | Click / double-click | pause one video / show it full screen |
-| Middle-click | mute or unmute one video |
-| Mouse wheel, ← → | jump 5 s back or forward (Shift: 30 s) |
-| Ctrl+wheel, Z | zoom into a video, reset zoom |
-| Drag a video onto another | swap them |
-| +, −, 0, Alt+wheel | bigger, smaller, normal size |
+| Mouse wheel, +, − | zoom in or out where the mouse points |
+| Middle-drag, Shift+arrows | move around a zoomed video |
+| 0 or Z, 1 | back to fit, 100 % (one video pixel per screen pixel) |
+| Drag a video left or right | scrub forward or back (a sideways touchpad swipe too) |
+| ← →, Shift+wheel | jump 5 s back or forward |
+| Alt+drag a video onto another | swap them |
+| Alt++, Alt+−, Alt+0, Alt+wheel | bigger, smaller, normal size (puzzle layouts) |
 | Space, M, ↑ ↓ | pause, mute, volume of the current tile |
 | Shift+Space, Shift+M | pause all, mute all |
 | Ctrl+↑ ↓, Ctrl+M, Ctrl+Shift+M | master volume, master mute, hear only the current tile |
 | S, Y, Home | random times, sync all to this video, restart all |
 | PageDown or N, PageUp or P, Del | next, previous file in the folder, remove |
-| 1–5, B, R, C, [ ] | layout, tile sizes, reshuffle, crop, gap |
+| Alt+1–5, B, R, C, [ ] | layout, tile sizes, reshuffle, crop, gap |
 | F11 or F, F10, Ctrl+T, H | full screen, maximize, always on top, stats |
 | Ctrl+B, Ctrl+Shift+G, Ctrl+Shift+L | library on/off, thumbnails, details |
 | Double-click or Enter in the library | add the selected files to the wall |

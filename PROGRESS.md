@@ -1,8 +1,34 @@
 # Progress
 
-## Status: Phase 2.8 done (2026-12-11). Next: 2.9 zoom, pan and scrub. R22 (playlists and tags) follows 2.13, as its spec says.
+## Status: Phase 2.9 done (2026-12-11). Next: 2.10. R22 (playlists and tags) follows 2.13, as its spec says.
 
 **App name: Diva Video Player** (decided 2026-11-20). It's in the window title, dialogs and About box, which credits MosaicPlayer. The Python package and internal identifiers keep the name `mosaicplayer`. Settings, thumbnails and logs move to `%APPDATA%` / `%LOCALAPPDATA%\Diva Video Player` with the JSON settings in 2.8.
+
+## Phase 2.9: zoom, pan and scrub (R11, R16), done 2026-12-11
+**What changed**
+- **Upstream had Ctrl+wheel zoom** (mpv's `video-zoom` and `video-pan`); it is reused and extended. The math is now in `zoom.py` with unit tests.
+- **Wheel** over a tile zooms it toward the cursor, 12.5 % per notch (touchpads: smaller steps), from fit to 800 %. Over the hover bars the wheel never zooms: on the volume slider it changes the volume (5 % a notch), on the seek bar it seeks 5 s, elsewhere on the bars it does nothing. Shift+wheel seeks 5 s; Alt+wheel still resizes puzzle tiles.
+- **Middle-drag** pans a zoomed tile (closed-hand cursor); the picture always covers its own rectangle, so it never leaves the tile. At fit it does nothing. **Middle-click no longer mutes** (the plan reserves it for panning; M and the hover bar still mute).
+- **Left-drag** on a video scrubs in the natural direction (drag left = forward). Two thirds of the tile's width covers the whole clip, or at most 3 minutes for long files. A large readout (">> 1:12 / 3:20") shows in the middle while scrubbing. Keyframe seeks happen while moving and an exact seek on release; play state is unchanged and the hover bars hide. A click (under 4 px) still pauses; double-click still focuses. On GIFs and images a left-drag does nothing. A sideways touchpad swipe scrubs too.
+- **Keys:** + / − zoom (toward the mouse if it is over the tile, else the middle), 0 (and Z) fit, 1 for 100 % (one video pixel per screen pixel; pictures smaller than their tile stay at fit), Shift+arrows pan a tenth of the tile.
+- **Moved keys** (because the plan's hotkey table gives + − 0 1 to zoom): tile size is now Alt++ / Alt+− / Alt+0, the five layouts are Alt+1 to Alt+5, and swapping tiles is Alt+drag (left-drag scrubs now).
+- **Feedback:** a "250%" badge in the tile corner for 1.5 s after each change; the hover bar's top row gets a reset-zoom button (magnifier with a minus) while zoomed; the right-click menu has Zoom > Reset / 100 %.
+- Pausing, seeking and looping keep the zoom; a new file in the tile (next in folder, replace) starts at fit.
+- **Settings > Interface: "Remember zoom and pan for each file"** (off by default), kept in settings.json for up to 2,000 files.
+
+**Acceptance (plan 2.9)**
+| Test | Result |
+|---|---|
+| Wheel zooms toward the cursor; the point stays put | Pass. Measured on the rendered frame (a red dot at a known spot, in an image, a GIF and a video): at 200 % the dot stayed within 1–1.5 px of the cursor point, at 400 % within 1–3 px (the dot's own size scaled up). |
+| Pan by middle-drag and Shift+arrows, clamped, nothing at fit; left-drag scrubs (left = forward), click pauses, GIF/image drag does nothing | Pass (GUI tests; at the pan limit the frame's corner is still picture) |
+| Zooming A leaves B alone; the wheel follows the mouse | Pass (GUI test) |
+| Wheel over bars and sliders doesn't zoom | Pass (volume slider, seek bar, title) |
+| Hardware decoding stays on, no stutter | Pass: 6 videos (1080p60 HEVC, 4K30 HEVC, 1080p30 and more) kept their full frame rates (60/30 fps) while one was zoomed in and out and panned continuously; longest UI pause 33 ms; all stayed on `d3d11va-copy` |
+| Pause/seek keep zoom; a new file starts at fit; remember per file | Pass (GUI tests) |
+
+**Not verified:** touchpad pinch-zoom (no touchpad events here; Qt delivers pinch as a gesture, not built); a real touchpad's sideways swipe direction (tested with synthetic events: the swipe's delta is treated like a drag); the closed-hand cursor and badge by eye on your screen. With cropping on, zoom is relative to the cropped picture, which overhangs the tile.
+
+**Suite (app tests on desktop 2):** pyflakes clean; GUI 70 passed (6 new, keyboard test updated for the moved keys); unit 153 passed (13 new), 2 skipped, 1 xfailed, 1 xpassed.
 
 ## Phase 2.8: settings and persistence (R8), done 2026-12-11
 **What changed**

@@ -63,6 +63,7 @@ TIPS = {
     "focus": "Focus this tile (double-click, Enter)",
     "unfocus": "Show all tiles (double-click, Esc)",
     "close": "Close this tile (Del)",
+    "zoom": "Reset zoom and pan (0)",
 }
 
 # Bottom-bar items left out, in this order, until the bar fits the tile.
@@ -117,10 +118,12 @@ def _bottom_width(items: set[str], time_w: float) -> float:
     return w + GAP * 2 * max(n - 1, 0)
 
 
-def layout_bars(tile_rect: QRectF, kind: str, time_w: float = 34.0) -> Bars | None:
+def layout_bars(tile_rect: QRectF, kind: str, time_w: float = 34.0,
+                zoomed: bool = False) -> Bars | None:
     """Bars and controls for a tile on screen; None if the tile is too small.
 
     ``time_w`` is the width of one time label ("12:34"), measured by the caller.
+    ``zoomed``: the top bar gets a reset-zoom button (plan 2.9).
     """
     r = tile_rect
     inner_w = r.width() - 2 * INSET - 2 * PAD
@@ -180,8 +183,10 @@ def layout_bars(tile_rect: QRectF, kind: str, time_w: float = 34.0) -> Bars | No
         ty = top.top() + (BAR_H - BTN) / 2
         controls["close"] = QRectF(top.right() - PAD - BTN, ty, BTN, BTN)
         controls["focus"] = QRectF(top.right() - PAD - 2 * BTN - 2 * GAP, ty, BTN, BTN)
-        title = QRectF(top.left() + PAD + 6, ty, controls["focus"].left() - top.left() - PAD - 10,
-                       BTN)
+        leftmost = controls["focus"]
+        if zoomed and top.width() >= 5 * BTN + 2 * PAD:
+            leftmost = controls["zoom"] = QRectF(leftmost.left() - BTN - 2 * GAP, ty, BTN, BTN)
+        title = QRectF(top.left() + PAD + 6, ty, leftmost.left() - top.left() - PAD - 10, BTN)
     return Bars(top, bottom, controls, title, times, "mode_label" in items)
 
 
@@ -260,6 +265,8 @@ def paint_bars(p: QPainter, bars: Bars, tile, opacity: float, hot: str | None,
     if "focus" in c:
         _icon(p, "unfocus" if focused else "focus", c["focus"])
         _icon(p, "close", c["close"])
+    if "zoom" in c:
+        _icon(p, "zoom", c["zoom"])
     p.restore()
 
 
@@ -365,6 +372,12 @@ def _icon(p: QPainter, name: str, box: QRectF):
         p.setPen(pen)
         p.setBrush(Qt.NoBrush)
         p.drawRoundedRect(QRectF(pt(6.5, 6.5), pt(17.5, 17.5)), 1.5 * s, 1.5 * s)
+    elif name == "zoom":  # a magnifier with a minus: back to fit
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        p.drawEllipse(QRectF(pt(4, 4), pt(16, 16)))
+        p.drawLine(pt(14.5, 14.5), pt(20, 20))
+        p.drawLine(pt(7, 10), pt(13, 10))
     elif name == "close":
         p.setPen(pen)
         p.drawLine(pt(6, 6), pt(18, 18))

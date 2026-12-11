@@ -14,6 +14,7 @@ from PySide6.QtCore import QObject, Signal
 from PySide6.QtGui import QOpenGLContext
 from PySide6.QtOpenGL import QOpenGLFramebufferObject
 
+from . import zoom as zoommath
 from .audio import effective_volume
 from .playlist import IMAGE, VIDEO, Entry, media_kind
 from .render import TileTarget
@@ -154,6 +155,12 @@ class Tile(QObject):
         self.has_audio: bool | None = None  # None until the file's tracks are known
         self._fps: float | None = None  # container frame rate, as mpv reports it
         self._file_bytes: tuple[str, int | None] | None = None  # (path, size) cache
+        # Zoom and pan (plan 2.9), in mpv's units (see zoom.py). Kept here and
+        # sent to mpv without waiting, so the wheel never waits on a busy player.
+        self.zoom = 0.0
+        self.pan_x = 0.0
+        self.pan_y = 0.0
+        self.zoom_changed_at = 0.0  # when the zoom badge should show from
 
         # GPU modes start on the GPU (if there's room) before the size is known;
         # auto/CPU start on the CPU and move up once the video turns out large.
@@ -518,32 +525,44 @@ class Tile(QObject):
             # apart, so similar videos all landed on the same few spots.
             self.seek_to(random.uniform(0, duration * 0.9), exact=True)
 
-    @_while_open
-    def zoom_at(self, steps: float, fx: float, fy: float):
-        """Zoom by ``steps`` (log2 units) keeping the point (fx, fy) of the tile still.
+    @property
+    def zoomed(self) -> bool:
+        return self.zoom > 0.0
 
-        fx, fy are the cursor's position inside the tile, 0..1.
-        """
-        z = self.player.video_zoom or 0.0
-        s = 2.0 ** z
-        new_z = max(0.0, min(z + steps, 4.0))
-        s2 = 2.0 ** new_z
-        if new_z == 0.0:
-            self.reset_zoom()
+    @_while_open
+    def set_view(self, zoom: float, pan_x: float = 0.0, pan_y: float = 0.0, badge=True):
+        """Zoom (log2, 0 = fit) and pan, clamped so the picture never leaves the tile."""
+        zoom = zoommath.clamp_zoom(zoom)
+        pan_x, pan_y = zoommath.clamp_pan(zoom, pan_x), zoommath.clamp_pan(zoom, pan_y)
+        if (zoom, pan_x, pan_y) == (self.zoom, self.pan_x, self.pan_y):
             return
-        # mpv maps video point u to screen x = 0.5 + (u - 0.5) * s + pan * s
-        for axis, f in (("x", fx), ("y", fy)):
-            pan = getattr(self.player, f"video_pan_{axis}") or 0.0
-            u = (f - 0.5 - pan * s) / s + 0.5
-            new_pan = (f - 0.5 - (u - 0.5) * s2) / s2
-            setattr(self.player, f"video_pan_{axis}", new_pan)
-        self.player.video_zoom = new_z
+        if badge and zoom != self.zoom:
+            self.zoom_changed_at = time.monotonic()
+        self.zoom, self.pan_x, self.pan_y = zoom, pan_x, pan_y
+        for name, value in (("video-zoom", zoom), ("video-pan-x", pan_x),
+                            ("video-pan-y", pan_y)):
+            self.player.command_async("set", name, f"{value:.6f}")
 
-    @_while_open
+    def zoom_at(self, steps: float, fx: float, fy: float):
+        """Zoom by ``steps`` (log2 units) keeping the picture point under (fx, fy) still.
+
+        fx, fy: the cursor as fractions of the picture's unzoomed rectangle.
+        """
+        self.set_view(*zoommath.zoom_about(self.zoom, self.pan_x, self.pan_y,
+                                           self.zoom + steps, fx, fy))
+
+    def zoom_to(self, zoom: float, fx: float = 0.5, fy: float = 0.5):
+        self.set_view(*zoommath.zoom_about(self.zoom, self.pan_x, self.pan_y, zoom, fx, fy))
+
+    def pan_by(self, dx: float, dy: float, video_w: float, video_h: float):
+        """Move the zoomed picture by (dx, dy) screen pixels (it follows the cursor)."""
+        if not self.zoomed:
+            return
+        self.set_view(self.zoom, zoommath.pan_by(self.zoom, self.pan_x, dx, video_w),
+                      zoommath.pan_by(self.zoom, self.pan_y, dy, video_h), badge=False)
+
     def reset_zoom(self):
-        self.player.video_zoom = 0.0
-        self.player.video_pan_x = 0.0
-        self.player.video_pan_y = 0.0
+        self.set_view(0.0, 0.0, 0.0)
 
     def progress(self) -> tuple[float, float]:
         if self.closed:

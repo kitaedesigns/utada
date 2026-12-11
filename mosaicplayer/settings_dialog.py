@@ -136,6 +136,8 @@ class SettingsDialog(QDialog):
         self.on_top = QCheckBox("Always on top (Ctrl+T)", checked=c.stay_on_top)
         self.menubar = QCheckBox("Show menu bar (right-click brings it back)", checked=c.show_menubar)
         self.start_fs = QCheckBox("Always start in full screen", checked=c.start_fullscreen)
+        self.remember_zoom = QCheckBox("Remember zoom and pan for each file",
+                                       checked=c.remember_zoom)
         self._background = QColor(c.background)
         self.bg_button = QPushButton()
         self.bg_button.clicked.connect(self._pick_background)
@@ -150,6 +152,7 @@ class SettingsDialog(QDialog):
         form.addRow(self.on_top)
         form.addRow(self.menubar)
         form.addRow(self.start_fs)
+        form.addRow(self.remember_zoom)
         tabs.addTab(_page(form), "Interface")
 
         # Playlists
@@ -245,6 +248,7 @@ class SettingsDialog(QDialog):
                              (self.solo_audio, d.solo_audio),
                              (self.on_top, d.stay_on_top),
                              (self.menubar, d.show_menubar), (self.start_fs, d.start_fullscreen),
+                             (self.remember_zoom, d.remember_zoom),
                              (self.restore_session, d.restore_session),
                              (self.save_positions, d.save_positions),
                              (self.save_paused, d.save_paused)):
@@ -283,6 +287,7 @@ class SettingsDialog(QDialog):
             stay_on_top=self.on_top.isChecked(),
             show_menubar=self.menubar.isChecked(),
             start_fullscreen=self.start_fs.isChecked(),
+            remember_zoom=self.remember_zoom.isChecked(),
             background=self._background.name(),
             transparency=self.transparency.currentData(),
             restore_session=self.restore_session.isChecked(),

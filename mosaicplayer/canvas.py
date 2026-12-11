@@ -20,7 +20,8 @@ from PySide6.QtOpenGL import QOpenGLTextureBlitter
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import QApplication, QToolTip
 
-from . import hoverbar
+from . import hoverbar, settings_file
+from . import zoom as zoommath
 from .audio import MasterAudio
 from .config import Config
 from .layout import (LayoutResult, Rect, fixed_grid, grid_layout, justified_columns,
@@ -41,7 +42,9 @@ ANIMATION_S = 0.28  # tiles glide to new places when the layout changes
 LAYOUT_CACHE_SIZE = 32
 SIZE_STEPS = (0.35, 0.5, 0.71, 1.0, 1.41, 2.0, 2.83, 4.0)  # tile area multipliers (√2 apart)
 SIZE_WAIT_S = 2.0  # how long new videos may hold the layout while reporting their size
-DRAG_THRESHOLD_PX = 12
+DRAG_THRESHOLD_PX = 12  # Alt+drag to swap tiles
+ZOOM_MEMORY_LIMIT = 2000  # files whose zoom is remembered (oldest forgotten first)
+ZOOM_BADGE_S = 1.5  # the "250%" badge stays this long after a change
 MAX_TILES = 6  # the wall never holds more (decided 2026-11-20, see PROGRESS.md)
 ACCENT = QColor(76, 141, 255)  # the plan's single blue accent (#4C8DFF)
 
@@ -68,6 +71,16 @@ class Canvas(QOpenGLWidget):
         self._frame_times: list[float] = []
         self._press: tuple[QPointF, Tile] | None = None
         self._dragging = False
+        # What a left-drag does (plan 2.9): "scrub" a video, "swap" with Alt, or "none".
+        self._press_mode = "none"
+        self._scrub: dict | None = None  # tile, start, target, x0, width, wheel
+        self._pan: tuple[Tile, QPointF] | None = None  # middle-drag on a zoomed tile
+        self._wheel_scrub_end = QTimer(self, singleShot=True, interval=350)
+        self._wheel_scrub_end.timeout.connect(self._end_wheel_scrub)
+        # "Remember zoom per file" (plan 2.9): path -> [zoom, pan x, pan y].
+        self._zoom_memory: dict | None = None  # read from settings.json when first needed
+        self._save_zoom_timer = QTimer(self, singleShot=True, interval=1000)
+        self._save_zoom_timer.timeout.connect(self._save_zoom_memory)
         self.pool: RenderPool | None = None  # created once the GL context exists
         self._blitter: QOpenGLTextureBlitter | None = None
         self._unassigned: list[Tile] = []
@@ -290,6 +303,7 @@ class Canvas(QOpenGLWidget):
             return  # closed while the notification was queued
         tile.apply_decoder_policy()
         self.schedule_relayout()
+        self._restore_zoom(tile)
         # The decoder has started; give it a moment to settle, then say so if
         # hardware decoding didn't work out (plan 2.2: never silently).
         path = tile.entry.path
@@ -603,7 +617,11 @@ class Canvas(QOpenGLWidget):
                 facts = "  ·  ".join(_tile_facts(bar_tile, with_time=False)[1:])
                 hoverbar.paint_bars(p, bars, bar_tile, self._bar_opacity, self._bar_hot, facts,
                                     self.solo is bar_tile, self._overlay_font())
-        if self._dragging and self._press and self.hovered and self.hovered is not self._press[1]:
+        self._paint_zoom_badges(p, bar_tile)
+        if self._scrub is not None:
+            self._paint_scrub(p)
+        if (self._dragging and self._press_mode == "swap" and self._press and self.hovered
+                and self.hovered is not self._press[1]):
             target = self._rect_of(self.hovered)
             if target:
                 p.setPen(QPen(QColor(120, 200, 255), 3))
@@ -615,6 +633,64 @@ class Canvas(QOpenGLWidget):
             self._paint_pick(p)
         if self.drop_hint is not None:
             self._paint_drop_hint(p)
+
+    def _badge_live(self) -> bool:
+        now = time.monotonic()
+        return any(t.zoomed and now - t.zoom_changed_at < ZOOM_BADGE_S for t in self.tiles)
+
+    def _paint_zoom_badges(self, p: QPainter, bar_tile: Tile | None):
+        """A small "250%" in the corner of a tile whose zoom just changed (plan 2.9)."""
+        now = time.monotonic()
+        for tile in self.tiles:
+            age = now - tile.zoom_changed_at
+            if not tile.zoomed or age >= ZOOM_BADGE_S:
+                continue
+            r = self._rect_of(tile)
+            if r is None:
+                continue
+            p.save()
+            p.setOpacity(min(1.0, (ZOOM_BADGE_S - age) / 0.3))  # fades out at the end
+            font = QFont(self.font())
+            font.setPointSizeF(10)
+            font.setBold(True)
+            p.setFont(font)
+            text = f"{zoommath.percent(tile.zoom)}%"
+            w = p.fontMetrics().horizontalAdvance(text) + 16
+            top = r.top() + (hoverbar.BAR_H + 2 * hoverbar.INSET + 4 if tile is bar_tile else 10)
+            box = QRectF(r.left() + 10, top, w, 24)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(16, 16, 18, 200))
+            p.drawRoundedRect(box, 6, 6)
+            p.setPen(QColor(240, 240, 240))
+            p.drawText(box, Qt.AlignCenter, text)
+            p.restore()
+        if not self._badge_live():
+            self._sync_overlay_timer()
+
+    def _paint_scrub(self, p: QPainter):
+        """The large time readout in the middle of a tile while scrubbing."""
+        tile = self._scrub["tile"]
+        r = self._rect_of(tile)
+        if r is None or tile not in self.tiles:
+            return
+        _, dur = tile.progress()
+        target = self._scrub["target"]
+        arrow = ">>" if target >= self._scrub["start"] else "<<"
+        text = f"{arrow} {zoommath.clock(target)} / {zoommath.clock(dur)}"
+        font = QFont(self.font())
+        font.setPointSizeF(18 if r.width() > 320 else 13)
+        font.setBold(True)
+        p.save()
+        p.setFont(font)
+        w = min(p.fontMetrics().horizontalAdvance(text) + 36, r.width() - 8)
+        h = p.fontMetrics().height() + 18
+        box = QRectF(r.center().x() - w / 2, r.center().y() - h / 2, w, h)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(16, 16, 18, 210))
+        p.drawRoundedRect(box, 10, 10)
+        p.setPen(QColor(245, 245, 247))
+        p.drawText(box, Qt.AlignCenter, text)
+        p.restore()
 
     def _paint_target(self, p: QPainter, tile: Tile | None, label: str):
         """Outline the tile an action will replace, with ``label`` in its middle."""
@@ -744,13 +820,114 @@ class Canvas(QOpenGLWidget):
                 return self._logical(self._shown_rect(t, rect))
         return None
 
+    def video_rect(self, tile: Tile) -> QRectF | None:
+        """The picture as mpv fits it in the tile at fit zoom: letterboxed, or
+        filling the tile when cropping is on (panscan)."""
+        r = self._rect_of(tile)
+        if r is None:
+            return None
+        x, y, w, h = zoommath.video_rect(r.x(), r.y(), r.width(), r.height(), tile.aspect,
+                                         cover=self.cfg.max_crop > 0)
+        return QRectF(x, y, w, h)
+
+    def _fractions(self, tile: Tile, pos: QPointF | None) -> tuple[float, float]:
+        """``pos`` as fractions of the tile's picture; the middle if it isn't over it."""
+        vr = self.video_rect(tile)
+        if pos is None or vr is None or vr.width() <= 0 or vr.height() <= 0:
+            return 0.5, 0.5
+        if not self._rect_of(tile).contains(pos):
+            return 0.5, 0.5
+        return (pos.x() - vr.left()) / vr.width(), (pos.y() - vr.top()) / vr.height()
+
+    # --- zoom and pan (plan 2.9) -------------------------------------------------
+
+    def _cursor_pos(self) -> QPointF:
+        return self.mapFromGlobal(QCursor.pos()).toPointF()
+
+    def zoom_step(self, tile: Tile, steps: float):
+        """Zoom ``tile`` by ``steps`` (log2) toward the cursor if it is over the tile."""
+        tile.zoom_at(steps, *self._fractions(tile, self._cursor_pos()))
+        self._zoom_changed(tile)
+
+    def zoom_native(self, tile: Tile):
+        """100 %: one video pixel per screen pixel (fit if the picture is smaller)."""
+        vr = self.video_rect(tile)
+        width = tile.size[0] if tile.size else 0
+        if vr is None or not width:
+            return
+        z = zoommath.native_zoom(width, vr.width() * self.devicePixelRatioF())
+        tile.zoom_to(z, *self._fractions(tile, self._cursor_pos()))
+        self._zoom_changed(tile)
+
+    def pan_step(self, tile: Tile, x: int, y: int):
+        """Shift+arrow: look a tenth of the tile further that way (the picture moves back)."""
+        vr = self.video_rect(tile)
+        if vr is None or not tile.zoomed:
+            return
+        step = zoommath.PAN_KEY_FRACTION
+        tile.pan_by(-x * step * vr.width(), -y * step * vr.height(), vr.width(), vr.height())
+        self.update()
+
+    def reset_zoom(self, tile: Tile):
+        tile.reset_zoom()
+        self._zoom_changed(tile)
+
+    def _zoom_changed(self, tile: Tile):
+        self._remember_zoom(tile)
+        self.show_bar(tile)  # the reset button appears or goes
+        self._sync_overlay_timer()
+        self.update()
+
+    def _end_pan(self):
+        if self._pan is not None:
+            self._remember_zoom(self._pan[0])
+            self._pan = None
+            self.unsetCursor()
+
+    def _memory(self) -> dict:
+        if self._zoom_memory is None:
+            saved = settings_file.section("zoom").get("files")
+            self._zoom_memory = dict(saved) if isinstance(saved, dict) else {}
+        return self._zoom_memory
+
+    def _remember_zoom(self, tile: Tile):
+        if not self.cfg.remember_zoom or tile.error:
+            return
+        memory = self._memory()
+        key = os.path.normcase(os.path.abspath(tile.entry.path))
+        memory.pop(key, None)  # newest last, so the oldest go first past the limit
+        if tile.zoomed:
+            memory[key] = [round(tile.zoom, 4), round(tile.pan_x, 4), round(tile.pan_y, 4)]
+        while len(memory) > ZOOM_MEMORY_LIMIT:
+            memory.pop(next(iter(memory)))
+        self._save_zoom_timer.start()
+
+    def _save_zoom_memory(self):
+        if self._zoom_memory is not None:
+            settings_file.write_section("zoom", {"files": self._zoom_memory})
+
+    def _restore_zoom(self, tile: Tile):
+        """A file opened again shows at its remembered zoom (once per load)."""
+        if not self.cfg.remember_zoom or tile.zoomed:
+            return
+        path = tile.entry.path
+        if getattr(tile, "_zoom_restored_for", None) == path:
+            return
+        tile._zoom_restored_for = path
+        saved = self._memory().get(os.path.normcase(os.path.abspath(path)))
+        if isinstance(saved, list) and len(saved) == 3:
+            try:
+                tile.set_view(*(float(v) for v in saved), badge=False)
+            except (TypeError, ValueError):
+                pass
+
     # --- hover controls (plan 2.4) -------------------------------------------
 
     def _bars_for(self, tile: Tile) -> hoverbar.Bars | None:
         r = self._rect_of(tile)
         if r is None or tile.error:
             return None
-        return hoverbar.layout_bars(r, tile.entry.kind, self._time_width())
+        return hoverbar.layout_bars(r, tile.entry.kind, self._time_width(), zoomed=tile.zoomed)
 
     def _time_width(self) -> float:
         return QFontMetricsF(self._overlay_font()).horizontalAdvance("00:00") + 4
@@ -841,6 +1018,9 @@ class Canvas(QOpenGLWidget):
             self._bar_hot = None  # show the new mode's tooltip
         elif name == "focus":
             self.set_solo(None if self.solo is tile else tile)
+        elif name == "zoom":
+            tile.reset_zoom()
+            self._bar_hot = None
         elif name == "close":
             self.remove_tile(tile)
             return
@@ -873,12 +1053,29 @@ class Canvas(QOpenGLWidget):
             self._bar_slide(pos)
             self._bar_idle.start()
             return
+        if self._pan is not None:
+            tile, last = self._pan
+            vr = self.video_rect(tile)
+            if vr is not None and tile in self.tiles:
+                tile.pan_by(pos.x() - last.x(), pos.y() - last.y(), vr.width(), vr.height())
+            self._pan = (tile, pos)
+            self.setCursor(Qt.ClosedHandCursor)
+            self.update()
+            return
         if self._press and not self._dragging:
-            if (pos - self._press[0]).manhattanLength() > DRAG_THRESHOLD_PX:
+            limit = (DRAG_THRESHOLD_PX if self._press_mode == "swap"
+                     else zoommath.CLICK_SLOP_PX)
+            if (pos - self._press[0]).manhattanLength() > limit:
                 self._dragging = True
                 QToolTip.hideText()
+                if self._press_mode == "scrub":
+                    self._start_scrub(self._press[1], self._press[0].x())
         if self._dragging:
-            self.setCursor(Qt.ClosedHandCursor)
+            if self._press_mode == "swap":
+                self.setCursor(Qt.ClosedHandCursor)
+            elif self._press_mode == "scrub":
+                self._scrub_to(pos.x())
+                return  # the bars stay hidden and the tile under the mouse doesn't change
         tile = self.tile_at(pos)
         if tile is not None:
             self.last_hovered = tile
@@ -914,7 +1111,7 @@ class Canvas(QOpenGLWidget):
 
     def _sync_overlay_timer(self):
         # The seek bar moves even when no video draws a new frame (paused, stills).
-        needed = self.show_hud or self._bars_shown()
+        needed = self.show_hud or self._bars_shown() or self._badge_live()
         if needed and not self._overlay_timer.isActive():
             self._overlay_timer.start()
         elif not needed:
@@ -942,30 +1139,80 @@ class Canvas(QOpenGLWidget):
         if tile is None:
             return
         if event.button() == Qt.LeftButton:
+            # Left-drag scrubs a video (plan 2.9); Alt+drag swaps two tiles; a
+            # click without moving pauses. On GIFs and images a drag does nothing.
             self._press = (event.position(), tile)
             self._dragging = False
+            if event.modifiers() & Qt.AltModifier:
+                self._press_mode = "swap"
+            elif tile.entry.kind == VIDEO and not tile.error:
+                self._press_mode = "scrub"
+            else:
+                self._press_mode = "none"
         elif event.button() == Qt.MiddleButton:
-            tile.set_muted(not tile.entry.muted)
-            self.update()
+            # Middle-drag pans a zoomed tile; at fit it does nothing.
+            if tile.zoomed:
+                self._pan = (tile, event.position())
+                self.setCursor(Qt.ClosedHandCursor)
+            event.accept()
 
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.LeftButton and self._bar_drag is not None:
             self._bar_slide(event.position(), done=True)  # seeks land on the exact frame
             self._bar_drag = None
             return
+        if event.button() == Qt.MiddleButton:
+            self._end_pan()
+            return
         if event.button() != Qt.LeftButton or not self._press:
             return
         _, source = self._press
         target = self.tile_at(event.position())
         if self._dragging:
-            if target is not None and target is not source:
-                self.swap(source, target)
+            if self._press_mode == "swap":
+                if target is not None and target is not source:
+                    self.swap(source, target)
+            elif self._press_mode == "scrub":
+                self._finish_scrub()
             self.unsetCursor()
         elif target is source:
             source.toggle_pause()
         self._press = None
+        self._press_mode = "none"
         self._dragging = False
+        if target is not None:
+            self.show_bar(target)
         self.update()
+
+    # --- scrubbing (plan 2.9) ----------------------------------------------------
+
+    def _start_scrub(self, tile: Tile, x0: float, wheel=False):
+        r = self._rect_of(tile)
+        start = tile.progress()[0]
+        self._scrub = {"tile": tile, "start": start, "target": start, "x0": x0,
+                       "width": r.width() if r is not None else 1.0, "wheel": wheel}
+        self.hide_bar()
+
+    def _scrub_to(self, x: float):
+        sc = self._scrub
+        if sc is None or sc["tile"] not in self.tiles:
+            return
+        _, dur = sc["tile"].progress()
+        target = zoommath.scrub_time(sc["start"], x - sc["x0"], sc["width"], dur)
+        if abs(target - sc["target"]) >= 0.02:
+            sc["target"] = target
+            sc["tile"].seek_to(target)  # keyframe seek: fast while moving
+        self.update()
+
+    def _finish_scrub(self):
+        sc, self._scrub = self._scrub, None
+        if sc is not None and sc["tile"] in self.tiles and sc["target"] != sc["start"]:
+            sc["tile"].seek_to(sc["target"], exact=True)  # lands on the exact frame
+        self.update()
+
+    def _end_wheel_scrub(self):
+        if self._scrub is not None and self._scrub.get("wheel"):
+            self._finish_scrub()
 
     def mouseDoubleClickEvent(self, event):
         if self.pick is not None or (time.monotonic() - self._pick_done_at
@@ -979,20 +1226,45 @@ class Canvas(QOpenGLWidget):
         tile = self.tile_at(event.position())
         if tile is not None and event.button() == Qt.LeftButton:
             self._press = None  # don't treat the second click as a pause toggle
+            self._press_mode = "none"
             tile.toggle_pause()  # undo the pause from the first click
             self.set_solo(None if self.solo else tile)
 
     def wheelEvent(self, event):
-        tile = self.tile_at(event.position())
+        """Wheel zooms toward the cursor; a sideways swipe scrubs (plan 2.9).
+
+        Over the hover bars the wheel works the control under it (volume, seek)
+        and never zooms. Shift+wheel seeks, Alt+wheel resizes a puzzle tile.
+        """
+        pos = event.position()
+        tile = self.tile_at(pos)
         if tile is None:
             return
-        self.show_bar(tile)
         mods = event.modifiers()
-        action = ("size" if mods & Qt.AltModifier else "zoom" if mods & Qt.ControlModifier
-                  else "seek-long" if mods & Qt.ShiftModifier else "seek")
+        dx, dy = event.angleDelta().x(), event.angleDelta().y()
+        live = self._live_bars(pos)
+        if live is not None:
+            control = live[1].control_at(pos)
+            action = {"volume": "volume", "seek": "seek"}.get(control)
+            if action is None:
+                return  # elsewhere on the bars the wheel does nothing
+        elif mods & Qt.AltModifier:
+            action = "size"
+        elif mods & Qt.ShiftModifier:
+            action = "seek"
+        elif dx and abs(dx) > abs(dy):
+            self._wheel_scrub(tile, event)
+            return
+        else:
+            # Smooth: touchpads and fine wheels zoom a little per event.
+            if dy:
+                tile.zoom_at(dy / 120 * zoommath.WHEEL_STEP, *self._fractions(tile, pos))
+                self._zoom_changed(tile)
+            return
+        self.show_bar(tile)
         # Touchpads and high-resolution wheels send many small deltas per notch
         # (often 15 of the usual 120); act once per full notch, not per event.
-        delta = event.angleDelta().y() or event.angleDelta().x()  # Alt may turn it sideways
+        delta = dy or dx  # Alt may turn it sideways
         now = time.monotonic()
         key = (id(tile), action)
         if self._wheel_key != key or now - self._wheel_time > 0.5:
@@ -1005,13 +1277,28 @@ class Canvas(QOpenGLWidget):
         self._wheel_accum -= notches * 120
         if action == "size":
             self.resize_tile(tile, notches)
-        elif action == "zoom":
-            r = self._rect_of(tile)
-            pos = event.position()
-            tile.zoom_at(0.25 * notches,
-                         (pos.x() - r.left()) / r.width(), (pos.y() - r.top()) / r.height())
+        elif action == "volume":
+            if tile.entry.muted:
+                tile.set_muted(False)
+            tile.set_volume(max(0.0, min(1.0, tile.entry.volume + 0.05 * notches)))
+            self.update()
         else:
-            tile.seek((30 if action == "seek-long" else 5) * notches)
+            tile.seek(5 * notches)
+
+    def _wheel_scrub(self, tile: Tile, event):
+        """A sideways touchpad swipe scrubs like a left-drag (videos only)."""
+        if tile.entry.kind != VIDEO or tile.error:
+            return
+        sc = self._scrub
+        if sc is None or sc["tile"] is not tile or not sc.get("wheel"):
+            if sc is not None and sc.get("wheel"):
+                self._finish_scrub()
+            self._start_scrub(tile, 0.0, wheel=True)
+            self._scrub["x"] = 0.0
+        px = event.pixelDelta().x() or event.angleDelta().x() / 3  # a notch is ~40 px
+        self._scrub["x"] += px
+        self._scrub_to(self._scrub["x"])
+        self._wheel_scrub_end.start()
 
     # --- commands -----------------------------------------------------------
 
@@ -1189,6 +1476,9 @@ class Canvas(QOpenGLWidget):
         self.grabFramebuffer().save(path)
 
     def shutdown(self):
+        if self._save_zoom_timer.isActive():
+            self._save_zoom_timer.stop()
+            self._save_zoom_memory()
         for tile in self.tiles:
             self._destroy_tile(tile)
         self._forget_from_layout({id(t) for t in self.tiles})

@@ -150,6 +150,7 @@ class Config:
 
     # Interface
     titles: str = "hover"  # never / hover / always
+    remember_zoom: bool = False  # plan 2.9: zoom and pan per file, kept in settings.json
     hide_cursor_ms: int = 2500
     stay_on_top: bool = False
     show_menubar: bool = True

@@ -259,14 +259,28 @@ def test_keyboard_shortcuts(app, window, clips):
     assert c.all_paused()
     key(Qt.Key_Space, Qt.ShiftModifier)
     for i, mode in enumerate(["puzzle", "rows", "columns", "grid", "fixed-grid"], 1):
-        key(getattr(Qt, f"Key_{i}"))
+        key(getattr(Qt, f"Key_{i}"), Qt.AltModifier)  # plan 2.9 needs bare 0 and 1 for zoom
         assert cfg.layout_mode == mode
-    key(Qt.Key_1)
+    key(Qt.Key_1, Qt.AltModifier)
     c.hovered = tile = c._layout_tiles[0]
-    key(Qt.Key_Plus)
+    key(Qt.Key_Equal, Qt.AltModifier)
     assert tile.entry.size_weight == 1.41
-    key(Qt.Key_0)
+    key(Qt.Key_0, Qt.AltModifier)
     assert tile.entry.size_weight == 1.0
+    # Zoom keys (plan 2.9): + / - step, Shift+arrows pan, 0 fits.
+    key(Qt.Key_Plus)
+    assert tile.zoomed and not tile.entry.size_weight != 1.0
+    key(Qt.Key_Minus)
+    assert not tile.zoomed
+    key(Qt.Key_Plus)
+    key(Qt.Key_Plus)
+    key(Qt.Key_Right, Qt.ShiftModifier)
+    assert tile.pan_x < 0  # looking further right: the picture moves left
+    key(Qt.Key_Down, Qt.ShiftModifier)
+    assert tile.pan_y < 0
+    key(Qt.Key_0)
+    assert (tile.zoom, tile.pan_x, tile.pan_y) == (0, 0, 0)
+    assert cfg.layout_mode == "puzzle"  # 0 and 1 no longer change the layout
     gap = cfg.gap
     key(Qt.Key_BracketRight)
     assert cfg.gap == gap + 2
@@ -1540,3 +1554,195 @@ def test_last_session_comes_back(app, monkeypatch, clips, tmp_path):
     assert count == 0 and not win.canvas.tiles
     stop(win)
     assert settings_file.section("session").get("tiles") == []
+
+
+# --- Phase 2.9: zoom, pan and scrub ------------------------------------------------------------
+
+
+def _wheel(c, point, dy=0, dx=0, mods=Qt.NoModifier):
+    from PySide6.QtCore import QPoint
+    from PySide6.QtGui import QWheelEvent
+    from PySide6.QtWidgets import QApplication
+    point = QPointF(point)
+    QApplication.sendEvent(c, QWheelEvent(point, c.mapToGlobal(point), QPoint(0, 0),
+                                          QPoint(dx, dy), Qt.NoButton, mods,
+                                          Qt.NoScrollPhase, False))
+
+
+def _drag(app, c, start, end, button=Qt.LeftButton, steps=6, release=True):
+    start, end = QPointF(start), QPointF(end)
+    _mouse(c, "move", start)
+    _mouse(c, "press", start, button, button)
+    for i in range(1, steps + 1):
+        p = start + (end - start) * (i / steps)
+        _mouse(c, "move", p, button)
+        pump(app, 0.03)
+    if release:
+        _mouse(c, "release", end, Qt.NoButton, button)
+    pump(app, 0.2)
+
+
+@pytest.fixture
+def zoom_wall(app, window, media22, clips):
+    """A video, a GIF and an image, laid out (big enough for every control)."""
+    window.resize(1500, 700)
+    window.load([clips / "c0.mp4", media22 / "a 3.gif", media22 / "a 1.jpg"])
+    c = window.canvas
+    assert _wait(app, lambda: len(c._layout_tiles) == 3 and all(t.aspect_known for t in c.tiles))
+    pump(app, 0.5)
+    kinds = {t.entry.kind: t for t in c.tiles}
+    return c, kinds["video"], kinds["gif"], kinds["image"]
+
+
+def test_wheel_zooms_the_tile_under_the_mouse_toward_the_cursor(app, window, zoom_wall):
+    from mosaicplayer import zoom as Z
+    c, video, gif, image = zoom_wall
+    for tile in (video, gif, image):
+        vr = c.video_rect(tile)
+        point = QPointF(vr.left() + vr.width() * 0.3, vr.top() + vr.height() * 0.6)
+        _mouse(c, "move", point)
+        _wheel(c, point, dy=120)
+        assert tile.zoom == pytest.approx(Z.WHEEL_STEP), tile.entry.kind
+        for _ in range(8):  # a touchpad: small steps, smooth
+            _wheel(c, point, dy=15)
+        assert tile.zoom == pytest.approx(2 * Z.WHEEL_STEP)
+        # the picture point under the cursor stays there (pure-math check of the state)
+        s = 2 ** tile.zoom
+        u = (0.3 - 0.5) / s + 0.5 - tile.pan_x
+        assert u == pytest.approx(0.3)
+        others = [t for t in c.tiles if t is not tile]
+        assert all(not t.zoomed for t in others)  # zooming A never zooms B
+        assert c._badge_live()
+        pump(app, 0.3)
+        assert "zoom" in c._bars_for(tile).controls  # the reset button shows while zoomed
+        tile.player.pause = True
+        tile.seek_to(0.5)
+        pump(app, 0.3)
+        assert tile.zoomed  # pausing and seeking keep the zoom
+        for _ in range(4):
+            _wheel(c, point, dy=-120)
+        assert (tile.zoom, tile.pan_x, tile.pan_y) == (0, 0, 0)  # never below fit
+        assert "zoom" not in (c._bars_for(tile) or hoverbar_controls_none()).controls
+
+
+def hoverbar_controls_none():
+    class _B:
+        controls = {}
+    return _B()
+
+
+def test_wheel_on_the_controls_does_not_zoom(app, window, zoom_wall):
+    c, video, _, _ = zoom_wall
+    bars = _hover(app, c, video)
+    volume = bars.controls["volume"].center()
+    _mouse(c, "move", volume)
+    pump(app, 0.2)
+    before = video.entry.volume
+    _wheel(c, volume, dy=-120)
+    assert not video.zoomed and video.entry.volume == pytest.approx(before - 0.05)
+    seek = bars.controls["seek"].center()
+    _mouse(c, "move", seek)
+    _wheel(c, seek, dy=120)
+    assert not video.zoomed
+    title = bars.title.center()
+    _mouse(c, "move", title)
+    _wheel(c, title, dy=120)
+    assert not video.zoomed
+
+
+def test_middle_drag_pans_only_when_zoomed(app, window, zoom_wall):
+    from mosaicplayer import zoom as Z
+    c, video, gif, image = zoom_wall
+    for tile in (video, gif, image):
+        center = c._rect_of(tile).center()
+        _drag(app, c, center, center + QPointF(60, 30), Qt.MiddleButton)
+        assert (tile.pan_x, tile.pan_y) == (0, 0)  # at fit: nothing
+        assert tile.entry.muted  # middle-click no longer mutes (it is for panning)
+        c.hovered = tile
+        tile.zoom_to(1.0)  # 200 %
+        vr = c.video_rect(tile)
+        _drag(app, c, center, center + QPointF(-40, 20), Qt.MiddleButton)
+        assert tile.pan_x * 2 * vr.width() == pytest.approx(-40, abs=1)  # follows the cursor
+        assert tile.pan_y * 2 * vr.height() == pytest.approx(20, abs=1)
+        _drag(app, c, center, center + QPointF(-4000, 4000), Qt.MiddleButton)
+        assert (tile.pan_x, tile.pan_y) == (-Z.pan_limit(1.0), Z.pan_limit(1.0))  # clamped
+        assert c.cursor().shape() != Qt.ClosedHandCursor  # the grab cursor ends with the drag
+        c.reset_zoom(tile)
+
+
+def test_left_drag_scrubs_videos_and_a_click_pauses(app, window, zoom_wall):
+    c, video, gif, image = zoom_wall
+    video.player.pause = True
+    video.seek_to(1.0, exact=True)
+    assert _wait(app, lambda: abs((video.player.time_pos or 0) - 1.0) < 0.1)
+    r = c._rect_of(video)
+    center = r.center()
+    # drag left = forward (natural direction); 2/3 of the tile = the whole 2 s clip
+    _drag(app, c, center, center - QPointF(r.width() / 6, 0), release=False)
+    assert c._scrub is not None and c._scrub["target"] == pytest.approx(1.5, abs=0.05)
+    assert not c._bars_shown()  # the controls get out of the way
+    _mouse(c, "release", center - QPointF(r.width() / 6, 0), Qt.NoButton, Qt.LeftButton)
+    assert _wait(app, lambda: abs((video.player.time_pos or 0) - 1.5) < 0.1)
+    assert video.paused  # play state unchanged
+    _drag(app, c, center, center + QPointF(r.width() / 6, 0))  # right = back
+    assert _wait(app, lambda: abs((video.player.time_pos or 0) - 1.0) < 0.1)
+    assert video.paused and c._scrub is None
+    # a click without moving (under 4 px) toggles play/pause
+    _drag(app, c, center, center + QPointF(2, 1), steps=1)
+    assert not video.paused
+    # GIFs and images: a left-drag does nothing (no seek, no pause, no swap)
+    order = list(c.tiles)
+    for tile in (gif, image):
+        was = tile.paused
+        rc = c._rect_of(tile).center()
+        _drag(app, c, rc, rc - QPointF(80, 0))
+        assert tile.paused == was and c._scrub is None and c.tiles == order
+    # a sideways touchpad swipe scrubs too
+    video.player.pause = True
+    pump(app, 0.2)
+    start = video.player.time_pos or 0
+    for _ in range(4):
+        _wheel(c, center, dx=-60)
+    assert c._scrub is not None and c._scrub["target"] > start
+    assert _wait(app, lambda: c._scrub is None)  # ends shortly after the swipe
+    assert not video.zoomed
+
+
+def test_alt_drag_still_swaps_tiles(app, window, zoom_wall):
+    from PySide6.QtCore import QEvent
+    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtWidgets import QApplication
+    c, video, gif, _ = zoom_wall
+    a, b = c._rect_of(video).center(), c._rect_of(gif).center()
+    order = list(c.tiles)
+    for kind, point, button, buttons in (
+            (QEvent.MouseButtonPress, a, Qt.LeftButton, Qt.LeftButton),
+            (QEvent.MouseMove, (a + b) / 2, Qt.NoButton, Qt.LeftButton),
+            (QEvent.MouseMove, b, Qt.NoButton, Qt.LeftButton),
+            (QEvent.MouseButtonRelease, b, Qt.LeftButton, Qt.NoButton)):
+        QApplication.sendEvent(c, QMouseEvent(kind, QPointF(point), c.mapToGlobal(QPointF(point)),
+                                              button, buttons, Qt.AltModifier))
+        pump(app, 0.05)
+    i, j = order.index(video), order.index(gif)
+    assert c.tiles[i] is gif and c.tiles[j] is video
+
+
+def test_new_file_starts_at_fit_and_zoom_can_be_remembered(app, window, zoom_wall, clips):
+    c, video, _, _ = zoom_wall
+    video.zoom_to(1.0, 0.2, 0.2)
+    c.step_file(video, 1)  # next file in the folder: starts at fit
+    assert _wait(app, lambda: video.entry.path.endswith("c1.mp4"))
+    assert not video.zoomed
+    # "Remember zoom and pan for each file" (off by default)
+    window.cfg.remember_zoom = True
+    c.zoom_step(video, 1.0)
+    remembered = (video.zoom, video.pan_x, video.pan_y)
+    path = video.entry.path
+    c.remove_tile(video)
+    c._save_zoom_memory()
+    window.load([path])
+    assert _wait(app, lambda: any(t.entry.path == path and t.aspect_known for t in c.tiles))
+    again = next(t for t in c.tiles if t.entry.path == path)
+    assert _wait(app, lambda: again.zoomed)
+    assert (again.zoom, again.pan_x, again.pan_y) == pytest.approx(remembered)
+    window.cfg.remember_zoom = False
