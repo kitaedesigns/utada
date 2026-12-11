@@ -1,6 +1,35 @@
 # Progress
 
-## Status: Phase 2.12 done (2026-12-11). Next: 2.13 end of media (Loop / Next, queues). R22 (playlists and tags) follows 2.13, as its spec says.
+## Status: Phase 2.13 done (2026-12-11). Next: R22 (playlists and tags), then 2.14 layout, footer and styling.
+
+## Phase 2.13: end of media, Loop / Next / Stop and queues (R15), done 2026-12-11
+**What changed**
+- **Every tile has a queue.** By default it is the tile's folder in the library's current sort order and type filter (the implicit queue), so you never build a playlist. A tile made with "Play folder in a tile" uses that folder's list. Files shown in other tiles are skipped unless duplicates are allowed. Changing the library's sort changes what comes next, at once, without restarting the current file.
+- **Loop / Next / Stop per tile, with an "All" control in the footer.** The footer control (after the level readout) cycles every tile through Loop → Next → Stop. A tile's own mode button then overrides it for that tile; an overridden tile's mode button has an accent outline, and its tooltip says what the others do. The next press of "All" resets every tile. Each tile's own mode is saved in the session.
+- **Next mode for every kind of file:** videos advance when they end; images after the display time (Settings > Playback, default 5 s, 1–60 s); a GIF plays whole cycles until at least that time has passed. Paused GIFs and tiles hidden by focus mode wait.
+- **At the end of the queue:** wrap to the first file (default) or stop (Settings > Playback).
+- **PageDown/PageUp (N/P)** step through the same queue on the hovered tile.
+- **Sorting a folder one key at a time:** in Next mode, Ctrl+1–9 (or a chip, or Shift+Del) shows the next file in the same tile instead of closing it (Settings > Playback, default on). The app waits until the old file is released before moving it. Ctrl+Z moves the file back and shows it again in the same tile. If the move fails or is skipped, the file comes back.
+- **Fixed on the way:**
+  - A video ending in Next or Random mode left the next file paused (mpv's keep-open pauses at the end, and the pause carried over). Random mode had the same bug since before 2.13.
+  - A late "first frame ready" signal from the previous file could end a switch early, so the new file's blank frames could show. Restarts now count only for the file the switch loaded. This was the rare failure of the switching test since 2.12 (4 of 6 runs here before the fix, 15 clean runs after).
+
+**Acceptance (plan 2.13)**
+| Test | Result |
+|---|---|
+| 1. Loop a 10 s video: no gap over about 100 ms; no memory growth over 30 min | Pass: one tile looping `loop_10s.mp4` (30 fps) for 30 min, about 180 loops: longest gap between frames 60 ms, none over 100 ms. App memory (private bytes) 898 MB at the start, 839 MB from minute 5 to minute 30: no growth. |
+| 2. Next through 5 mixed files (2 videos, a GIF, 2 images) in sort order, then wrap | Pass (GUI test: a1.mp4 → b2.gif → c3.jpg → d4.mp4 → e5.jpg → a1.mp4; Stop at the end holds the last file) |
+| 3. "All" sets every tile; overrides hold, are marked, and the next "All" resets them | Pass (GUI test, including another setting changing in between) |
+| 4. PageDown 20 times quickly: nothing breaks, last request wins | Pass |
+| 5. Next mode, Ctrl+1: file moved, next file shown; Ctrl+Z moves it back and shows it | Pass (GUI test; Shift+Del in Next mode also advances) |
+| 6. Changing the sort changes the next file without restarting playback | Pass |
+| 7. Volume and mute carry over, zoom resets to fit, on advance | Pass (GUI test). Autoplay sound rules apply to new tiles only; an advancing tile keeps its own mute. |
+| Seamless transition: gap between the last frame of one video and the first of the next (target about 200 ms) | Pass: from the last frame of one video to the first frame of the next, 68, 99 and 101 ms (H.264 1080p30, HEVC 1080p60, then a 10 s clip). The old frame stays up meanwhile, so nothing goes black. No preloading needed. |
+
+**Not built:** preloading the next file (see 2.12: cold switches already meet the targets) and the per-tile Shuffle toggle (the plan's lowest priority; the Random mode stays).
+
+**Suite:** app suite 87 passed on desktop 2 (5 new; guard seen_elsewhere=0 focus_taken=0); unit tests 175 passed (3 new). The occasional unit failure noted in 2.12 is now identified: `test_layout.py::test_balanced_sits_between_equal_and_fill` (1 run in 16, each time while another heavy job was running). "Fill" puzzle layouts come only from the search that runs against the clock, so on a busy CPU it can end with less coverage than "Balanced" (0.88 against 0.96 in the failing run). Not new in 2.13 and not fixed yet: the fix is to let Fill also consider the Balanced result, which changes layout behaviour, so it gets its own change.
+
 
 **App name: Diva Video Player** (decided 2026-11-20). It's in the window title, dialogs and About box, which credits MosaicPlayer. The Python package and internal identifiers keep the name `mosaicplayer`. Settings, thumbnails and logs move to `%APPDATA%` / `%LOCALAPPDATA%\Diva Video Player` with the JSON settings in 2.8.
 

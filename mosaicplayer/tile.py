@@ -17,7 +17,7 @@ from PySide6.QtOpenGL import QOpenGLFramebufferObject
 
 from . import zoom as zoommath
 from .audio import effective_volume
-from .playlist import IMAGE, VIDEO, Entry, media_kind
+from .playlist import GIF, IMAGE, VIDEO, Entry, media_kind
 from .render import TileTarget
 
 log = logging.getLogger(__name__)
@@ -27,7 +27,7 @@ DEFAULT_ASPECT = 16 / 9
 # first frame is ready (no black flash), but never longer than this.
 SWITCH_HOLD_S = 3.0
 
-from .options import AUTO, CPU, GPU_COPY, GPU_ZERO_COPY, LOOP
+from .options import AUTO, CPU, GPU_COPY, GPU_ZERO_COPY, LOOP, NEXT
 
 SCALING = {
     "quality": dict(scale="spline36", dscale="mitchell", cscale="spline36"),
@@ -199,8 +199,16 @@ class Tile(QObject):
         # Switch latency (plan 2.12 B): from the request to the first frame shown.
         self._switch_started: float | None = time.perf_counter()  # the first open too
         self._restarted = False
+        # mpv's playback-restart doesn't say which file it is for: a late one from
+        # the previous file must not end a switch. Restarts count only after the
+        # playlist entry the switch loaded has started.
+        self._want_entry: int | None = None
+        self._started_entry: int | None = None
+        self.hold_decision = (False, False)  # (switching, restarted) at the last render
         self.last_switch_ms: float | None = None
         self.last_switch_cold = True  # the first open of a tile, not a switch
+        self.shown_at: float | None = None  # when the current file's first frame showed
+        self.duration: float | None = None  # mpv's, for a GIF's cycle (plan 2.13)
 
         # GPU modes start on the GPU (if there's room) before the size is known;
         # auto/CPU start on the CPU and move up once the video turns out large.
@@ -213,7 +221,7 @@ class Tile(QObject):
             vo="libmpv",
             hwdec=policy.gpu_hwdec if start_gpu else "no",
             gpu_hwdec_interop=policy.interop,
-            loop_file="inf" if end_action == LOOP else "no",
+            loop_file=self._loop_value(end_action),
             keep_open="yes",
             # Still images stay on screen (mpv's default shows them for 1 s).
             image_display_duration="inf",
@@ -253,12 +261,14 @@ class Tile(QObject):
         self.player.observe_property("eof-reached", self._on_eof)
         self.player.observe_property("track-list", self._on_tracks)
         self.player.observe_property("container-fps", self._on_fps)
+        self.player.observe_property("duration", self._on_duration)
         self._drops = {"frame-drop-count": 0, "decoder-frame-drop-count": 0}
         for name in self._drops:
             self.player.observe_property(name, self._on_drops)
         self.player.event_callback("end-file")(self._on_end_file)
         self.player.event_callback("file-loaded")(lambda _event: self._loaded.emit())
         self.player.event_callback("playback-restart")(self._on_restart)
+        self.player.event_callback("start-file")(self._on_start_file)
         self._loaded.connect(self._after_load)  # queued: runs on the UI thread
         # Playback starts in init_gl(): libmpv's video output fails to open
         # unless the render context already exists.
@@ -285,8 +295,13 @@ class Tile(QObject):
             self._video_pixels = w * h
             self.aspect_changed.emit()
 
+    def _on_start_file(self, event):
+        self._started_entry = event.data.playlist_entry_id
+
     def _on_restart(self, _event):
         """mpv: the (new) file's first frame is ready; stop holding the old one."""
+        if self._want_entry is not None and self._started_entry != self._want_entry:
+            return  # the previous file's, or one skipped by quick switching
         if self._switch_started is not None and not self._restarted:
             self._restarted = True
             self._on_render_update()
@@ -299,6 +314,9 @@ class Tile(QObject):
         if value != self._hwdec_current:
             log.info("%s: decoding with %s", self.title, "CPU" if value == "no" else value)
         self._hwdec_current = value
+
+    def _on_duration(self, _name, value):
+        self.duration = value or None
 
     def _on_drops(self, name, value):
         self._drops[name] = int(value or 0)
@@ -447,7 +465,9 @@ class Tile(QObject):
         # Switching files: mpv must keep rendering to make progress, but what it
         # draws before the new file's first frame (black) isn't shown: the
         # previous file's last frame stays up instead (no black flash).
-        hold = (self._switch_started is not None and not self._restarted
+        switching, restarted = self._switch_started is not None, self._restarted
+        self.hold_decision = (switching, restarted)
+        hold = (switching and not restarted
                 and self.frames_drawn > 0
                 and time.perf_counter() - self._switch_started < SWITCH_HOLD_S)
         has_frame = self._ctx.update()
@@ -473,6 +493,7 @@ class Tile(QObject):
         if self._switch_started is not None and self._restarted:
             self.last_switch_ms = (time.perf_counter() - self._switch_started) * 1000
             self._switch_started = None
+            self.shown_at = time.perf_counter()
             log.info("%s: first frame after %.0f ms (%s)", self.title, self.last_switch_ms,
                      "open" if self.last_switch_cold else "switch")
         with self.target.lock:
@@ -562,9 +583,16 @@ class Tile(QObject):
         self.player.speed = self.entry.rate
 
     @_while_open
-    def set_end_action(self, action: str):
+    def _loop_value(self, action: str) -> str:
+        # GIFs keep looping in Next mode: they advance after a display time
+        # (plan 2.13), not after one cycle.
+        return "inf" if action == LOOP or (action == NEXT and self.entry.kind == GIF) else "no"
+
+    def set_end_action(self, action: str, own=True):
+        """``own``: the tile's own choice (kept in the session), not the global one."""
         self.end_action = action
-        self.player.loop_file = "inf" if action == LOOP else "no"
+        self.entry.end_action = action if own else ""
+        self.player.loop_file = self._loop_value(action)
 
     def seek(self, seconds: float):
         self._seek(seconds, "relative", "keyframes")
@@ -663,7 +691,15 @@ class Tile(QObject):
         self._switch_started = time.perf_counter()
         self._restarted = False
         self.last_switch_cold = False
+        self.shown_at = None
+        self.duration = None
+        self.player.loop_file = self._loop_value(self.end_action)  # the kind may differ
+        self._want_entry = None  # until known: any restart counts
         self.player.play(path)
+        try:  # loadfile appends the new entry last
+            self._want_entry = self.player.playlist[-1]["id"]
+        except Exception:  # an mpv without entry ids: the old behaviour
+            self._want_entry = None
 
     def close(self):
         """Free the player. GL resources must already be released by the worker."""

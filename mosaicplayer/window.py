@@ -29,7 +29,7 @@ from .settings_dialog import RELOAD_FIELDS, SettingsDialog
 from .sidebar import Sidebar
 from .thumbs import ThumbCache, ThumbService
 from .support import log_dir
-from .options import END_ACTIONS, NEXT
+from .options import END_ACTIONS, LOOP, NEXT, STOP
 from .winmode import FULLSCREEN, MAXIMIZED, NORMAL
 
 HELP = f"""<h3>{APP_NAME} keys</h3><table cellspacing=4>
@@ -173,6 +173,7 @@ class MainWindow(QMainWindow):
             [t.entry.path for t in tiles], i, copy)
         self.canvas.move_menu_handler = self._move_menu_at
         self.footer.clear_clicked.connect(self.clear_all)
+        self.footer.mode_clicked.connect(self.cycle_all_end_action)
         self.canvas.tiles_changed.connect(
             lambda: self.footer.set_has_tiles(bool(self.canvas.tiles)))
         # The wall is saved a moment after it changes as well as on closing, so
@@ -948,11 +949,13 @@ class MainWindow(QMainWindow):
                 QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel)
             if answer != QMessageBox.Yes:
                 return
-        keys = {os.path.normcase(os.path.abspath(p)) for p in allowed}
-        tiles = [t for t in self.canvas.tiles
-                 if os.path.normcase(os.path.abspath(t.entry.path)) in keys]
-        # Windows won't recycle a file that is open: close its tiles first.
-        states = self.canvas.remove_tiles(tiles)
+        # Windows won't recycle a file that is open: its tiles let go first (in
+        # Next mode they show the next file; plan 2.13).
+        states, advanced = self._free_files(allowed)
+        self._after_release([t for t, _ in advanced],
+                            lambda: self._recycle(allowed, refused, states, advanced))
+
+    def _recycle(self, allowed, refused, states, advanced):
         failed = []
         for p in allowed:
             why = trash.recycle(p)
@@ -963,6 +966,7 @@ class MainWindow(QMainWindow):
             self.canvas.restore_tiles(
                 [s for s in states
                  if os.path.normcase(os.path.abspath(s.entry.path)) in keys_failed])
+            self._put_back_advanced(advanced, keys_failed)
         done = len(allowed) - len(failed)
         lines = []
         if done:
@@ -1095,7 +1099,7 @@ class MainWindow(QMainWindow):
                 if apply_all:
                     every = policy
             policies[p] = every or policy
-        states = [] if copy else self.canvas.remove_tiles(self._tiles_showing(paths))
+        states, advanced = ([], []) if copy else self._free_files(paths)
         options = (self.cfg.move_sidecars, self.cfg.verify_mb * 1024 * 1024)
         folder = dest.path
         tasks = [(os.path.basename(p),
@@ -1103,8 +1107,36 @@ class MainWindow(QMainWindow):
                                                      policies.get(p, fileops.KEEP_BOTH),
                                                      options[0], progress, options[1]))
                  for p in paths]
-        self._run_job(tasks, "Copying" if copy else "Moving",
-                      lambda results: self._send_done(paths, results, states, dest, copy, notes))
+        self._after_release([t for t, _ in advanced], lambda: self._run_job(
+            tasks, "Copying" if copy else "Moving",
+            lambda results: self._send_done(paths, results, states, dest, copy, notes,
+                                             advanced)))
+
+    def _free_files(self, paths) -> tuple[list, list]:
+        """Before moving or deleting files: their tiles let go of them. A tile in
+        Next mode shows its next file (plan 2.13, "after move/delete in a queue");
+        the others close. Returns (closed TileStates, [(tile, old path)])."""
+        advanced = []
+        if self.cfg.advance_after_move:
+            for t in self._tiles_showing(paths):
+                if t.end_action == NEXT:
+                    following = self.canvas.next_for(t, 1, skip=paths)
+                    if following is not None:
+                        advanced.append((t, t.entry.path))
+                        self.canvas.replace_tile(t, following)
+        moved_on = {id(t) for t, _ in advanced}
+        closing = [t for t in self._tiles_showing(paths) if id(t) not in moved_on]
+        return self.canvas.remove_tiles(closing), advanced
+
+    def _after_release(self, tiles, then, waited=0):
+        """Run ``then`` once these tiles' players have closed their old file (the
+        new one is showing), or after 2 s."""
+        busy = [t for t in tiles if t in self.canvas.tiles and t._switch_started is not None
+                and not t._restarted and not t.error]
+        if not busy or waited >= 2000:
+            then()
+            return
+        QTimer.singleShot(20, lambda: self._after_release(busy, then, waited + 20))
 
     def _tiles_showing(self, paths) -> list[Tile]:
         keys = {_key(p) for p in paths}
@@ -1150,7 +1182,7 @@ class MainWindow(QMainWindow):
             self.canvas.restore_tiles(back)
         return left
 
-    def _send_done(self, paths, results, states, dest, copy, notes):
+    def _send_done(self, paths, results, states, dest, copy, notes, advanced=()):
         moves, failed, skipped = [], [], []
         for p, r in zip(paths, results):
             if isinstance(r, fileops.Result):
@@ -1162,6 +1194,8 @@ class MainWindow(QMainWindow):
                 failed.append((p, r))
         new_paths = {_key(m.source): m.target for m in moves}
         left = self._place_tiles(states, new_paths, self.cfg.after_move == "keep")
+        self._keep_advanced(moves, advanced)
+        self._put_back_advanced(advanced, {_key(p) for p, _ in failed} | {_key(p) for p in skipped})
         verb = "Copied" if copy else "Moved"
         lines = []
         if moves:
@@ -1184,6 +1218,18 @@ class MainWindow(QMainWindow):
         lines += [f"Not {verb.lower()}: {os.path.basename(p)}: {why}" for p, why in failed
                   if why != "cancelled"]
         self.toast("\n".join(lines), NOTICE_MS, action=("Undo", self.undo) if moves else None)
+
+    @staticmethod
+    def _keep_advanced(moves, advanced):
+        """Remember which tile moved on from each file (undo shows it there again)."""
+        for m in moves:
+            m.advanced_tiles = [t.entry.id for t, old in advanced if _key(old) == _key(m.source)]
+
+    def _put_back_advanced(self, advanced, keys):
+        """Files that didn't go after all: their tiles show them again."""
+        for t, old in advanced:
+            if _key(old) in keys and t in self.canvas.tiles:
+                self.canvas.replace_tile(t, old)
 
     @staticmethod
     def _keep_states(moves, states):
@@ -1221,6 +1267,10 @@ class MainWindow(QMainWindow):
                 m.closed_tiles = []
             if states:
                 self.canvas.restore_tiles(states)
+            for m in ok:  # Next mode moved on from it: show it there again
+                for t in self.canvas.tiles:
+                    if t.entry.id in getattr(m, "advanced_tiles", ()):
+                        self.canvas.replace_tile(t, m.source)
             lines = [f"Put back {len(ok)} file{'s' * (len(ok) != 1)}."] if ok else []
             lines += [f"Couldn't undo {os.path.basename(m.target)}: {why}" for m, why in bad]
             self.toast("\n".join(lines), NOTICE_MS)
@@ -1234,8 +1284,7 @@ class MainWindow(QMainWindow):
         moves = [m for m in moves if m.undone]
         if not moves:
             return
-        closed = self.canvas.remove_tiles(self._tiles_showing(
-            [m.source for m in moves if not m.copy]))
+        closed, advanced = self._free_files([m.source for m in moves if not m.copy])
         tasks = [(os.path.basename(m.source),
                   lambda progress, m=m: fileops.redo(m.source, m.target, m.copy, m.sidecars,
                                                      progress))
@@ -1249,6 +1298,9 @@ class MainWindow(QMainWindow):
             left = self._place_tiles(closed, {_key(m.source): m.target for m in ok},
                                      self.cfg.after_move == "keep")
             self._keep_states(ok, left)
+            self._keep_advanced(ok, advanced)
+            self._put_back_advanced(advanced, {_key(m.source) for m, r in zip(moves, results)
+                                               if isinstance(r, str)})
             lines = [f"Moved {len(ok)} file{'s' * (len(ok) != 1)} again."] if ok else []
             lines += [f"Couldn't redo {os.path.basename(m.source)}: {why}"
                       for m, why in zip(moves, results) if isinstance(why, str)]
@@ -1434,7 +1486,11 @@ class MainWindow(QMainWindow):
             self.title_actions[self.cfg.titles].setChecked(True)
         finally:
             self._syncing_menus = False
-        self.canvas.set_all_end_action(self.cfg.end_action)
+        # Only a changed global mode resets the tiles' own modes (plan 2.13).
+        if self.cfg.end_action != getattr(self, "_applied_end_action", None):
+            self._applied_end_action = self.cfg.end_action
+            self.canvas.set_all_end_action(self.cfg.end_action)
+        self.footer.set_end_mode(self.cfg.end_action)
         self.canvas.set_solo_audio(self.cfg.solo_audio)
         self._sync_disk_delete()
         self._sync_send()
@@ -1552,7 +1608,17 @@ class MainWindow(QMainWindow):
         if self._syncing_menus:
             return
         self.canvas.set_all_end_action(action)
+        self._applied_end_action = action
+        self.footer.set_end_mode(action)
         self.cfg.save()
+
+    def cycle_all_end_action(self):
+        """The footer's "All: Loop / Next / Stop" (plan 2.13)."""
+        modes = (LOOP, NEXT, STOP)
+        current = self.cfg.end_action if self.cfg.end_action in modes else STOP
+        new = modes[(modes.index(current) + 1) % len(modes)]
+        self.end_actions[new].setChecked(True)  # runs _set_end_action via the menu
+        self.toast(f"All tiles: {END_ACTIONS[new]}", 2500)
 
     def _set_titles(self, mode: str):
         if self._syncing_menus:

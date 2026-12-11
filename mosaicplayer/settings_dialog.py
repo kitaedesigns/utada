@@ -92,8 +92,17 @@ class SettingsDialog(QDialog):
                                       checked=c.pause_others_when_focused)
         self.solo_audio = QCheckBox("Solo audio: only the tile under the mouse (or the "
                                     "focused one) is heard", checked=c.solo_audio)
+        self.queue_end = _combo({"wrap": "Wrap to the first file", "stop": "Stop"}, c.queue_end)
+        self.still_seconds = QSpinBox(minimum=1, maximum=60, value=round(c.still_seconds),
+                                      suffix=" s")
+        self.advance_after_move = QCheckBox("Next mode: after moving or deleting the file, show "
+                                            "the next one (else the tile closes)",
+                                            checked=c.advance_after_move)
         form = QFormLayout()
         form.addRow("When a video ends", self.end_action)
+        form.addRow("Next mode: after the last file", self.queue_end)
+        form.addRow("Next mode: show images and GIFs for", self.still_seconds)
+        form.addRow(self.advance_after_move)
         form.addRow(self.autoplay)
         form.addRow("Sound for new tiles", self.autoplay_audio)
         form.addRow(self.start_random)
@@ -258,7 +267,8 @@ class SettingsDialog(QDialog):
                            (self.hwdec_api, d.hwdec_api), (self.scaling, d.scaling),
                            (self.titles, d.titles), (self.transparency, d.transparency),
                            (self.after_move, d.after_move),
-                           (self.autoplay_audio, d.autoplay_audio)):
+                           (self.autoplay_audio, d.autoplay_audio),
+                           (self.queue_end, d.queue_end)):
             box.setCurrentIndex(max(0, box.findData(value)))
         for spin, value in ((self.gap, d.gap), (self.max_crop, round(d.max_crop * 100)),
                             (self.fixed_cols, d.fixed_cols), (self.fixed_rows, d.fixed_rows),
@@ -269,7 +279,8 @@ class SettingsDialog(QDialog):
                             (self.hide_cursor, d.hide_cursor_ms),
                             (self.recent_limit, d.recent_limit),
                             (self.cache_cap, d.thumb_cache_mb),
-                            (self.verify_mb, d.verify_mb)):
+                            (self.verify_mb, d.verify_mb),
+                            (self.still_seconds, round(d.still_seconds))):
             spin.setValue(value)
         for check, value in ((self.autoplay, d.autoplay), (self.start_random, d.start_random),
                              (self.pause_min, d.pause_when_minimized),
@@ -283,6 +294,7 @@ class SettingsDialog(QDialog):
                              (self.remember_zoom, d.remember_zoom),
                              (self.disk_delete, d.allow_disk_delete),
                              (self.send_chips, d.send_chips),
+                             (self.advance_after_move, d.advance_after_move),
                              (self.move_sidecars, d.move_sidecars),
                              (self.restore_session, d.restore_session),
                              (self.save_positions, d.save_positions),
@@ -303,6 +315,9 @@ class SettingsDialog(QDialog):
             layout_effort=self.effort.value(),
             end_action=self.end_action.currentData(),
             autoplay=self.autoplay.isChecked(),
+            queue_end=self.queue_end.currentData(),
+            still_seconds=float(self.still_seconds.value()),
+            advance_after_move=self.advance_after_move.isChecked(),
             autoplay_audio=self.autoplay_audio.currentData(),
             start_random=self.start_random.isChecked(),
             pause_when_minimized=self.pause_min.isChecked(),

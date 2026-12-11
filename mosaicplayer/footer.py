@@ -30,6 +30,8 @@ TIPS = {
     "maximize": "Maximize (F10)",
     "fullscreen": "Full screen (F11)",
     "clear": "Close every tile (Ctrl+Shift+Del); Ctrl+Z brings them back",
+    "mode": "When files end, in every tile: Loop, Next or Stop (click to change). "
+            "A tile's own mode button overrides it.",
 }
 CLEAR_LABEL = "Clear all"
 ACTIVE_TIPS = {
@@ -44,6 +46,7 @@ class Footer(QWidget):
     fullscreen_clicked = Signal()
     library_clicked = Signal()
     clear_clicked = Signal()
+    mode_clicked = Signal()  # cycle the end mode for all tiles (plan 2.13)
 
     def __init__(self, master: MasterAudio, parent=None):
         super().__init__(parent)
@@ -51,9 +54,10 @@ class Footer(QWidget):
         self.mode = NORMAL
         self.library_open = False
         self.has_tiles = False  # "Clear all" is greyed out on an empty wall
+        self.end_mode = hoverbar.LOOP
         self.setFixedHeight(HEIGHT)
         # Never so narrow that the window buttons cover the readout.
-        self.setMinimumWidth(int(self.controls()["level"].right() + 2 * BTN + 4 + 2 * PAD
+        self.setMinimumWidth(int(self.controls()["mode"].right() + 2 * BTN + 4 + 2 * PAD
                                  + self._clear_width() + 12))
         self.setMouseTracking(True)
         self.setAttribute(Qt.WA_OpaquePaintEvent)
@@ -79,15 +83,22 @@ class Footer(QWidget):
         mute = QRectF(x, y, BTN, BTN)
         volume = QRectF(mute.right() + 4, y, SLIDER_W, BTN)
         level = QRectF(volume.right() + 6, y, metrics.horizontalAdvance(WIDEST_LEVEL) + 4, BTN)
+        mode = QRectF(level.right() + 12, y, BTN + metrics.horizontalAdvance("All: Loop") + 12,
+                      BTN)
         fullscreen = QRectF(self.width() - PAD - BTN, y, BTN, BTN)
         maximize = QRectF(fullscreen.left() - 4 - BTN, y, BTN, BTN)
         width = self._clear_width()
         clear = QRectF(maximize.left() - 12 - width, y, width, BTN)
         return {"library": library, "label": label, "mute": mute, "volume": volume, "level": level,
-                "clear": clear, "maximize": maximize, "fullscreen": fullscreen}
+                "mode": mode, "clear": clear, "maximize": maximize, "fullscreen": fullscreen}
 
     def _clear_width(self) -> float:
         return QFontMetricsF(self._font()).horizontalAdvance(CLEAR_LABEL) + 18
+
+    def set_end_mode(self, mode: str):
+        if mode != self.end_mode:
+            self.end_mode = mode
+            self.update()
 
     def set_has_tiles(self, on: bool):
         if on != self.has_tiles:
@@ -135,7 +146,7 @@ class Footer(QWidget):
         c = self.controls()
         p.setPen(hoverbar.MUTED)
         p.drawText(c["label"], Qt.AlignVCenter | Qt.AlignLeft, LABEL)
-        for name in ("library", "mute", "clear", "maximize", "fullscreen"):
+        for name in ("library", "mute", "mode", "clear", "maximize", "fullscreen"):
             fill = (ACTIVE if self._is_active(name)
                     else hoverbar.HOVER_FILL if self._hot == name else None)
             if fill is not None:
@@ -144,6 +155,12 @@ class Footer(QWidget):
                 p.drawRoundedRect(c[name], 6, 6)
         p.setPen(hoverbar.TEXT if self.has_tiles else QColor(110, 110, 114))
         p.drawText(c["clear"], Qt.AlignCenter, CLEAR_LABEL)
+        mode = self.end_mode if self.end_mode in hoverbar.MODES else hoverbar.LOOP
+        r = c["mode"]
+        hoverbar._icon(p, mode, QRectF(r.left() + 2, r.top(), BTN - 4, BTN))
+        p.setPen(hoverbar.TEXT)
+        p.drawText(QRectF(r.left() + BTN, r.top(), r.width() - BTN, r.height()),
+                   Qt.AlignVCenter | Qt.AlignLeft, f"All: {hoverbar.MODE_LABELS[mode]}")
         _library_icon(p, c["library"])
         _maximize_icon(p, c["maximize"], restore=self.mode == MAXIMIZED)
         hoverbar._icon(p, "unfocus" if self.mode == FULLSCREEN else "focus", c["fullscreen"])
@@ -173,6 +190,8 @@ class Footer(QWidget):
             self._slide(event.position().x())
         elif name == "clear":
             self.clear_clicked.emit()
+        elif name == "mode":
+            self.mode_clicked.emit()
         elif name == "maximize":
             self.maximize_clicked.emit()
         elif name == "fullscreen":

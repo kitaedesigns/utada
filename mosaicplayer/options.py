@@ -13,7 +13,7 @@ DECODER_MODES = {
 LOOP, NEXT, RANDOM, STOP = "loop", "next", "random", "stop"
 END_ACTIONS = {
     LOOP: "Loop the video",
-    NEXT: "Play the next video in its folder",
+    NEXT: "Play the next file in its folder (or its queue)",
     RANDOM: "Play a random video from its folder",
     STOP: "Stop at the end",
 }

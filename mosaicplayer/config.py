@@ -22,6 +22,7 @@ CHOICES = {
     "size_balance": {"equal", "balanced", "fill"},
     "end_action": {"loop", "next", "random", "stop"},
     "autoplay_audio": {"first", "all", "none"},
+    "queue_end": {"wrap", "stop"},
     "decoder_mode": {"auto", "gpu-copy", "gpu-zero-copy", "cpu"},
     "hwdec_api": {"auto", "nvdec", "vaapi", "vulkan", "d3d11va"},
     "scaling": {"balanced", "quality", "fast"},
@@ -126,6 +127,10 @@ class Config:
     # only the first of a batch is heard ("first"; or "all", "none").
     autoplay: bool = True
     autoplay_audio: str = "first"
+    # Plan 2.13: Next mode and queues.
+    queue_end: str = "wrap"  # past the last file: wrap to the start, or "stop"
+    still_seconds: float = 5.0  # images (and GIFs, whole cycles) in Next mode
+    advance_after_move: bool = True  # Next mode: a moved/deleted file's tile shows the next
     end_action: str = LOOP
     start_random: bool = False
     pause_when_minimized: bool = True

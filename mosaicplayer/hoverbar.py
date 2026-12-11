@@ -49,7 +49,8 @@ MODES = (LOOP, NEXT, STOP)  # the mode button cycles these
 MODE_LABELS = {LOOP: "Loop", NEXT: "Next", STOP: "Stop"}
 MODE_TIPS = {
     LOOP: "When this clip ends: repeat it. Click for Next.",
-    NEXT: "When this clip ends: play the next file in its folder. Click for Stop.",
+    NEXT: "When this clip ends: play the next file in its folder (pictures: after a few "
+          "seconds). Click for Stop.",
     STOP: "When this clip ends: stop on the last frame. Click for Loop.",
 }
 
@@ -230,8 +231,9 @@ def _fmt(seconds: float) -> str:
 # --- painting -----------------------------------------------------------------
 
 def paint_bars(p: QPainter, bars: Bars, tile, opacity: float, hot: str | None,
-               facts: str, focused: bool, font: QFont):
-    """Draw the bars for ``tile``. ``hot`` is the control under the mouse."""
+               facts: str, focused: bool, font: QFont, overridden=False):
+    """Draw the bars for ``tile``. ``hot`` is the control under the mouse.
+    ``overridden``: the tile's mode differs from the global one (accent outline)."""
     p.save()
     p.setOpacity(opacity)
     p.setRenderHint(QPainter.Antialiasing)
@@ -262,6 +264,10 @@ def paint_bars(p: QPainter, bars: Bars, tile, opacity: float, hot: str | None,
     if "mode" in c:
         mode = tile.end_action if tile.end_action in MODES else LOOP
         r = c["mode"]
+        if overridden:
+            p.setPen(QPen(ACCENT_COLOR, 1.5))
+            p.setBrush(Qt.NoBrush)
+            p.drawRoundedRect(r.adjusted(1, 1, -1, -1), 7, 7)
         if bars.mode_label:
             _icon(p, mode, QRectF(r.left() + 2, r.top(), BTN - 4, BTN))
             p.setPen(TEXT)

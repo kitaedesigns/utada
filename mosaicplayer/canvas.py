@@ -21,14 +21,13 @@ from PySide6.QtOpenGL import QOpenGLTextureBlitter
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import QApplication, QToolTip
 
-from . import hoverbar, settings_file
+from . import hoverbar, settings_file, tilequeue
 from . import zoom as zoommath
 from .audio import MasterAudio
 from .config import Config
 from .layout import (LayoutResult, Rect, fixed_grid, grid_layout, justified_columns,
                      justified_rows, puzzle)
-from .playlist import (GIF, IMAGE, VIDEO, Entry, folder_media, natural_key, next_in_folder,
-                       media_kind, siblings, step_in_folder, step_in_queue)
+from .playlist import GIF, IMAGE, VIDEO, Entry, media_kind, natural_key, siblings
 from .render import Fence, RenderPool, sync_functions
 from .options import NEXT, RANDOM
 from .tile import DecoderPolicy, Tile
@@ -141,6 +140,10 @@ class Canvas(QOpenGLWidget):
         # paused; the timer only runs while one of them is on screen.
         self._overlay_timer = QTimer(self, interval=250)
         self._overlay_timer.timeout.connect(self.update)
+        # Next mode (plan 2.13): images and GIFs move on after a display time.
+        self._still_timer = QTimer(self, interval=250)
+        self._still_timer.timeout.connect(self._advance_stills)
+        self._still_timer.start()
 
         self._cursor_timer = QTimer(self, singleShot=True)
         self._cursor_timer.timeout.connect(self._hide_cursor)
@@ -186,8 +189,11 @@ class Canvas(QOpenGLWidget):
         self.tiles_changed.emit()
 
     def _add_tile(self, entry: Entry) -> Tile:
-        # A "Play folder in a tile" tile goes through its queue (plan 2.7).
-        end_action = NEXT if entry.queue else self.cfg.end_action
+        # A "Play folder in a tile" tile goes through its queue (plan 2.7); a tile
+        # restored from the session keeps its own mode (plan 2.13).
+        own = entry.end_action or (NEXT if entry.queue else "")
+        end_action = own or self.cfg.end_action
+        entry.end_action = own
         tile = Tile(entry, self.policy, end_action, self.cfg.scaling, self,
                     background=self.cfg.background, checker=self.cfg.transparency == "checker",
                     crop=self.cfg.max_crop > 0, master=self.master)
@@ -460,13 +466,73 @@ class Canvas(QOpenGLWidget):
         if tile not in self.tiles:
             return
         if tile.end_action == NEXT:
-            queue = tile.entry.queue
-            following = (step_in_queue(tile.entry.path, queue, 1) if queue
-                         else next_in_folder(tile.entry.path))
-            if following:
-                tile.replace(following)
+            # keep-open paused the ended file; the next one plays
+            if self.advance(tile, 1, quiet=True):
+                tile.set_paused(False)
         elif tile.end_action == RANDOM:
-            self.replace_with_random(tile, quiet=True)
+            if self.replace_with_random(tile, quiet=True):
+                tile.set_paused(False)
+
+    # --- queues (plan 2.13) ---------------------------------------------------
+
+    def queue_of(self, tile: Tile, kinds=(VIDEO, GIF, IMAGE)) -> list[str]:
+        """The files ``tile`` steps through: its own queue, else its folder in the
+        library's current sort order and type filter. Files shown in other tiles
+        are left out unless duplicates are allowed."""
+        queue = tile.entry.queue
+        if queue:
+            files = [f for f in queue if media_kind(f) in kinds]
+        else:
+            files = [f for f in tilequeue.implicit_queue(
+                tile.entry.path, self.cfg.library_sort, self.cfg.library_sort_desc,
+                self.cfg.library_kind) if media_kind(f) in kinds]
+        if not self.cfg.allow_duplicates:
+            here = os.path.normcase(os.path.abspath(tile.entry.path))
+            elsewhere = {os.path.normcase(os.path.abspath(t.entry.path))
+                         for t in self.tiles if t is not tile} - {here}
+            files = [f for f in files if os.path.normcase(os.path.abspath(f)) not in elsewhere]
+        return files
+
+    def next_for(self, tile: Tile, step: int = 1, skip=()) -> str | None:
+        """The file ``tile`` would show next (None: nothing, or the end with "stop").
+        ``skip``: paths to pass over (files about to be moved away)."""
+        gone = {os.path.normcase(os.path.abspath(p)) for p in skip}
+        files = [f for f in self.queue_of(tile)
+                 if os.path.normcase(os.path.abspath(f)) not in gone
+                 or os.path.normcase(os.path.abspath(f))
+                 == os.path.normcase(os.path.abspath(tile.entry.path))]
+        following = tilequeue.step(tile.entry.path, files, step, self.cfg.queue_end)
+        if following and os.path.normcase(os.path.abspath(following)) in gone:
+            return None
+        return following
+
+    def advance(self, tile: Tile, step: int = 1, quiet=False) -> bool:
+        following = self.next_for(tile, step)
+        if following is None:
+            if not quiet:
+                self.message.emit("End of the queue" if self.cfg.queue_end == "stop"
+                                  else "No other files to show")
+            return False
+        self.replace_tile(tile, following)
+        return True
+
+    def _advance_stills(self):
+        """Next mode: an image after ``still_seconds``; a GIF after whole cycles
+        of at least that long. Paused or hidden tiles wait."""
+        now = time.perf_counter()
+        for tile in list(self.tiles):
+            kind = tile.entry.kind
+            if (tile.end_action != NEXT or kind not in (GIF, IMAGE) or tile.shown_at is None
+                    or tile.error or (kind == GIF and tile.paused)
+                    or (self.solo is not None and tile is not self.solo)):
+                continue
+            hold = self.cfg.still_seconds
+            if kind == GIF:
+                hold = tilequeue.gif_hold(hold, tile.duration)
+            if now - tile.shown_at >= hold:
+                tile.shown_at = None  # once; the next file sets it again
+                if not self.advance(tile, 1, quiet=True):
+                    tile.shown_at = now  # nothing else to show: try again later
 
     # --- layout -------------------------------------------------------------
 
@@ -758,7 +824,8 @@ class Canvas(QOpenGLWidget):
             if bars is not None:
                 facts = "  ·  ".join(_tile_facts(bar_tile, with_time=False)[1:])
                 hoverbar.paint_bars(p, bars, bar_tile, self._bar_opacity, self._bar_hot, facts,
-                                    self.solo is bar_tile, self._overlay_font())
+                                    self.solo is bar_tile, self._overlay_font(),
+                                    overridden=self._overridden(bar_tile))
         self._paint_zoom_badges(p, bar_tile)
         self._paint_selection(p)
         if self._scrub is not None:
@@ -1208,6 +1275,9 @@ class Canvas(QOpenGLWidget):
         if hot != self._bar_hot:
             self._bar_hot = hot
             tip = hoverbar.tip_for(hot, live[0], self.solo is live[0]) if live else ""
+            if hot == "mode" and live and self._overridden(live[0]):
+                tip += (f"\nThis tile only; the others: "
+                        f"{hoverbar.MODE_LABELS.get(self.cfg.end_action, 'Loop')}.")
             if hot and hot.startswith("chip") and live:
                 label = live[1].chips[int(hot[4:])][0]
                 tip = f"Move to “{label}” (Shift+click: copy there)"
@@ -1620,31 +1690,26 @@ class Canvas(QOpenGLWidget):
         self._step(tile, step, {VIDEO, GIF, IMAGE}, "No other files in this folder")
 
     def _step(self, tile: Tile, step: int, kinds: set, nothing: str):
-        """Files already shown in other tiles are skipped unless duplicates are allowed.
-
-        A tile with a queue (Play folder in a tile) steps through its queue."""
-        queue = tile.entry.queue
-        files = ([f for f in queue if media_kind(f) in kinds] if queue
-                 else folder_media(tile.entry.path, kinds))
-        if not self.cfg.allow_duplicates:
-            elsewhere = {os.path.normcase(os.path.abspath(t.entry.path))
-                         for t in self.tiles if t is not tile}
-            files = [f for f in files
-                     if os.path.normcase(os.path.abspath(f)) not in elsewhere]
-        following = (step_in_queue if queue else step_in_folder)(tile.entry.path, files, step)
+        """Through the tile's queue (plan 2.13: its own, else its folder in the
+        library's order). Past the end: Next mode follows the "at end of queue"
+        setting; otherwise it wraps."""
+        files = self.queue_of(tile, kinds)
+        at_end = self.cfg.queue_end if tile.end_action == NEXT else tilequeue.WRAP
+        following = tilequeue.step(tile.entry.path, files, step, at_end)
         if following is None:
-            self.message.emit(nothing)
+            self.message.emit("End of the queue" if len(files) > 1 else nothing)
             return
         self.replace_tile(tile, following)
 
-    def replace_with_random(self, tile: Tile, quiet=False):
+    def replace_with_random(self, tile: Tile, quiet=False) -> bool:
         in_use = {t.entry.path for t in self.tiles}
         choices = [p for p in siblings(tile.entry.path) if p not in in_use]
         if not choices:
             if not quiet:
                 self.message.emit("No other videos in that folder")
-            return
+            return False
         tile.replace(random.choice(choices))
+        return True
 
     def _hidden_paused(self) -> bool:
         """Focus mode with "pause others while focused" (plan 2.3, default on)."""
@@ -1712,9 +1777,14 @@ class Canvas(QOpenGLWidget):
             t.set_speed(rate)
 
     def set_all_end_action(self, action: str):
+        """The global mode (footer, Playback menu): every tile follows it again."""
         self.cfg.end_action = action
         for t in self.tiles:
-            t.set_end_action(action)
+            t.set_end_action(action, own=False)
+        self.update()
+
+    def _overridden(self, tile: Tile) -> bool:
+        return bool(tile.entry.end_action) and tile.end_action != self.cfg.end_action
 
     def save_screenshot(self, path: str):
         self.grabFramebuffer().save(path)

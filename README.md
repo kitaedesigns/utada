@@ -37,7 +37,8 @@ or at 60 fps.
   back to the exact same arrangement.
 - **Random start times** so similar videos don't play in sync, or **sync
   them all** to one video.
-- **Loop, next file in the folder, or a random file** when a video ends.
+- **Loop, Next or Stop** when a file ends: Next plays through the folder in the
+  library's sort order (images and GIFs after a display time), for one tile or all.
 - **Sort as you watch.** Move or copy the file you're watching to one of your
   folders with one key or click, safely (nothing is overwritten, moves to
   another drive are checked before the original goes) and undoable.
@@ -90,7 +91,9 @@ Prefer to run it from source? See the [technical notes](docs/TECHNICAL.md).
 3. Press **Alt+1–5** to switch layouts. Alt+drag a video onto another to swap them.
 4. Sort files into folders: set up destinations in **Edit > Move to > Manage
    destinations**, then press **Ctrl+1–9** (or click a destination on the video's
-   bar) to move the file there. **Ctrl+Z** puts it back.
+   bar) to move the file there. **Ctrl+Z** puts it back. With the tile in **Next**
+   mode (the mode button on its bar, or "All" in the footer), the next file in
+   the folder shows at once, so you can sort a folder one key at a time.
 5. Press **Ctrl+S** to save everything as a playlist.
 
 Right-click anywhere for all options.
@@ -112,7 +115,7 @@ Right-click anywhere for all options.
 | Shift+Space, Shift+M | pause all, mute all |
 | Ctrl+↑ ↓, Ctrl+M, Ctrl+Shift+M | master volume, master mute, hear only the current tile |
 | S, Y, Home | random times, sync all to this video, restart all |
-| PageDown or N, PageUp or P | next, previous file in the folder |
+| PageDown or N, PageUp or P | next, previous file in the folder (library sort order) |
 | Del or Backspace, the X on a tile | close it (or the selected tiles) |
 | Ctrl+Z, Ctrl+Shift+Z | undo, redo closing tiles |
 | Ctrl+click, Shift+click, Ctrl+A, Esc | select tiles, select all, clear selection |

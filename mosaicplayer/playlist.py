@@ -65,6 +65,9 @@ class Entry:
     # "Play folder in a tile" (plan 2.7, 2.13): the files this tile steps through,
     # in the library's order. Empty: the tile's own folder. Not saved in playlists.
     queue: list = field(default_factory=list, compare=False, repr=False)
+    # The tile's own Loop / Next / Stop (plan 2.13), kept in the session; "" =
+    # the global default. Not written to .gpls files.
+    end_action: str = field(default="", compare=False, repr=False)
 
     @property
     def kind(self) -> str:
@@ -212,6 +215,8 @@ def session_to_dict(playlist: Playlist, save_positions=True, save_paused=True) -
         item = {"path": e.path, **e.to_gpls_params(save_positions, save_paused)}
         if e.queue:
             item["queue"] = list(e.queue)
+        if e.end_action:
+            item["end_action"] = e.end_action
         tiles.append(item)
     return {"params": playlist.params, "tiles": tiles}
 
@@ -229,7 +234,10 @@ def session_from_dict(data) -> Playlist:
         fields_ = dict(item)
         path = fields_.pop("path")
         queue = fields_.pop("queue", [])
+        end_action = fields_.pop("end_action", "")
         entry = entry_from_params(path, fields_)
+        if end_action in ("loop", "next", "random", "stop"):
+            entry.end_action = end_action
         if isinstance(queue, list):
             entry.queue = [q for q in queue if isinstance(q, str)]
         entries.append(entry)

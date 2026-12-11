@@ -2178,7 +2178,7 @@ def test_switching_files_keeps_the_old_frame_and_reports_latency(app, window, cl
     real_swap = tile.swap_buffers
 
     def swap(*a, **k):
-        shown.append((tile._switch_started is not None, tile._restarted))
+        shown.append(tile.hold_decision)  # what the render decided this frame on
         return real_swap(*a, **k)
 
     tile.swap_buffers = swap
@@ -2194,3 +2194,138 @@ def test_switching_files_keeps_the_old_frame_and_reports_latency(app, window, cl
     window.set_hud(True)  # the diagnostics overlay draws without errors
     pump(app, 0.3)
     window.set_hud(False)
+
+
+# --- Phase 2.13: Loop / Next / Stop and queues ---------------------------------------
+
+@pytest.fixture
+def mixed(tmp_path, clips, media):
+    """A folder of 5 mixed files, by name: video, GIF, image, video, image."""
+    folder = tmp_path / "mixed"
+    folder.mkdir()
+    shutil.copy(clips / "c0.mp4", folder / "a1.mp4")
+    shutil.copy(media / "anim.gif", folder / "b2.gif")
+    shutil.copy(media / "still.jpg", folder / "c3.jpg")
+    shutil.copy(clips / "c3.mp4", folder / "d4.mp4")
+    shutil.copy(media / "still.jpg", folder / "e5.jpg")
+    return folder
+
+
+def test_next_mode_plays_through_a_mixed_folder_and_wraps(app, window, mixed):
+    c = window.canvas
+    window.cfg.still_seconds = 1.0
+    window.load([str(mixed / "a1.mp4")])
+    assert _wait(app, lambda: c.tiles and c.tiles[0].frames_drawn > 0)
+    tile = c.tiles[0]
+    tile.set_end_action("next")
+    tile.set_volume(0.37)
+    tile.set_view(1.0, 0.2, 0.0)
+    seen = [os.path.basename(tile.entry.path)]
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline and len(seen) < 6:
+        app.processEvents()
+        name = os.path.basename(tile.entry.path)
+        if name != seen[-1]:
+            seen.append(name)
+        time.sleep(0.005)
+    assert seen == ["a1.mp4", "b2.gif", "c3.jpg", "d4.mp4", "e5.jpg", "a1.mp4"]
+    # volume and mute carry over; a new file starts at fit (plan 2.9)
+    assert tile.entry.volume == 0.37 and tile.entry.muted and tile.zoom == 0.0
+    # "Stop" at the end of the queue
+    window.cfg.queue_end = "stop"
+    c.replace_tile(tile, str(mixed / "e5.jpg"))
+    pump(app, 2.0)
+    assert os.path.basename(tile.entry.path) == "e5.jpg"
+    # the library's sort order decides what comes next, without restarting
+    window.cfg.queue_end = "wrap"
+    window.cfg.library_sort, window.cfg.library_sort_desc = "name", True
+    assert os.path.basename(c.next_for(tile, 1)) == "d4.mp4"
+
+
+def test_footer_sets_every_tile_and_overrides_are_marked(app, window, clips):
+    c = window.canvas
+    window.load([str(clips / f"c{i}.mp4") for i in range(3)])
+    assert _wait(app, lambda: len(c.tiles) == 3)
+    window.footer.mode_clicked.emit()  # Loop -> Next for all
+    assert window.cfg.end_action == "next" and all(t.end_action == "next" for t in c.tiles)
+    assert window.footer.end_mode == "next"
+    c.tiles[1].set_end_action("loop")  # this tile's own choice
+    assert c._overridden(c.tiles[1]) and not c._overridden(c.tiles[0])
+    window.cfg.gap = 4  # another setting changing keeps the override
+    window._settings_changed()
+    assert c.tiles[1].end_action == "loop"
+    window.footer.mode_clicked.emit()  # Next -> Stop: every tile again
+    assert all(t.end_action == "stop" for t in c.tiles) and not c._overridden(c.tiles[1])
+    # the session keeps a tile's own mode
+    c.tiles[2].set_end_action("next")
+    from mosaicplayer.playlist import Playlist, session_from_dict, session_to_dict
+    back = session_from_dict(session_to_dict(Playlist(c.entries())))
+    assert [e.end_action for e in back.entries] == ["", "", "next"]
+
+
+def test_holding_page_down_lands_on_the_last_request(app, window, mixed):
+    c = window.canvas
+    window.load([str(mixed / "a1.mp4")])
+    assert _wait(app, lambda: c.tiles and c.tiles[0].frames_drawn > 0)
+    tile = c.tiles[0]
+    c.hovered = tile
+    action = _run(window, "PgDown")
+    for _ in range(20):
+        action.trigger()
+        pump(app, 0.03)
+    assert _wait(app, lambda: tile._switch_started is None)
+    order = ["a1.mp4", "b2.gif", "c3.jpg", "d4.mp4", "e5.jpg"]
+    assert os.path.basename(tile.entry.path) == order[20 % 5] and not tile.error
+
+
+def test_next_mode_ctrl_1_moves_and_shows_the_next_file(app, window, mixed, tmp_path):
+    from mosaicplayer import destinations as D
+    c = window.canvas
+    out = tmp_path / "sorted"
+    out.mkdir()
+    window.destinations = [D.Destination("Sorted", str(out))]
+    window._sync_send()
+    window.load([str(mixed / "a1.mp4")])
+    assert _wait(app, lambda: c.tiles and c.tiles[0].frames_drawn > 0)
+    tile = c.tiles[0]
+    tile.set_end_action("next")
+    c.hovered = tile
+    try:
+        _run(window, "Ctrl+1").trigger()
+        assert _wait(app, lambda: window._job is None and (out / "a1.mp4").exists())
+        assert not (mixed / "a1.mp4").exists()
+        assert tile in c.tiles and os.path.basename(tile.entry.path) == "b2.gif"
+        window.undo()  # the file comes back and shows again in the same tile
+        assert _wait(app, lambda: window._job is None and (mixed / "a1.mp4").exists())
+        assert _wait(app, lambda: os.path.basename(tile.entry.path) == "a1.mp4")
+        assert len(c.tiles) == 1
+    finally:
+        settings_file.write_section("destinations", {})
+        settings_file.write_section("recent_moves", {})
+
+
+def test_next_mode_delete_shows_the_next_file(app, window, mixed, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    from mosaicplayer import trash
+    c = window.canvas
+    gone = []
+
+    def recycle(p):  # stands in for the Recycle Bin: the file must be free by now
+        os.remove(p)
+        gone.append(os.path.basename(p))
+
+    monkeypatch.setattr(trash, "recycle", recycle)
+    monkeypatch.setattr(QMessageBox, "exec", lambda self: QMessageBox.Yes)
+    window.cfg.allow_disk_delete = True
+    window._settings_changed()
+    window.load([str(mixed / "d4.mp4")])
+    assert _wait(app, lambda: c.tiles and c.tiles[0].frames_drawn > 0)
+    tile = c.tiles[0]
+    tile.set_end_action("next")
+    try:
+        window.delete_from_disk([str(mixed / "d4.mp4")])
+        assert _wait(app, lambda: gone == ["d4.mp4"])
+        assert tile in c.tiles and os.path.basename(tile.entry.path) == "e5.jpg"
+    finally:
+        window.cfg.allow_disk_delete = False
+        window._settings_changed()
