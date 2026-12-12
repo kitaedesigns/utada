@@ -27,7 +27,6 @@ KIND_FILTERS = {"all": "All", VIDEO: "Videos", GIF: "GIFs", IMAGE: "Images"}
 KIND_LABELS = {VIDEO: "Video", GIF: "GIF", IMAGE: "Image"}
 KIND_BADGES = {VIDEO: "VIDEO", GIF: "GIF", IMAGE: "IMG"}
 _KIND_ORDER = {VIDEO: 0, GIF: 1, IMAGE: 2}
-RECENT_WINDOWS = {"today": "Today", "7d": "Last 7 days", "30d": "Last 30 days", "all": "All"}
 # Fields that need each file opened (not just listed): sorting by them waits
 # for every file's details.
 PROBED_FIELDS = frozenset({"duration", "resolution"})
@@ -204,6 +203,37 @@ def sort_items(items: list[FileItem], field: str, descending=False) -> list[File
     return sorted(by_name, key=lambda i: _missing_last(value(i), descending))
 
 
+def sort_folders(folders: list[FileItem], field: str, descending=False) -> list[FileItem]:
+    """Subfolders (shown before the files) in the same order as the files where
+    it means something: by name, date modified or date created. Size, type,
+    duration and resolution don't apply to a folder: those keep name order."""
+    by_name = sorted(folders, key=lambda i: (natural_key(i.name), i.path.lower()))
+    if field == "name":
+        return by_name[::-1] if descending else by_name
+    if field in ("modified", "created"):
+        return sorted(by_name, key=lambda i: getattr(i, field), reverse=descending)
+    return by_name
+
+
+def subfolder_entries(folder: str) -> list[tuple[str, float, float]]:
+    """Visible subfolders of ``folder`` as (path, modified, created), natural order.
+    The times come with the listing on Windows (no extra disk access)."""
+    out = []
+    try:
+        with os.scandir(folder) as it:
+            for e in it:
+                if e.name.startswith(".") or not _is_dir(e):
+                    continue
+                try:
+                    st = e.stat(follow_symlinks=False)
+                    out.append((e.path, st.st_mtime, getattr(st, "st_birthtime", st.st_ctime)))
+                except OSError:
+                    out.append((e.path, 0.0, 0.0))
+    except OSError:
+        return []
+    return sorted(out, key=lambda t: natural_key(os.path.basename(t[0])))
+
+
 def filter_items(items: list[FileItem], kind="all", text="", since: float | None = None):
     """Items of ``kind`` ("all" or VIDEO/GIF/IMAGE) whose name contains ``text``
     (any case), modified at or after ``since``."""
@@ -212,16 +242,6 @@ def filter_items(items: list[FileItem], kind="all", text="", since: float | None
             if (kind == "all" or i.kind == kind)
             and (not needle or needle in i.name.casefold())
             and (since is None or i.modified >= since)]
-
-
-def recent_since(window: str, now: float | None = None) -> float | None:
-    """The start of a "Recent" time window ("today", "7d", "30d"; "all": None)."""
-    now = time.time() if now is None else now
-    if window == "today":
-        local = time.localtime(now)
-        return time.mktime((local.tm_year, local.tm_mon, local.tm_mday, 0, 0, 0, 0, 0, -1))
-    days = {"7d": 7, "30d": 30}.get(window)
-    return None if days is None else now - days * 86400
 
 
 def format_duration(seconds: float | None) -> str:

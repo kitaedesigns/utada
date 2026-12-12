@@ -140,6 +140,7 @@ class MainWindow(QMainWindow):
         self.sidebar.send_requested.connect(self.send_paths)
         self.sidebar.move_to_folder_requested.connect(self.move_into_folder)
         self.sidebar.manage_destinations_requested.connect(self.manage_destinations)
+        self.sidebar.width_wanted.connect(self._library_width_wanted)
         self.body = details.PanelSplitter(Qt.Horizontal)
         self.body.setChildrenCollapsible(False)
         self.body.setHandleWidth(3)
@@ -2035,6 +2036,17 @@ class MainWindow(QMainWindow):
     def _library_resized(self, *_):
         self._remember_library_width()
         self._remember_details_width()
+        self._save_audio.start()
+
+    def _library_width_wanted(self, width: int):
+        """The library asked for a width (its two panes went side by side, or
+        back): as much as fits, keeping the wall at least 30 % of the window."""
+        if self.app_mode == browse.BROWSE or not self.sidebar.isVisible():
+            return
+        total = sum(self.body.sizes())
+        width = max(180, min(int(width), 1200, int(total * 0.7)))
+        self.cfg.library_width = width
+        self._apply_panel_sizes()
         self._save_audio.start()
 
     # --- the Details panel (2.14) ----------------------------------------------------

@@ -403,6 +403,9 @@ def draw_icon(p: QPainter, name: str, box: QRectF, color: QColor) -> None:
     elif name == "plus":
         p.drawLine(QPointF(8, 3), QPointF(8, 13))
         p.drawLine(QPointF(3, 8), QPointF(13, 8))
+    elif name == "split":  # two panes side by side
+        p.drawRoundedRect(QRectF(1.75, 2.25, 12.5, 11.5), 1.6, 1.6)
+        p.drawLine(QPointF(8.0, 2.25), QPointF(8.0, 13.75))
     elif name == "grid":
         for x in (2.25, 9.0):
             for y in (2.25, 9.0):

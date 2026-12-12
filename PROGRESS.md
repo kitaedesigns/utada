@@ -18,7 +18,7 @@ Evidence is the automated tests (all run on virtual desktop 2 with the desktop g
 | GPU: F3 overlay, switch latency table, no black frames, rapid Next | Pass | Phase 2.12: latency table, black-frame sampling (none in 32 switches), rapid-Next test |
 | Autoplay, audio on autoplay, glitch-free volume | Pass | Phase 2.12 / 2.5 tests |
 | Loop / Next per tile and globally; display time; queue end; Next after move | Pass | Phase 2.13 tests |
-| Sidebar: tree, Grid / List, sorts, recent, filters, search, live updates, cache | Pass | Phase 2.7 tests plus the Phase 4 sort menu |
+| Sidebar: tree, Grid / List, sorts, filters, search, live updates, cache | Pass | Phase 2.7 tests plus the Phase 4 sort menu (the Recent view was removed at your request) |
 | 5,000-file folder stays smooth | **Open** | grid scroll, sorting and idle stay at or under ~110 ms; list-view scrolling paused 0.8–3.1 s in 4 of 7 runs on desktop 2, inside Qt's event processing (no app code on the stack); not checked on a visible screen |
 | No speed controls, frame-step or advanced menus | Pass (after fixing) | QA found More > Speed and "Speed for all"; removed; `test_no_speed_controls_anywhere` |
 | Images: EXIF rotation, 8000 × 6000, HEIC / AVIF reported honestly | Pass, one gap | tests and README; a synthetic HEIC plays, a real iPhone HEIC is untested |
@@ -87,6 +87,11 @@ No warnings or errors; desktop guard `seen_elsewhere=0 focus_taken=0`. Not teste
 | Performance stats at the footer's right | Playback: fps per tile · GPU n/m · dropped · CPU % · RAM, once a second; left out in Browse or when the window is too narrow | `test_footer_shows_performance_at_the_right`; screenshot |
 | (found on the way) a silent video added while browsing failed to play | the hidden wall turned its video off while it loaded, leaving mpv nothing to play (error -16). Now only tiles with sound drop their video while unseen | `test_adding_from_browse_carries_on_at_the_preview_time`, `test_hidden_tiles_decode_no_video` |
 | Expand button on a hovered tile | top-right of the tile: big on the left, the others in one column on the right, all still playing; click again to go back | `test_expand_puts_one_tile_big_and_the_rest_in_a_strip`, `test_filmstrip_*`, `test_expand_button_sits_top_right_when_asked` |
+| Fix library sorting | subfolders ignored the sort: now they follow Name and Date modified / created in either direction (size, type, length and resolution keep them in name order), still before the files. Folders were also counted as files waiting for details ("reading details: -79/0") | `test_folders_sort_with_the_files`, `test_library_starts_on_this_pc_sorts_folders_and_has_no_recent` |
+| Remove the Recent filter; start on This PC | the Recent entry, button and time box are gone. Clicking "This PC" shows Desktop, Downloads, Videos, Pictures and the drives as folders; a new profile (or a saved folder that is gone) opens there | same test |
+| A second library pane; drag files between them | split button at the top right of the library: a second pane beside the first (the library widens for it, and narrows again when it closes) with its own folder, view and sort (remembered), ✕ to close. Files dragged onto the other pane's files go into its folder, like Explorer: a move on the same drive, a copy to another drive, Ctrl copies, Shift moves (undoable, as before). The same rule now applies to drops on folders. Drag a pane by its "Library" title to an edge of the other to rearrange them: left or right puts them side by side, top or bottom one above the other (remembered) | `test_second_library_pane_moves_and_copies_by_drag`; screenshots |
+
+Tests after the library changes (2026-12-12): units 222 passed (2 skipped, 1 expected failure, 1 unexpected pass); app tests 137 of 137 passed; desktop guard `seen_elsewhere=0 focus_taken=0`.
 
 Tests: units 212 passed (2 skipped, 2 expected failures). App tests: full run 130 of 131 passed (the failure was the diagnostics test still expecting the log in the real profile folder; fixed and rerun with the menu tests, 3 passed); desktop guard 0/0.
 

@@ -1565,7 +1565,6 @@ def test_last_session_comes_back(app, monkeypatch, clips, tmp_path):
 
 
 def _wheel(c, point, dy=0, dx=0, mods=Qt.NoModifier):
-    from PySide6.QtCore import QPoint
     from PySide6.QtGui import QWheelEvent
     from PySide6.QtWidgets import QApplication
     point = QPointF(point)
@@ -2451,8 +2450,8 @@ def test_tags_playlists_and_a_smart_playlist(app, window, talks, monkeypatch):
     b = window.tagging.add_to_playlist([str(talks / "t2.mp4"), f], tagui.NEW)
     smart = window.tagging.new_smart_playlist()
     texts = [s.tree.topLevelItem(i).text(0) for i in range(s.tree.topLevelItemCount())]
-    assert texts[:4] == ["Favorites", "Recent", "Playlists", "Tags"]
-    playlists = s.tree.topLevelItem(2)
+    assert texts[:3] == ["Favorites", "Playlists", "Tags"]
+    playlists = s.tree.topLevelItem(1)
     assert [(playlists.child(i).text(0), playlists.child(i).data(0, ROLE_COUNT))
             for i in range(playlists.childCount())] == [("A", 2), ("B", 2), ("Best", 1)]
     assert _show(app, s, f"{PLAYLIST}{a}") == ["t0.mp4", "t1.mp4"]
@@ -3109,6 +3108,106 @@ def test_dropping_files_on_a_library_folder_moves_them(app, window, talks):
 
 
 
+def test_library_starts_on_this_pc_sorts_folders_and_has_no_recent(app, window, talks):
+    from mosaicplayer.sidebar import THIS_PC, this_pc_folders
+    s = window.sidebar
+    texts = [s.tree.topLevelItem(i).text(0) for i in range(s.tree.topLevelItemCount())]
+    assert "Recent" not in texts and not hasattr(s, "recent_button")
+    assert s.location == THIS_PC  # a fresh profile opens on This PC
+    assert _wait(app, lambda: [i.path for i in s.model.rows] == this_pc_folders())
+    assert s.status.text() == "This PC"
+    # Folders follow the sort (name either way; dates too), and are never
+    # counted as files waiting for their details.
+    for name, age in (("Old", 3000), ("Mid", 2000), ("New", 1000)):
+        (talks / name).mkdir()
+        os.utime(talks / name, (time.time() - age, time.time() - age))
+    s.add_root(str(talks))
+    assert _wait(app, lambda: [i.name for i in s.model.rows[:3]] == ["Mid", "New", "Old"])
+    s.set_sort("name", True)
+    assert [i.name for i in s.model.rows[:3]] == ["Old", "New", "Mid"]
+    s.set_sort("modified", True)
+    assert [i.name for i in s.model.rows[:3]] == ["New", "Mid", "Old"]
+    s.set_sort("duration", False)
+    assert [i.name for i in s.model.rows[:3]] == ["Mid", "New", "Old"]
+    assert "reading details" not in s.status.text() or "-" not in s.status.text()
+    assert s.model.waiting_for_details() <= sum(1 for i in s.model.rows if i.kind != "folder")
+    s.set_sort("name", False)
+
+
+def test_second_library_pane_moves_and_copies_by_drag(app, window, talks, tmp_path,
+                                                      monkeypatch):
+    from PySide6.QtCore import QMimeData, QModelIndex, QUrl
+    from mosaicplayer import sidebar as sidebar_module
+    s = window.sidebar
+    other = talks / "Other"
+    other.mkdir()
+    s.add_root(str(talks))
+    assert _wait(app, lambda: any(i.name == "t1.mp4" for i in s.model.rows))
+    window.resize(1500, 850)
+    pump(app, 0.2)
+    before = s.width()
+    s.split_button.click()
+    pane = s.pane
+    assert pane is not None and pane.isVisible() and window.cfg.library_split
+    # Side by side, and the library gets wider for it.
+    assert s.panes.orientation() == Qt.Horizontal and s.panes.indexOf(pane) == 1
+    assert _wait(app, lambda: s.width() > before * 1.5)
+    # Drag the second pane by its title to the top: one above the other, it first.
+    r = s.panes.rect()
+    top = s.panes.mapToGlobal(QPoint(r.center().x(), 5))
+    t = pane.title
+    _mouse(t, "press", QPointF(5, 5), Qt.LeftButton, Qt.LeftButton)
+    _mouse(t, "move", QPointF(t.mapFromGlobal(top)), Qt.LeftButton)
+    assert s.drop_zone.isVisible() and s.drop_zone.height() < s.panes.height()
+    _mouse(t, "release", QPointF(t.mapFromGlobal(top)), Qt.NoButton, Qt.LeftButton)
+    assert not s.drop_zone.isVisible()
+    assert s.panes.orientation() == Qt.Vertical and s.panes.indexOf(pane) == 0
+    assert window.cfg.library_split_vertical and window.cfg.library_pane2_first
+    assert _wait(app, lambda: s.width() < before * 1.3)  # stacked: the width back
+    # The first pane dragged to the left: side by side again, the second on the right.
+    s.drop_pane(s.panes.mapToGlobal(QPoint(3, r.center().y())), s)
+    assert s.panes.orientation() == Qt.Horizontal and s.panes.indexOf(pane) == 1
+    assert not window.cfg.library_split_vertical and not window.cfg.library_pane2_first
+    assert pane.location == sidebar_module.THIS_PC  # its own place, not the first pane's
+    pane.show_location(str(other))
+    assert _wait(app, lambda: pane.status.text() == "0 files")
+    assert s.location == str(talks) and window.cfg.library_folder == str(talks)
+    # Files dragged from the first pane onto the second pane's files move there.
+    data = s.model.mimeData([s.model.index(s.model.row_of_path(str(talks / "t1.mp4")), 0)])
+    m = pane.model
+    assert m.flags(QModelIndex()) & Qt.ItemIsDropEnabled
+    assert m.canDropMimeData(data, Qt.MoveAction, -1, -1, QModelIndex())
+    assert not s.model.canDropMimeData(data, Qt.MoveAction, -1, -1, QModelIndex())  # (itself)
+    m.dropMimeData(data, Qt.MoveAction, -1, -1, QModelIndex())
+    assert _wait(app, lambda: (other / "t1.mp4").exists() and not (talks / "t1.mp4").exists())
+    assert _wait(app, lambda: [i.name for i in m.rows] == ["t1.mp4"])  # both relist
+    assert _wait(app, lambda: "t1.mp4" not in [i.name for i in s.model.rows])
+    assert _wait(app, lambda: window._job is None)
+    # Ctrl held: a copy.
+    monkeypatch.setattr(sidebar_module.QApplication, "keyboardModifiers",
+                        staticmethod(lambda: Qt.ControlModifier))
+    data = QMimeData()
+    data.setUrls([QUrl.fromLocalFile(str(talks / "t2.mp4"))])
+    m.dropMimeData(data, Qt.CopyAction, -1, -1, QModelIndex())
+    assert _wait(app, lambda: (other / "t2.mp4").exists() and (talks / "t2.mp4").exists())
+    assert _wait(app, lambda: window._job is None)
+    monkeypatch.setattr(sidebar_module.QApplication, "keyboardModifiers",
+                        staticmethod(lambda: Qt.NoModifier))
+    # Another drive copies, as in Explorer.
+    assert sidebar_module.drop_copies(["C:\\a.mp4"], "D:\\x")
+    assert not sidebar_module.drop_copies(["D:\\a.mp4"], "D:\\x")
+    # The second pane's files go to the wall the same way; closing it is remembered.
+    assert _wait(app, lambda: m.row_of_path(str(other / "t2.mp4")) >= 0)
+    pane.select_paths([str(other / "t2.mp4")])
+    pane._activated(m.index(m.row_of_path(str(other / "t2.mp4")), 0))
+    assert _wait(app, lambda: len(window.canvas.tiles) == 1)
+    pane.split_button.click()
+    assert not pane.isVisible() and not window.cfg.library_split
+    assert window.cfg.library_pane2["library_folder"] == str(other)
+    window.canvas.remove_tiles(list(window.canvas.tiles))
+    settings_file.write_section("recent_moves", {})
+
+
 def test_tile_handle_drags_the_file_to_a_folder_or_swaps_tiles(app, window, talks,
                                                                monkeypatch):
     from PySide6.QtGui import QDropEvent
@@ -3348,7 +3447,6 @@ def _menu_texts(menu):
 def test_full_menus_for_a_tile_and_a_library_file(app, window, talks, media, monkeypatch):
     """Plan 2.15: the tile menu's items in order, each doing what it says; the
     library file menu; right-click makes that file the current one."""
-    from PySide6.QtCore import QPoint
     c, s = window.canvas, window.sidebar
     window.resize(1400, 800)
     window.load([str(talks / "t0.mp4"), str(media / "still.jpg")])
@@ -3503,7 +3601,6 @@ def test_library_keeps_its_scroll_position_when_the_list_refreshes(app, window, 
 
 def _wheel_scroll(app, view, notches, seconds=2.0):
     """Wheel down ``notches`` times over ``seconds``; returns the scroll values seen."""
-    from PySide6.QtCore import QPoint
     from PySide6.QtGui import QWheelEvent
     vp = view.viewport()
     at = QPointF(vp.width() / 2, vp.height() / 2)
@@ -3600,7 +3697,6 @@ def test_enhance_toggles_per_tile_within_the_limit(app, window, clips, media, mo
     """Plan 2.16: E sharpens one tile's upscaling and shows ENHANCED; at most
     "Enhance at most" tiles; off clears the shaders; GIFs are left alone; a
     tile drawn no larger than its source keeps Enhance on but runs nothing."""
-    from PySide6.QtCore import QPoint
     c = window.canvas
     said = []
     monkeypatch.setattr(window, "toast", lambda text, *a, **k: said.append(text))

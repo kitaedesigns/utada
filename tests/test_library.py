@@ -9,7 +9,8 @@ import time
 import pytest
 
 from mosaicplayer import library
-from mosaicplayer.library import FileItem, filter_items, recent_since, scan_folder, sort_items
+from mosaicplayer.library import (FileItem, filter_items, scan_folder, sort_folders,
+                               sort_items)
 from mosaicplayer.playlist import GIF, IMAGE, VIDEO, step_in_queue
 from mosaicplayer.thumbs import FAILED, ThumbCache, file_key
 
@@ -114,12 +115,16 @@ def test_filters():
     assert [i.name for i in filter_items(items, since=40.0)] == ["Holiday.mp4", "work.gif"]
 
 
-def test_recent_windows():
-    now = time.mktime((2026, 12, 10, 15, 30, 0, 0, 0, -1))
-    assert recent_since("today", now) == time.mktime((2026, 12, 10, 0, 0, 0, 0, 0, -1))
-    assert recent_since("7d", now) == now - 7 * 86400
-    assert recent_since("30d", now) == now - 30 * 86400
-    assert recent_since("all", now) is None
+def test_folders_sort_with_the_files():
+    def folder(name, modified):
+        return FileItem("/x/" + name, name, "folder", 0, modified, modified)
+    folders = [folder("b", 30.0), folder("a10", 10.0), folder("a2", 20.0)]
+    assert [f.name for f in sort_folders(folders, "name")] == ["a2", "a10", "b"]
+    assert [f.name for f in sort_folders(folders, "name", True)] == ["b", "a10", "a2"]
+    assert [f.name for f in sort_folders(folders, "modified")] == ["a10", "a2", "b"]
+    assert [f.name for f in sort_folders(folders, "modified", True)] == ["b", "a2", "a10"]
+    # Size or duration mean nothing for a folder: name order either way.
+    assert [f.name for f in sort_folders(folders, "duration", True)] == ["a2", "a10", "b"]
 
 
 # --- Play folder in a tile: the queue ------------------------------------------

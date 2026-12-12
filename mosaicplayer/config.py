@@ -34,7 +34,6 @@ CHOICES = {
     "enhance_preset": {"off", "standard", "sharp"},
     "library_kind": {"all", "video", "gif", "image"},
     "library_sort": {"name", "modified", "created", "size", "type", "duration", "resolution"},
-    "library_recent": {"today", "7d", "30d", "all"},
     "library_playlist_sort": {"playlist", "name", "modified", "created", "size", "type",
                               "duration", "resolution"},
 }
@@ -209,8 +208,6 @@ class Config:
     library_kind: str = "all"
     library_sort: str = "name"
     library_sort_desc: bool = False
-    library_recent_on: bool = False
-    library_recent: str = "7d"
     library_subfolders: bool = False
     library_thumb: int = 100  # two columns in the default width
     library_hidden_columns: list = field(default_factory=lambda: ["created"])
@@ -238,6 +235,12 @@ class Config:
     library_playlist_sort: str = "playlist"
     library_playlist_desc: bool = False
     library_tag_filter: list = field(default_factory=list)
+    # A second library pane under the first (its own folder, view and sort),
+    # to drag files between two folders.
+    library_split: bool = False
+    library_split_vertical: bool = False  # side by side unless a pane was dragged above/below
+    library_pane2_first: bool = False  # the second pane dragged to the left (or top)
+    library_pane2: dict = field(default_factory=dict)
     thumb_cache_mb: int = 1024
 
     def __post_init__(self):
@@ -376,6 +379,8 @@ def _coerce(raw, default):
         return int(float(raw))
     if isinstance(default, float):
         return float(raw)
+    if isinstance(default, dict):
+        return dict(raw) if isinstance(raw, dict) else {}
     if isinstance(default, list):
         if raw is None:
             return []

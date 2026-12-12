@@ -16,6 +16,7 @@ import sys
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 
+import shiboken6
 from PySide6.QtCore import (QAbstractTableModel, QEvent, QFileSystemWatcher, QMimeData,
                             QModelIndex, QObject, QPoint, QPointF, QRectF, QSize, Qt, QTimer, QUrl,
                             Signal)
@@ -23,16 +24,16 @@ from PySide6.QtGui import (QColor, QIcon, QFont, QFontMetrics, QKeySequence, QPa
                            QLinearGradient, QPen, QPixmap)
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox,
                                QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel,
-                               QLineEdit, QListView, QMenu, QSlider, QSplitter, QStackedWidget,
+                               QFrame, QLineEdit, QListView, QMenu, QSlider, QSplitter, QStackedWidget,
                                QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTableView, QToolButton, QToolTip,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from . import details, library, librarydb, tagui, theme
 from .config import Config
 from .librarydb import MANUAL, SMART
-from .library import (KIND_BADGES, KIND_FILTERS, KIND_LABELS, PROBED_FIELDS, RECENT_WINDOWS,
+from .library import (KIND_BADGES, KIND_FILTERS, KIND_LABELS, PROBED_FIELDS,
                       SORT_FIELDS, FOLDER, FileItem)
-from .playlist import GIF, IMAGE, VIDEO, media_kind, natural_key
+from .playlist import GIF, IMAGE, VIDEO, media_kind
 from .thumbs import STRIP_N, ThumbService, file_key
 
 log = logging.getLogger(__name__)
@@ -48,11 +49,12 @@ PREFETCH_MS = 250  # how often the background asks for more off-screen thumbnail
 PREFETCH_BATCH = 8  # and how many at a time
 HISTORY = 50  # folders the mouse's Back button can go back through
 WATCH_LIMIT = 200  # folders watched for changes at once (subfolder mode)
-RECENT = "::recent"  # the tree's Recent entry
+THIS_PC = "::thispc"  # the tree's This PC heading: your usual folders and the drives
 PLAYLIST = "::playlist:"  # + id: a playlist in the tree (R22)
 TAG = "::tag:"  # + id: a tag in the tree
 GROUP = "::group:"  # the Playlists and Tags headings
 ITEMS_MIME = "application/x-diva-playlist-items"  # a drag inside a manual playlist
+SOURCE_MIME = "application/x-diva-library-pane"  # the pane a drag started in
 ROLE_PATH = Qt.UserRole + 1
 ROLE_KIND = Qt.UserRole + 3  # a playlist's kind (manual or smart)
 ROLE_GROUP = Qt.UserRole + 4  # a heading (Favorites, Playlists, Tags, Folders)
@@ -112,6 +114,8 @@ class FileListModel(QAbstractTableModel):
         self.tag_text: dict[str, str] = {}  # path key -> "tag, tag" (the Tags column)
         self.tag_keys: set[str] | None = None  # the tag filter: only these paths
         self.accepts_drops = False  # a manual playlist view
+        self.drop_folder: str | None = None  # the folder shown: files dropped here move in
+        self.folders_in_order = False  # This PC: the folders keep the order given
         self.reorder_enabled = False  # ... in its own order, unfiltered
         service.thumb_ready.connect(self._on_thumb)
         service.info_ready.connect(self._on_info)
@@ -160,12 +164,14 @@ class FileListModel(QAbstractTableModel):
             column = COLUMNS.index("tags")
             self.dataChanged.emit(self.index(0, column), self.index(len(self.rows) - 1, column))
 
-    def set_folders(self, paths: list[str]):
-        """The location's subfolders, shown first like a directory."""
-        if sorted(paths) == sorted(f.path for f in self.folders):
+    def set_folders(self, entries: list):
+        """The location's subfolders, shown first like a directory: paths, or
+        (path, modified, created) to sort them by date too."""
+        entries = [(e, 0.0, 0.0) if isinstance(e, str) else tuple(e) for e in entries]
+        if sorted(entries) == sorted((f.path, f.modified, f.created) for f in self.folders):
             return  # listed again, unchanged: leave the views alone
-        self.folders = [FileItem(p, os.path.basename(p.rstrip("\\/")) or p, FOLDER, 0, 0.0, 0.0)
-                        for p in sorted(paths, key=lambda p: natural_key(os.path.basename(p)))]
+        self.folders = [FileItem(p, os.path.basename(p.rstrip("\\/")) or p, FOLDER, 0, m, c)
+                        for p, m, c in entries]
         for f in self.folders:
             self.keys[f.path] = "dir:" + _key(f.path)
         self.apply()
@@ -186,7 +192,10 @@ class FileListModel(QAbstractTableModel):
         # Selections and the current item follow their files to their new rows.
         old = self.persistentIndexList()
         paths = [self.rows[i.row()].path if 0 <= i.row() < len(self.rows) else None for i in old]
-        self.rows = folders + library.sort_items(rows, self.sort_field, self.descending)
+        if not self.folders_in_order:
+            folders = library.sort_folders(folders, self.sort_field, self.descending)
+        self.rows = (folders
+                     + library.sort_items(rows, self.sort_field, self.descending))
         self._row_of = {self.keys[i.path]: n for n, i in enumerate(self.rows)}
         new = []
         for path, index in zip(paths, old):
@@ -199,7 +208,7 @@ class FileListModel(QAbstractTableModel):
         """Shown files still without the details the current sort needs."""
         if self.sort_field not in PROBED_FIELDS:
             return 0
-        return sum(1 for i in self.rows if self._missing_info(i))
+        return sum(1 for i in self.rows if i.kind != FOLDER and self._missing_info(i))
 
     def _missing_info(self, item: FileItem) -> bool:
         return item.width is None and not item.missing and self.keys[item.path] not in self._no_info
@@ -436,7 +445,8 @@ class FileListModel(QAbstractTableModel):
 
     def flags(self, index):
         if not index.isValid():
-            return Qt.ItemIsDropEnabled if self.accepts_drops else Qt.NoItemFlags
+            return (Qt.ItemIsDropEnabled if self.accepts_drops or self.drop_folder
+                    else Qt.NoItemFlags)
         flags = Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsDragEnabled
         item = self.item(index.row())
         if self.accepts_drops or (item is not None and item.kind == FOLDER):
@@ -456,6 +466,7 @@ class FileListModel(QAbstractTableModel):
                     ids.append(str(item.item_id))
         data = QMimeData()
         data.setUrls([QUrl.fromLocalFile(p) for p in paths])
+        data.setData(SOURCE_MIME, str(id(self)).encode())  # which pane it came from
         if ids:
             data.setData(ITEMS_MIME, ",".join(ids).encode())
         return data
@@ -467,12 +478,17 @@ class FileListModel(QAbstractTableModel):
         return Qt.CopyAction | Qt.MoveAction
 
     def _drop_folder(self, data, row, parent) -> str | None:
-        """The folder a drop lands on, if it is one and the drop holds files."""
-        target = parent.row() if parent.isValid() else row
-        item = self.item(target) if target >= 0 else None
-        if item is None or item.kind != FOLDER or not data.hasUrls():
+        """The folder a drop lands on, if the drop holds files: a folder cell, or
+        (files dragged from somewhere else, like the other pane) the folder shown."""
+        if not data.hasUrls():
             return None
-        return item.path
+        item = self.item(parent.row()) if parent.isValid() else None
+        if item is not None and item.kind == FOLDER:
+            return item.path
+        if (self.drop_folder and not self.accepts_drops
+                and bytes(data.data(SOURCE_MIME)).decode() != str(id(self))):
+            return self.drop_folder
+        return None
 
     def _files_for(self, data, folder: str) -> list[str]:
         """The dropped files that can move into ``folder`` (not already there)."""
@@ -498,9 +514,8 @@ class FileListModel(QAbstractTableModel):
             return False
         folder = self._drop_folder(data, row, parent)
         if folder is not None:
-            # Ctrl held while dropping: copy instead of move (as in Explorer).
-            copy = bool(QApplication.keyboardModifiers() & Qt.ControlModifier)
-            self.move_to_folder.emit(self._files_for(data, folder), folder, copy)
+            paths = self._files_for(data, folder)
+            self.move_to_folder.emit(paths, folder, drop_copies(paths, folder))
             return False  # the files move on disk; the library relists by itself
         if data.hasFormat(ITEMS_MIME):
             ids = [int(x) for x in bytes(data.data(ITEMS_MIME)).decode().split(",") if x]
@@ -870,7 +885,7 @@ class _Lister(QObject):
         def work():
             # Every subfolder, like a directory (also empty ones: files can be
             # dragged into them).
-            self.children.emit(folder, library.subfolders(folder))
+            self.children.emit(folder, library.subfolder_entries(folder))
         self._pool.submit(_logged(work))
 
     def shutdown(self):
@@ -906,6 +921,77 @@ def _ref(location) -> tuple[str, int] | None:
 
 def _is_folder(path) -> bool:
     return bool(path) and not str(path).startswith("::")
+
+
+def drop_copies(paths: list[str], folder: str) -> bool:
+    """Whether a drop copies (True) or moves, as in Explorer: Ctrl copies, Shift
+    moves; otherwise files move within a drive and are copied to another one."""
+    mods = QApplication.keyboardModifiers()
+    if mods & Qt.ControlModifier:
+        return True
+    if mods & Qt.ShiftModifier:
+        return False
+
+    def drive(p):
+        return os.path.splitdrive(os.path.abspath(p))[0].casefold()
+    return any(drive(p) != drive(folder) for p in paths)
+
+
+def this_pc_folders() -> list[str]:
+    """This PC: Desktop, Downloads, Videos, Pictures, then every drive."""
+    from PySide6.QtCore import QStandardPaths as SP
+    out, seen = [], set()
+    for kind in (SP.DesktopLocation, SP.DownloadLocation, SP.MoviesLocation,
+                 SP.PicturesLocation):
+        path = SP.writableLocation(kind)
+        if path and os.path.isdir(path) and os.path.normcase(path) not in seen:
+            seen.add(os.path.normcase(path))
+            out.append(os.path.normpath(path))
+    drives = os.listdrives() if hasattr(os, "listdrives") else (
+        [] if sys.platform == "win32" else ["/"])
+    return out + list(drives)
+
+
+# Settings each library pane keeps for itself; the second pane's are saved in
+# Config.library_pane2 (the rest, like favourites, is shared).
+PANE_STATE = ("library_folder", "library_view", "library_kind", "library_sort",
+              "library_sort_desc", "library_subfolders", "library_thumb", "library_tree_open",
+              "library_tree_width", "library_playlist_sort", "library_playlist_desc",
+              "library_tag_filter", "library_column_widths", "library_column_order",
+              "library_hidden_columns")
+
+
+class _PaneConfig:
+    """The settings as the second pane sees them: its own place, view and sort;
+    everything else is the app's ``Config``."""
+
+    def __init__(self, base):
+        from .config import _valid
+        own = {k: getattr(base, k) for k in PANE_STATE}
+        own["library_folder"] = THIS_PC
+        for k, raw in (base.library_pane2 or {}).items():
+            if k in own:
+                value = _valid(k, raw, own[k])
+                if value is not None:
+                    own[k] = value
+        object.__setattr__(self, "_base", base)
+        object.__setattr__(self, "_own", own)
+
+    def __getattr__(self, name):
+        own = object.__getattribute__(self, "_own")
+        if name in own:
+            return own[name]
+        return getattr(object.__getattribute__(self, "_base"), name)
+
+    def __setattr__(self, name, value):
+        if name in self._own:
+            self._own[name] = value
+        else:
+            setattr(self._base, name, value)
+
+    def save(self):
+        self._base.library_pane2 = dict(self._own)
+        self._base.save()
 
 
 def _star_rect(row: QRectF) -> QRectF:
@@ -1019,7 +1105,7 @@ class _Tree(QTreeWidget):
             return None
         if _ref(location) is None:
             # A folder: dropped files move into it (Ctrl: copy).
-            return location if location != RECENT and os.path.isdir(location) else None
+            return location if os.path.isdir(location) else None
         if location.startswith(PLAYLIST) and item.data(0, ROLE_KIND) != MANUAL:
             return None  # a smart playlist follows its rule
         return location
@@ -1122,6 +1208,46 @@ class _Keys(QObject):
         return False
 
 
+class _PaneGrab(QObject):
+    """Dragging a pane's "Library" title moves the pane (when there are two):
+    let go near an edge of the library and it sits there."""
+
+    def __init__(self, sidebar):
+        super().__init__(sidebar)
+        self.sidebar = sidebar
+        self.start = None
+        self.dragging = False
+
+    MOUSE = (QEvent.MouseButtonPress, QEvent.MouseMove, QEvent.MouseButtonRelease)
+
+    def eventFilter(self, obj, event):
+        t = event.type()
+        if t not in self.MOUSE:
+            return False  # (also while the window closes and a pane is already gone)
+        host = self.sidebar.host
+        if not shiboken6.isValid(host) or host.pane is None or not shiboken6.isValid(host.pane) \
+                or host.pane.isHidden():
+            return False
+        if t == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
+            self.start, self.dragging = event.globalPosition().toPoint(), False
+            obj.setCursor(Qt.ClosedHandCursor)
+            return True
+        if t == QEvent.MouseMove and self.start is not None:
+            at = event.globalPosition().toPoint()
+            if (at - self.start).manhattanLength() >= QApplication.startDragDistance():
+                self.dragging = True
+            if self.dragging:
+                host.show_drop_zone(at)
+            return True
+        if t == QEvent.MouseButtonRelease and self.start is not None:
+            if self.dragging:
+                host.drop_pane(event.globalPosition().toPoint(), self.sidebar)
+            self.start, self.dragging = None, False
+            obj.setCursor(Qt.OpenHandCursor)
+            return True
+        return False
+
+
 class _Buttons(QObject):
     """Mouse Back/Forward move between the folders shown; a middle click on a file
     or folder shows its facts in a small card."""
@@ -1159,9 +1285,20 @@ class Sidebar(QWidget):
     move_to_folder_requested = Signal(list, str, bool)  # files dropped on a folder
     manage_destinations_requested = Signal()
     current_changed = Signal(object)  # the FileItem now current (None: none), for Browse
+    close_requested = Signal()  # the second pane's ✕
+    width_wanted = Signal(int)  # the library would like this width (panes side by side)
+    # Forwarded from the second pane, so the window hears both the same way.
+    FORWARDED = ("add_requested", "play_folder_requested", "remove_from_wall_requested",
+                 "delete_requested", "send_requested", "move_to_folder_requested",
+                 "manage_destinations_requested", "current_changed")
 
-    def __init__(self, config: Config, parent=None, service: ThumbService | None = None):
+    def __init__(self, config: Config, parent=None, service: ThumbService | None = None,
+                 secondary=False):
         super().__init__(parent)
+        self.secondary = secondary  # the second pane (opened with the split button)
+        self.pane: Sidebar | None = None  # the second pane, once opened
+        self.host = self  # the first pane, which arranges both (set on the second)
+        self._width_alone: int | None = None  # the library's width before panes sat side by side
         self.setObjectName("library")
         self.setAttribute(Qt.WA_StyledBackground)
         self.setStyleSheet(STYLE)
@@ -1178,7 +1315,7 @@ class Sidebar(QWidget):
         self.lister.samples.connect(self.model.set_samples)
         self.model.samples_wanted.connect(self.lister.folder_samples)
         self.lister.watched.connect(self._on_watched)
-        self.location: str | None = None  # a folder, RECENT, or None
+        self.location: str | None = None  # a folder, THIS_PC, a playlist or tag, or None
         self.complete = True
         self.on_wall: set[str] = set()  # normcased paths shown in tiles
         self.disk_delete = False  # Settings: "Enable delete-from-disk commands"
@@ -1209,21 +1346,36 @@ class Sidebar(QWidget):
         self._load_tree()
         self._apply_view()
         target = self.cfg.library_folder
-        if target == RECENT or (target and os.path.isdir(target)):
+        if target and os.path.isdir(target):
             self.show_location(target)
-        elif self._roots():
-            self.show_location(self._roots()[0])
+        elif _ref(target) is None:
+            self.show_location(THIS_PC)  # (a playlist or tag is shown once the database is set)
+        if not secondary and self.cfg.library_split:
+            self.set_split(True)
 
     # --- layout ---
 
     def _build(self):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
+        # The panes, one above the other (the second opens with the split button).
+        self.panes = QSplitter(Qt.Vertical)
+        self.panes.setChildrenCollapsible(False)
+        self.panes.setHandleWidth(3)
+        self.panes.setStyleSheet(f"QSplitter::handle {{ background: {theme.BORDER}; }}")
+        outer.addWidget(self.panes)
+        # Where a dragged pane would go, shown while dragging (a child of the
+        # Sidebar: a splitter would take any child as a pane).
+        self.drop_zone = QFrame(self)
+        self.drop_zone.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.drop_zone.setStyleSheet("background: rgba(76,141,255,0.22); "
+                                     "border: 2px solid rgb(76,141,255); border-radius: 6px;")
+        self.drop_zone.hide()
         # Two columns: the folder tree (full height) and the files.
         self.split = QSplitter(Qt.Horizontal)
         self.split.setChildrenCollapsible(False)
         self.split.setHandleWidth(1)
-        outer.addWidget(self.split)
+        self.panes.addWidget(self.split)
 
         self.tree_panel = QWidget(objectName="treepanel")
         self.tree_panel.setAttribute(Qt.WA_StyledBackground)
@@ -1245,8 +1397,11 @@ class Sidebar(QWidget):
         column.setSpacing(8)
 
         head = QHBoxLayout()
-        title = QLabel("Library", objectName="title")
-        head.addWidget(title)
+        self.title = QLabel("Library", objectName="title")
+        # With two panes, drag a pane by its title to an edge of the other.
+        self._grab = _PaneGrab(self)
+        self.title.installEventFilter(self._grab)
+        head.addWidget(self.title)
         head.addStretch(1)
         self.open_button = self.add_folder_button  # (in the tree column's header)
         self.view_buttons = QButtonGroup(self)
@@ -1258,6 +1413,14 @@ class Sidebar(QWidget):
             b.clicked.connect(lambda _=False, v=view: self.set_view(v))
             head.addWidget(b)
         self.view_buttons.setExclusive(True)
+        if self.secondary:
+            self.split_button = _tool("Close this pane", "Close pane", icon="x")
+            self.split_button.clicked.connect(self.close_requested)
+        else:
+            self.split_button = _tool("Second pane", "Second pane", checkable=True,
+                                      icon="split")
+            self.split_button.clicked.connect(self.set_split)
+        head.addWidget(self.split_button)
         column.addLayout(head)
 
         self.tree = _Tree()
@@ -1315,18 +1478,9 @@ class Sidebar(QWidget):
         self.order_button = _tool("↑", "Ascending", icon="sort-up")
         self.order_button.clicked.connect(lambda: self.set_sort(self.cfg.library_sort,
                                                                 not self.cfg.library_sort_desc))
-        self.recent_button = _tool("Recent", "", checkable=True)
-        self.recent_button.clicked.connect(self.toggle_recent)
-        self.recent_box = QComboBox()
-        for key, label in RECENT_WINDOWS.items():
-            self.recent_box.addItem(label, key)
-        self.recent_box.activated.connect(lambda _i: self.set_recent_window(
-            self.recent_box.currentData()))
         sorting.addWidget(QLabel("Sort"))
         sorting.addWidget(self.sort_box, 1)
         sorting.addWidget(self.order_button)
-        sorting.addWidget(self.recent_button)
-        sorting.addWidget(self.recent_box)
         files_col.addLayout(sorting)
 
         options = QHBoxLayout()
@@ -1450,17 +1604,12 @@ class Sidebar(QWidget):
                                              theme.TEXT))
         self.order_button.setToolTip("Descending" if c.library_sort_desc else "Ascending")
         self._sync_sort_box()
-        recent = c.library_recent_on or self.location == RECENT
-        self.recent_button.setChecked(recent)
-        self.recent_button.setEnabled(self.location != RECENT)
-        self.recent_box.setVisible(recent)
-        self.recent_box.setCurrentIndex(self.recent_box.findData(c.library_recent))
-        self.sort_box.setEnabled(not recent)
-        self.order_button.setEnabled(not recent)
         self.subfolders.blockSignals(True)
         self.subfolders.setChecked(c.library_subfolders)
         self.subfolders.blockSignals(False)
-        self.subfolders.setEnabled(self.location != RECENT and _ref(self.location) is None)
+        self.subfolders.setEnabled(_is_folder(self.location) and _ref(self.location) is None)
+        if not self.secondary:
+            self.split_button.setChecked(self.pane is not None and not self.pane.isHidden())
         self.size_slider.blockSignals(True)
         self.size_slider.setValue(c.library_thumb)
         self.size_slider.blockSignals(False)
@@ -1492,10 +1641,8 @@ class Sidebar(QWidget):
         self._configure_model()
 
     def _sort(self):
-        """(field, descending) in effect: Recent always sorts newest first; a
-        manual playlist has its own sort (its order, unless you choose another)."""
-        if self.cfg.library_recent_on or self.location == RECENT:
-            return "modified", True
+        """(field, descending) in effect: a manual playlist has its own sort (its
+        order, unless you choose another)."""
         if self._manual_view():
             return self.cfg.library_playlist_sort, self.cfg.library_playlist_desc
         return self.cfg.library_sort, self.cfg.library_sort_desc
@@ -1523,12 +1670,12 @@ class Sidebar(QWidget):
 
     def _configure_model(self):
         field, desc = self._sort()
-        recent = self.cfg.library_recent_on or self.location == RECENT
-        since = library.recent_since(self.cfg.library_recent) if recent else None
         manual = self._manual_view()
         self.model.accepts_drops = manual
+        self.model.drop_folder = self.location if os.path.isdir(self.location or "") else None
+        self.model.folders_in_order = self.location == THIS_PC  # Desktop… first, then drives
         # Dragging reorders only what you see in the playlist's own order, unfiltered.
-        self.model.reorder_enabled = (manual and field == "playlist" and not desc and not recent
+        self.model.reorder_enabled = (manual and field == "playlist" and not desc
                                       and self.cfg.library_kind == "all"
                                       and not self.search.text().strip()
                                       and self._tag_keys is None)
@@ -1536,7 +1683,7 @@ class Sidebar(QWidget):
             # Drops land on folders (move the files there) or in a manual playlist.
             view.setDragDropMode(QAbstractItemView.DragDrop)
             view.setDropIndicatorShown(True)
-        self.model.configure(field, desc, self.cfg.library_kind, self.search.text(), since,
+        self.model.configure(field, desc, self.cfg.library_kind, self.search.text(), None,
                              self._tag_keys)
 
     def _changed(self):
@@ -1558,22 +1705,13 @@ class Sidebar(QWidget):
             return
         else:
             self.cfg.library_sort, self.cfg.library_sort_desc = field, descending
-        self.cfg.library_recent_on = False
         self._changed()
 
     def _header_sort(self, field: str, descending: bool):
-        if self.location == RECENT or field not in SORT_FIELDS:
-            self._apply_view()  # Recent keeps its order; put the indicator back
+        if field not in SORT_FIELDS:
+            self._apply_view()  # (the Tags column doesn't sort): put the indicator back
             return
         self.set_sort(field, descending)
-
-    def toggle_recent(self, on: bool):
-        self.cfg.library_recent_on = on
-        self._changed()
-
-    def set_recent_window(self, window: str):
-        self.cfg.library_recent = window
-        self._changed()
 
     def set_subfolders(self, on: bool):
         self.cfg.library_subfolders = on
@@ -1734,10 +1872,6 @@ class Sidebar(QWidget):
         if not pinned:
             self._hint(group, "Star a folder to add it")
         group.setExpanded(True)
-        recent = QTreeWidgetItem(["Recent"])
-        recent.setData(0, ROLE_PATH, RECENT)
-        recent.setIcon(0, theme.icon("clock"))
-        self.tree.addTopLevelItem(recent)
         if self.db is not None:
             self._db_tree()
         self._this_pc()
@@ -1754,19 +1888,10 @@ class Sidebar(QWidget):
 
     def _this_pc(self):
         """Your usual folders and every drive, to browse to any folder."""
-        group = self._group("This PC")
-        from PySide6.QtCore import QStandardPaths as SP
-        seen = set()
-        for kind in (SP.DesktopLocation, SP.DownloadLocation, SP.MoviesLocation,
-                     SP.PicturesLocation):
-            path = SP.writableLocation(kind)
-            if path and os.path.isdir(path) and os.path.normcase(path) not in seen:
-                seen.add(os.path.normcase(path))
-                group.addChild(self._folder_item(os.path.normpath(path)))
-        drives = os.listdrives() if hasattr(os, "listdrives") else (
-            [] if sys.platform == "win32" else ["/"])
-        for drive in drives:
-            group.addChild(self._folder_item(drive))
+        group = self._group("This PC", path=THIS_PC)
+        group.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)  # click: all of them as folders
+        for path in this_pc_folders():
+            group.addChild(self._folder_item(path))
         group.setExpanded(True)
 
     def _db_tree(self):
@@ -1807,7 +1932,7 @@ class Sidebar(QWidget):
 
     def _expanded(self, item: QTreeWidgetItem):
         path = item.data(0, ROLE_PATH)
-        if (not path or path == RECENT or path.startswith("::")
+        if (not path or path.startswith("::")
                 or item.data(0, Qt.UserRole + 2)):
             return
         item.setData(0, Qt.UserRole + 2, True)  # loaded (or loading)
@@ -1818,7 +1943,7 @@ class Sidebar(QWidget):
             self.model.set_folders(children)
         for item in self._items_for(folder):
             item.takeChildren()
-            for path in children:
+            for path, *_times in children:
                 item.addChild(self._folder_item(path))
             if not children:
                 item.setChildIndicatorPolicy(QTreeWidgetItem.DontShowIndicator)
@@ -1841,7 +1966,7 @@ class Sidebar(QWidget):
             self.show_location(path, from_tree=True)
 
     def show_location(self, path: str, from_tree=False):
-        """Show a folder (or RECENT) in the file pane."""
+        """Show a folder (or This PC, a playlist or a tag) in the file pane."""
         if path != self.location and self.location is not None and not self._navigating:
             self._back.append(self.location)
             del self._back[:-HISTORY]
@@ -1850,10 +1975,14 @@ class Sidebar(QWidget):
         self.cfg.library_folder = path
         self._save.start()
         if not from_tree:
-            for item in self._items_for(path)[:1]:
-                self.tree.blockSignals(True)
-                self.tree.setCurrentItem(item)
-                self.tree.blockSignals(False)
+            items = self._items_for(path)
+            self.tree.blockSignals(True)
+            if items:
+                self.tree.setCurrentItem(items[0])
+            else:  # a folder not in the tree: nothing there is "where we are"
+                self.tree.setCurrentItem(None)
+                self.tree.clearSelection()
+            self.tree.blockSignals(False)
         self._apply_view()
         self._list()
 
@@ -1867,7 +1996,7 @@ class Sidebar(QWidget):
     def _step(self, source: list, other: list):
         while source:
             path = source.pop()
-            if path == RECENT or _ref(path) is not None or os.path.isdir(path):
+            if path == THIS_PC or _ref(path) is not None or os.path.isdir(path):
                 if self.location is not None:
                     other.append(self.location)
                 self._navigating = True
@@ -1910,6 +2039,8 @@ class Sidebar(QWidget):
             self.grid.scrollToTop()
             self.table.scrollToTop()
         ref = _ref(self.location)
+        if ref is not None or self.location == THIS_PC:
+            self.model.folders = []  # (a playlist or tag shows only its files)
         if ref is not None:
             if self.db is None:
                 self.model.set_items([])
@@ -1921,17 +2052,18 @@ class Sidebar(QWidget):
             self.status.setText("Listing…")
             self._listing_gen = self.lister.list_items(load)
             return
-        if self.location == RECENT:
-            folders, recursive = self._roots(), True
-        else:
-            folders, recursive = [self.location], self.cfg.library_subfolders
+        if self.location == THIS_PC:
+            # No files: your usual folders and the drives, as folders.
+            self._listing_gen = self.lister.list([], False)  # (drops stale listings)
+            self.model.set_folders(this_pc_folders())
+            return
+        folders, recursive = [self.location], self.cfg.library_subfolders
         self._keep_selection = self.selected_paths() if keep else []
         self.status.setText("Listing…")
         if not keep:
             self.model.folders = []
         self._listing_gen = self.lister.list(folders, recursive)
-        if self.location != RECENT:
-            self.lister.subfolders(self.location)  # shown first in the grid
+        self.lister.subfolders(self.location)  # shown first in the grid
 
     def _prefetch_step(self):
         """Queue the next few off-screen thumbnails, going on from what's in view
@@ -1990,13 +2122,13 @@ class Sidebar(QWidget):
         current = self._watcher.directories()
         if current:
             self._watcher.removePaths(current)
-        if self.location != RECENT and folders:
+        if folders:
             self._watcher.addPaths(list(folders))
 
     def ask_folder(self):
         folder = QFileDialog.getExistingDirectory(self, "Add a folder to the library",
-                                                  self.location if self.location not in
-                                                  (None, RECENT) else os.path.expanduser("~"))
+                                                  self.location if _is_folder(self.location)
+                                                  else os.path.expanduser("~"))
         if folder:
             self.add_root(folder)
 
@@ -2074,10 +2206,9 @@ class Sidebar(QWidget):
         self._refresh_tag_filter()
         ref = _ref(self.location)
         if ref is not None and not self._ref_exists(ref):
-            self.location = None  # deleted: show the first folder instead
+            self.location = None  # deleted: show This PC instead
             self._load_tree()
-            roots = self._roots()
-            self.show_location(roots[0] if roots else RECENT)
+            self.show_location(THIS_PC)
             return
         self._load_tree()
         self._apply_view()
@@ -2135,8 +2266,8 @@ class Sidebar(QWidget):
             paths = [p for p in paths if os.path.isfile(p)
                      and os.path.normcase(os.path.dirname(os.path.abspath(p))) != key]
             if paths:
-                copy = bool(QApplication.keyboardModifiers() & Qt.ControlModifier)
-                self.move_to_folder_requested.emit(paths, location, copy)
+                self.move_to_folder_requested.emit(paths, location,
+                                                   drop_copies(paths, location))
             return
         if self.tagging is None:
             return
@@ -2212,18 +2343,135 @@ class Sidebar(QWidget):
         self.delegate.on_wall = self.name_delegate.on_wall = self.on_wall
         self.grid.viewport().update()
         self.table.viewport().update()
+        if self.pane is not None:
+            self.pane.set_open_paths(paths)
 
     def set_disk_delete(self, on: bool):
         self.disk_delete = on
+        if self.pane is not None:
+            self.pane.set_disk_delete(on)
 
     def set_destinations(self, items: list[tuple[str, str]]):
         self.destinations = list(items)
+        if self.pane is not None:
+            self.pane.set_destinations(items)
+
+    @property
+    def ring_handler(self):
+        return self._ring_handler
+
+    @ring_handler.setter
+    def ring_handler(self, handler):
+        self._ring_handler = handler
+        if getattr(self, "pane", None) is not None:
+            self.pane.ring_handler = handler
+
+    def set_split(self, on: bool):
+        """Open (or close) a second library pane under this one, with its own
+        folder: drag files between the two to move them (Ctrl: copy)."""
+        was_open = self.pane is not None and not self.pane.isHidden()
+        if on and self.pane is None:
+            pane = Sidebar(_PaneConfig(self.cfg), self, service=self.service, secondary=True)
+            pane.host = self
+            for name in self.FORWARDED:
+                getattr(pane, name).connect(getattr(self, name))
+            pane.close_requested.connect(lambda: self.set_split(False))
+            pane.ring_handler = self.ring_handler
+            pane.set_disk_delete(self.disk_delete)
+            pane.set_destinations(self.destinations)
+            pane.on_wall = self.on_wall
+            pane.delegate.on_wall = pane.name_delegate.on_wall = self.on_wall
+            if self.tagging is not None:
+                pane.set_tagging(self.tagging)
+            self.pane = pane
+            self.panes.addWidget(pane)
+            self.arrange_panes(self.cfg.library_split_vertical, self.cfg.library_pane2_first,
+                               save=False)
+        if self.pane is not None:
+            self.pane.setVisible(on)
+        if bool(on) != was_open and not self.panes.orientation() == Qt.Vertical:
+            self._side_by_side_width(bool(on))
+        for title in (self.title, self.pane.title if self.pane else None):
+            if title is not None:
+                title.setCursor(Qt.OpenHandCursor if on else Qt.ArrowCursor)
+                title.setToolTip("Drag to move the pane" if on else "")
+        if self.cfg.library_split != bool(on):
+            self.cfg.library_split = bool(on)
+            self._save.start()
+        self.split_button.setChecked(bool(on))
+
+    def _side_by_side_width(self, wide: bool):
+        """Two panes side by side need about twice the room: ask the window for
+        it, and give it back when they're one again."""
+        if wide:
+            self._width_alone = self.width()
+            self.width_wanted.emit(self.width() * 2)
+        elif self._width_alone:
+            self.width_wanted.emit(self._width_alone)
+            self._width_alone = None
+
+    def arrange_panes(self, vertical: bool, pane_first: bool, save=True):
+        """Side by side (or one above the other), the second pane first or last."""
+        if self.pane is None:
+            return
+        was_vertical = self.panes.orientation() == Qt.Vertical
+        self.panes.setOrientation(Qt.Vertical if vertical else Qt.Horizontal)
+        self.panes.insertWidget(0 if pane_first else 1, self.pane)
+        self.panes.setSizes([10_000, 10_000])
+        if save:
+            if was_vertical != vertical and not self.pane.isHidden():
+                self._side_by_side_width(not vertical)
+            self.cfg.library_split_vertical = vertical
+            self.cfg.library_pane2_first = pane_first
+            self._save.start()
+
+    def pane_edge(self, global_pos) -> str | None:
+        """The edge of the panes nearest the mouse (left, right, top, bottom), or
+        None when it's outside the library."""
+        p = self.panes.mapFromGlobal(global_pos)
+        r = self.panes.rect()
+        if self.pane is None or self.pane.isHidden() or not r.contains(p):
+            return None
+        x, y = p.x() / max(1, r.width()), p.y() / max(1, r.height())
+        return min((x, "left"), (1 - x, "right"), (y, "top"), (1 - y, "bottom"))[1]
+
+    def show_drop_zone(self, global_pos):
+        edge = self.pane_edge(global_pos)
+        if edge is None:
+            self.drop_zone.hide()
+            return
+        r = self.panes.geometry()
+        if edge in ("left", "right"):
+            r.setWidth(r.width() // 2)
+            if edge == "right":
+                r.moveLeft(self.panes.geometry().center().x())
+        else:
+            r.setHeight(r.height() // 2)
+            if edge == "bottom":
+                r.moveTop(self.panes.geometry().center().y())
+        self.drop_zone.setGeometry(r)
+        self.drop_zone.show()
+        self.drop_zone.raise_()
+
+    def drop_pane(self, global_pos, dragged):
+        """A pane dragged by its title was let go here: it goes to that edge."""
+        self.drop_zone.hide()
+        edge = self.pane_edge(global_pos)
+        if edge is None:
+            return
+        dragged_first = edge in ("left", "top")
+        self.arrange_panes(edge in ("top", "bottom"),
+                           dragged_first if dragged is self.pane else not dragged_first)
 
     def library_selection(self) -> list[str]:
         """Selected files when a file view has the keyboard focus (Ctrl+1…9 act on
         them then), else nothing."""
         view = self._view()
-        return self.selected_paths() if view.hasFocus() else []
+        if view.hasFocus():
+            return self.selected_paths()
+        if self.pane is not None and self.pane.isVisible():
+            return self.pane.library_selection()
+        return []
 
     def _send_menu(self, menu: QMenu, paths: list[str], copy: bool):
         sub = menu.addMenu("Copy to" if copy else "Move to")
@@ -2367,7 +2615,7 @@ class Sidebar(QWidget):
                 menu.addAction("Tag files with T, or right-click a file > Tags…").setEnabled(False)
             menu.exec(self.tree.viewport().mapToGlobal(pos))
             return
-        if path and path != RECENT:
+        if _is_folder(path):
             menu.addAction("Show here", lambda: self.show_location(path))
             pinned = path in self.cfg.library_pinned
             menu.addAction("Remove from Favorites" if pinned else "Add to Favorites",
@@ -2386,6 +2634,8 @@ class Sidebar(QWidget):
         parts = []
         if self.location is None:
             parts.append("No folder chosen")
+        elif self.location == THIS_PC:
+            parts.append("This PC")
         else:
             parts.append(f"{n} file{'s' * (n != 1)}")
             if not self.complete:
@@ -2399,7 +2649,10 @@ class Sidebar(QWidget):
         self._listing_gen += 1  # a listing still running must not reach the closed cache
         self._relist.stop()
         self.lister.shutdown()
-        self.service.shutdown()
+        if self.pane is not None:
+            self.pane.shutdown()
+        if not self.secondary:
+            self.service.shutdown()  # (shared with the second pane)
 
 
 LIST_ICON = QSize(44, 26)
