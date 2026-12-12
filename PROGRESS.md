@@ -2,6 +2,20 @@
 
 ## Status: 2.14 part 1 (your design requests) done (2026-12-11). Next: 2.14 part 2 (Details panel, collapsible right panel, chevrons), then 2.15.
 
+## After 2.14 part 1: your follow-ups, 2026-12-11
+- **Footer:** every button in one centred group (library, All: Loop | play/pause, mute, volume, level | Close all, maximize, full screen), with faint dividers between the groups.
+- **Library grid:** the type badge and the length show only while you point at a thumbnail. Subfolders that hold media show first, like a directory (folder icon; double-click or Enter opens it; right-click: Open, Add its videos to the wall, Favorites, Show in Explorer; dragging one onto the wall adds its media). "N files" and Add all count files only; Browse mode shows nothing for a folder.
+- **The wall starts empty:** closing the app clears the videos; "Reopen the last session's videos at start" is now off by default, and settings v8 turns it off once in existing settings (turn it back on in Settings if you want).
+- **My mistake, repaired:** removing a temporary test copy of the repo also deleted the contents of `testmedia\` through a folder link I had made inside it. That folder only holds synthetic clips made by `tools/make_testmedia.sh`; I regenerated it with the documented command (29 files). Nothing else was affected; I no longer link folders into temporary copies.
+
+| Check | Result |
+|---|---|
+| Footer: all buttons in one centred group, in order | Pass (GUI test, screenshot) |
+| Grid: badge and length only on hover; folders first, open on double-click, count files only | Pass (GUI test, screenshot) |
+| Wall starts empty; v7 settings turn "reopen" off once, a later choice is kept | Pass (unit test) |
+| App suite | Pass: 107 passed in 13:00, guard 0/0 (8:15 last run; to check whether that is the PC's load or the app) |
+| Unit tests | Pass: 204 passed, 2 skipped, 1 xfailed, 1 xpassed |
+
 ## Phase 2.14, part 1: your design requests, done 2026-12-11
 Built from your messages during R22 (listed under Requirements changes). The rest of 2.14 (the right-hand Details panel with Send to, hotkeys and recent moves; panel chevrons and Ctrl+I; resizing limits) is part 2.
 

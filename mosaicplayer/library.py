@@ -34,6 +34,9 @@ PROBED_FIELDS = frozenset({"duration", "resolution"})
 SCAN_LIMIT = 50_000  # files listed per scan; beyond that, a notice says so
 
 
+FOLDER = "folder"  # a subfolder shown in the file pane (2.14), not media
+
+
 @dataclass
 class FileItem:
     path: str

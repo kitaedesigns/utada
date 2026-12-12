@@ -20,6 +20,7 @@ PAD = 10
 BTN = 28.0
 SLIDER_W = 120.0
 PLAY = 32.0  # the round play/pause-all button in the middle
+GROUP_GAP = 22.0  # between the three groups (a faint divider sits in the middle)
 WIDEST_LEVEL = "100% (muted)"  # the readout's box fits this
 BACKGROUND = QColor(20, 20, 23)  # theme.PANEL
 EDGE = QColor(255, 255, 255, 20)
@@ -63,9 +64,8 @@ class Footer(QWidget):
         self.has_tiles = False  # "Clear all" is greyed out on an empty wall
         self.end_mode = hoverbar.LOOP
         self.setFixedHeight(HEIGHT)
-        # Never so narrow that the groups overlap.
-        self.setMinimumWidth(int(self._left_width() + self._centre_width()
-                                 + 2 * BTN + 4 + 2 * PAD + 32))
+        # Never so narrow that the controls overlap.
+        self.setMinimumWidth(int(self._group_width() + 2 * PAD))
         self.setMouseTracking(True)
         self.setAttribute(Qt.WA_OpaquePaintEvent)
         self._hot: str | None = None
@@ -82,31 +82,32 @@ class Footer(QWidget):
     def _mode_width(self) -> float:
         return BTN + QFontMetricsF(self._font()).horizontalAdvance("All: Loop") + 12
 
-    def _left_width(self) -> float:
-        return PAD + BTN + 8 + self._mode_width() + self._clear_width() + 12
-
     def _level_width(self) -> float:
         return QFontMetricsF(self._font()).horizontalAdvance(WIDEST_LEVEL) + 4
 
     def _centre_width(self) -> float:
         return PLAY + 14 + BTN + 4 + SLIDER_W + 6 + self._level_width()
 
+    def _group_width(self) -> float:
+        """Every control in one row: library, mode | play, volume | Close all, window."""
+        return (BTN + 8 + self._mode_width() + GROUP_GAP + self._centre_width() + GROUP_GAP
+                + self._clear_width() + 8 + BTN + 4 + BTN)
+
     def controls(self) -> dict[str, QRectF]:
-        """name -> rect: "library", "mode", "clear" (left); "play", "mute",
-        "volume" (the slider's hit area), "level" (readout) in the middle;
-        "maximize", "fullscreen" (right)."""
+        """name -> rect, all in one group in the bottom centre (2.14): "library",
+        "mode"; "play", "mute", "volume" (the slider's hit area), "level"
+        (readout); "clear", "maximize", "fullscreen"."""
         y = (HEIGHT - BTN) / 2
-        library = QRectF(PAD, y, BTN, BTN)
+        x = max(PAD, (self.width() - self._group_width()) / 2)
+        library = QRectF(x, y, BTN, BTN)
         mode = QRectF(library.right() + 8, y, self._mode_width(), BTN)
-        fullscreen = QRectF(self.width() - PAD - BTN, y, BTN, BTN)
-        maximize = QRectF(fullscreen.left() - 4 - BTN, y, BTN, BTN)
-        clear = QRectF(maximize.left() - 12 - self._clear_width(), y, self._clear_width(), BTN)
-        # The middle group sits in the centre, unless that would touch the left group.
-        x = max((self.width() - self._centre_width()) / 2, mode.right() + 16)
-        play = QRectF(x, (HEIGHT - PLAY) / 2, PLAY, PLAY)
+        play = QRectF(mode.right() + GROUP_GAP, (HEIGHT - PLAY) / 2, PLAY, PLAY)
         mute = QRectF(play.right() + 14, y, BTN, BTN)
         volume = QRectF(mute.right() + 4, y, SLIDER_W, BTN)
         level = QRectF(volume.right() + 6, y, self._level_width(), BTN)
+        clear = QRectF(level.right() + GROUP_GAP, y, self._clear_width(), BTN)
+        maximize = QRectF(clear.right() + 8, y, BTN, BTN)
+        fullscreen = QRectF(maximize.right() + 4, y, BTN, BTN)
         return {"library": library, "mode": mode, "clear": clear, "play": play, "mute": mute,
                 "volume": volume, "level": level, "maximize": maximize, "fullscreen": fullscreen}
 
@@ -168,6 +169,9 @@ class Footer(QWidget):
         p.fillRect(QRectF(0, 0, self.width(), 1), EDGE)
         p.setFont(self._font())
         c = self.controls()
+        for a, b in (("mode", "play"), ("level", "clear")):  # dividers between the groups
+            x = round((c[a].right() + c[b].left()) / 2) + 0.5
+            p.fillRect(QRectF(x, (HEIGHT - 16) / 2, 1, 16), EDGE)
         self._paint_play(p, c["play"])
         for name in ("library", "mute", "mode", "clear", "maximize", "fullscreen"):
             fill = (ACTIVE if self._is_active(name)

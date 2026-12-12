@@ -187,6 +187,14 @@ def test_v7_library_widens_by_the_folder_tree(isolated_settings):
     assert Config.load().library_width == 700
 
 
+def test_v8_the_wall_starts_empty(isolated_settings):
+    assert Config().restore_session is False
+    _store(restore_session=True, config_version=7)  # on from before: off once
+    assert Config.load().restore_session is False
+    _store(restore_session=True, config_version=8)  # turned on again since: kept
+    assert Config.load().restore_session is True
+
+
 def test_decoder_policy_picks_zero_copy_only_where_opengl_takes_it(monkeypatch):
     import pytest
     import sys

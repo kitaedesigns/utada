@@ -1343,8 +1343,9 @@ def test_library_adds_by_double_click_enter_and_drag(app, window, media):
     s, c = _library(app, window, media), window.canvas
     assert [os.path.basename(p) for p in s.shown_paths()] == \
         ["anim.gif", "clip 2.mp4", "clip 10.mp4", "still.jpg"]  # natural name order
-    # Double-click a thumbnail.
-    index = s.model.index(1, 0)
+    # Double-click a thumbnail (the "sub" folder shows first, like a directory).
+    assert s.model.rows[0].name == "sub" and s.model.rows[0].kind == "folder"
+    index = s.model.index(s.model.row_of_path(str(media / "clip 2.mp4")), 0)
     s.grid.scrollTo(index)
     point = s.grid.visualRect(index).center()
     vp = s.grid.viewport()
@@ -1362,7 +1363,7 @@ def test_library_adds_by_double_click_enter_and_drag(app, window, media):
     pump(app, 0.5)
     assert _names(c) == ["clip 2.mp4", "clip 10.mp4", "still.jpg"]
     # Drag: what the library puts on the drag, dropped on the wall.
-    mime = s.model.mimeData([s.model.index(0, 0)])
+    mime = s.model.mimeData([s.model.index(s.model.row_of_path(str(media / "anim.gif")), 0)])
     assert [u.toLocalFile() for u in mime.urls()] == [str(media / "anim.gif").replace("\\", "/")]
     _drop(window, [media / "anim.gif"], at=QPointF(window.sidebar.width() / 2, 200))
     pump(app, 0.3)
@@ -2673,13 +2674,13 @@ def test_footer_play_pauses_and_plays_every_tile(app, window, clips):
     assert _wait(app, lambda: len(c.tiles) == 3 and all(t.frames_drawn for t in c.tiles))
     assert _wait(app, lambda: f.playing)  # something plays: the button shows Pause
     play = f.controls()["play"]
-    # The play group sits in the middle of the footer, between the left and right groups.
+    # Every button in one row in the bottom centre, in this order.
     k = f.controls()
-    assert abs(play.left() - (f.width() - f._centre_width()) / 2) < 1 or (
-        play.left() > k["mode"].right())
-    assert k["volume"].left() > play.right()
-    # Close all at the bottom right, just before the window buttons.
-    assert k["level"].right() < k["clear"].left() < k["clear"].right() < k["maximize"].left()
+    order = ["library", "mode", "play", "mute", "volume", "level", "clear", "maximize",
+             "fullscreen"]
+    assert all(k[a].right() < k[b].left() for a, b in zip(order, order[1:]))
+    left, right = k["library"].left(), f.width() - k["fullscreen"].right()
+    assert abs(left - right) < 1.5 and left > 100  # centred, not at the edges
     _mouse(f, "press", play.center(), Qt.LeftButton, Qt.LeftButton)
     _mouse(f, "release", play.center(), Qt.NoButton, Qt.LeftButton)
     assert _wait(app, lambda: c.all_paused() and not f.playing)
@@ -3028,3 +3029,20 @@ def test_hovering_a_video_thumbnail_previews_its_content(app, window, talks):
     assert all(os.path.exists(cache.strip_path(key, i)) for i in range(STRIP_N))  # on disk
     app.sendEvent(vp, QEvent(QEvent.Leave))
     assert m.hover is None and m.hover_frame(m.rows[row], row) is None
+
+
+def test_subfolders_show_first_in_the_grid_like_a_directory(app, window, talks):
+    sub = talks / "Session B"
+    sub.mkdir()
+    shutil.copy(talks / "t0.mp4", sub / "b0.mp4")
+    (talks / "empty").mkdir()  # no media in it: not shown
+    s = window.sidebar
+    s.add_root(str(talks))
+    assert _wait(app, lambda: len(s.model.rows) == 11 and s.model.rows[0].kind == "folder")
+    assert [i.name for i in s.model.rows][:2] == ["Session B", "t0.mp4"]
+    assert len(s.shown_paths()) == 10 and s.status.text().startswith("10 files")
+    assert s.model.thumbnail(s.model.rows[0]) is None  # no thumbnail work for a folder
+    s._activated(s.model.index(0, 0))  # double-click or Enter: open it
+    assert _wait(app, lambda: os.path.normcase(s.location) == os.path.normcase(str(sub))
+                 and [i.name for i in s.model.rows] == ["b0.mp4"])
+    assert not window.canvas.tiles  # opening a folder adds nothing to the wall

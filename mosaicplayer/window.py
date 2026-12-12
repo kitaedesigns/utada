@@ -1673,7 +1673,7 @@ class MainWindow(QMainWindow):
         """The library's current file changed: in Browse mode, preview it."""
         if self.app_mode != browse.BROWSE:
             return
-        if item is None or item.missing:
+        if item is None or item.missing or item.kind == "folder":
             self.preview.show_file("")
             return
         from .library import format_duration, format_size

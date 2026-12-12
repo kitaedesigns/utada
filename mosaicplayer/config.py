@@ -14,7 +14,7 @@ from PySide6.QtCore import QSettings
 from . import settings_file
 from .options import AUTO, GPU_COPY, GPU_ZERO_COPY, LOOP
 
-CONFIG_VERSION = 7
+CONFIG_VERSION = 8
 
 # Allowed values for the settings that pick from a fixed set.
 CHOICES = {
@@ -187,7 +187,7 @@ class Config:
     # Playlists
     # Plan 2.8: the wall as it was closed comes back at the next start (files
     # that are gone show as error tiles).
-    restore_session: bool = True
+    restore_session: bool = False  # 2.14: the wall starts empty (videos cleared on close)
     save_positions: bool = True
     save_paused: bool = False
     recent_files: list = field(default_factory=list)
@@ -281,6 +281,10 @@ class Config:
             # v7: the folder tree became its own column beside the files; the
             # library gets wider by that much, so the files keep their width.
             cfg.library_width = min(cfg.library_width + cfg.library_tree_width, 1200)
+        if version < 8:
+            # v8: closing the app clears the wall; it starts empty (your request).
+            # Settings > "Reopen the last session's videos" turns it back on.
+            cfg.restore_session = False
         cfg._defaults = cfg.playlist_settings()
         return cfg
 

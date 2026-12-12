@@ -31,8 +31,8 @@ from . import library, librarydb, tagui, theme
 from .config import Config
 from .librarydb import MANUAL, SMART
 from .library import (KIND_BADGES, KIND_FILTERS, KIND_LABELS, PROBED_FIELDS, RECENT_WINDOWS,
-                      SORT_FIELDS, FileItem)
-from .playlist import GIF, IMAGE, VIDEO, media_kind
+                      SORT_FIELDS, FOLDER, FileItem)
+from .playlist import GIF, IMAGE, VIDEO, media_kind, natural_key
 from .thumbs import STRIP_N, ThumbService, file_key
 
 log = logging.getLogger(__name__)
@@ -110,6 +110,7 @@ class FileListModel(QAbstractTableModel):
         service.thumb_ready.connect(self._on_thumb)
         service.info_ready.connect(self._on_info)
         service.strip_frame.connect(self._on_strip)
+        self.folders: list[FileItem] = []  # the location's subfolders, shown first
         # Hover preview (2.14): the filmstrip frames of the hovered video, and
         # where the mouse is over it: (row, fraction 0..1) or None.
         self._strips: OrderedDict[str, list] = OrderedDict()
@@ -124,6 +125,8 @@ class FileListModel(QAbstractTableModel):
         self.items = items
         self.hover = None
         self.keys = {i.path: file_key(i.path, i.modified, i.size) for i in items}
+        for f in self.folders:  # (they may have come first)
+            self.keys[f.path] = "dir:" + _key(f.path)
         known = self.service.cache.lookup_many(list(self.keys.values()))
         for item in items:
             row = known.get(self.keys[item.path])
@@ -146,10 +149,21 @@ class FileListModel(QAbstractTableModel):
             column = COLUMNS.index("tags")
             self.dataChanged.emit(self.index(0, column), self.index(len(self.rows) - 1, column))
 
+    def set_folders(self, paths: list[str]):
+        """The location's subfolders (that hold media), shown first like a directory."""
+        self.folders = [FileItem(p, os.path.basename(p.rstrip("\\/")) or p, FOLDER, 0, 0.0, 0.0)
+                        for p in sorted(paths, key=lambda p: natural_key(os.path.basename(p)))]
+        for f in self.folders:
+            self.keys[f.path] = "dir:" + _key(f.path)
+        self.apply()
+
     def apply(self):
         """Filter and sort again (keeps the views' selection by file)."""
         self.layoutAboutToBeChanged.emit()
         rows = library.filter_items(self.items, self.kind, self.text, self.since)
+        text = self.text.strip().casefold()
+        folders = [f for f in self.folders
+                   if self.tag_keys is None and (not text or text in f.name.casefold())]
         if self.tag_keys is not None:
             rows = [i for i in rows if _key(i.path) in self.tag_keys]
         if self.sort_field in PROBED_FIELDS:
@@ -159,7 +173,7 @@ class FileListModel(QAbstractTableModel):
         # Selections and the current item follow their files to their new rows.
         old = self.persistentIndexList()
         paths = [self.rows[i.row()].path if 0 <= i.row() < len(self.rows) else None for i in old]
-        self.rows = library.sort_items(rows, self.sort_field, self.descending)
+        self.rows = folders + library.sort_items(rows, self.sort_field, self.descending)
         self._row_of = {self.keys[i.path]: n for n, i in enumerate(self.rows)}
         new = []
         for path, index in zip(paths, old):
@@ -283,6 +297,8 @@ class FileListModel(QAbstractTableModel):
 
     def thumbnail(self, item: FileItem) -> QPixmap | None:
         """The thumbnail if it's ready; otherwise ask for it (visible items ask first)."""
+        if item.kind == FOLDER:
+            return None
         key = self.keys[item.path]
         pixmap = self._pixmaps.get(key)
         if pixmap is not None:
@@ -315,11 +331,15 @@ class FileListModel(QAbstractTableModel):
         if role == Qt.DisplayRole:
             if column == "tags":
                 return self.tag_text.get(_key(item.path), "")
+            if item.kind == FOLDER:
+                return item.name if column == "name" else ("Folder" if column == "type" else "")
             if column in ("duration", "resolution") and item.width is None and not item.missing:
                 self._ask_info(item)  # List view: details for the rows on screen
             return _cell(item, column)
         if role == Qt.ForegroundRole and item.missing:
             return QColor(142, 142, 147)
+        if role == Qt.DecorationRole and column == "name" and item.kind == FOLDER:
+            return theme.icon("folder", theme.MUTED)
         if role == Qt.DecorationRole and column == "name":
             # An icon, not a pixmap: views draw a pixmap at its own size, an icon
             # at the table's icon size.
@@ -463,6 +483,14 @@ class ThumbDelegate(QStyledItemDelegate):
         path = QPainterPath()
         path.addRoundedRect(box, 4, 4)
         p.fillPath(path, QColor(42, 42, 44))
+        if item.kind == FOLDER:  # a folder: its icon, big, on the placeholder
+            s = min(box.height() * 0.5, box.width() * 0.4)
+            theme.draw_icon(p, "folder", QRectF(box.center().x() - s / 2,
+                                                box.center().y() - s / 2, s, s),
+                            QColor(theme.MUTED))
+            self._name(p, option, item, cell, box, selected)
+            p.restore()
+            return
         pixmap = self.model.thumbnail(item)
         frame = self.model.hover_frame(item, index.row())
         if frame is not None:
@@ -485,8 +513,9 @@ class ThumbDelegate(QStyledItemDelegate):
         small.setPixelSize(10)
         small.setBold(True)
         p.setFont(small)
-        _pill(p, QPointF(box.left() + 4, box.top() + 4), KIND_BADGES.get(item.kind, ""),
-              top_left=True)
+        if hovered:  # the type and length only while the mouse is on it (2.14)
+            _pill(p, QPointF(box.left() + 4, box.top() + 4), KIND_BADGES.get(item.kind, ""),
+                  top_left=True)
         hover = self.model.hover
         if item.kind == VIDEO and hover is not None and hover[0] == index.row():
             p.save()  # where in the video the preview is, along the bottom
@@ -495,11 +524,15 @@ class ThumbDelegate(QStyledItemDelegate):
             p.fillRect(QRectF(box.left(), box.bottom() - 3, box.width() * hover[1], 3),
                        QColor(76, 141, 255))
             p.restore()
-        elif item.kind == VIDEO and item.duration:
+        elif item.kind == VIDEO and item.duration and hovered:
             _pill(p, QPointF(box.right() - 4, box.bottom() - 4),
                   library.format_duration(item.duration), top_left=False)
         if _key(item.path) in self.on_wall:
             _dot(p, self.dot_rect(option.rect))
+        self._name(p, option, item, cell, box, selected)
+        p.restore()
+
+    def _name(self, p, option, item, cell, box, selected):
         name = QFont(option.font)
         name.setPixelSize(11)
         p.setFont(name)
@@ -1570,6 +1603,8 @@ class Sidebar(QWidget):
         self.lister.subfolders(path)
 
     def _on_children(self, folder: str, children: list[str]):
+        if folder == self.location and not self.cfg.library_subfolders:
+            self.model.set_folders(children)
         for item in self._items_for(folder):
             item.takeChildren()
             for path in children:
@@ -1634,7 +1669,11 @@ class Sidebar(QWidget):
             folders, recursive = [self.location], self.cfg.library_subfolders
         self._keep_selection = self.selected_paths() if keep else []
         self.status.setText("Listing…")
+        if not keep:
+            self.model.folders = []
         self._listing_gen = self.lister.list(folders, recursive)
+        if self.location != RECENT and not recursive:
+            self.lister.subfolders(self.location)  # shown first in the grid
 
     def _on_listed(self, gen: int, items, complete: bool):
         if gen != self._listing_gen:
@@ -1696,7 +1735,7 @@ class Sidebar(QWidget):
 
     def shown_paths(self) -> list[str]:
         """Files shown, in order (a missing playlist entry can't be played)."""
-        return [i.path for i in self.model.rows if not i.missing]
+        return [i.path for i in self.model.rows if not i.missing and i.kind != FOLDER]
 
     def selected_items(self) -> list[FileItem]:
         rows = sorted({i.row() for i in self.grid.selectionModel().selectedIndexes()})
@@ -1843,8 +1882,12 @@ class Sidebar(QWidget):
                 selection.select(self.model.index(row, 0),
                                  selection.SelectionFlag.Select | selection.SelectionFlag.Rows)
 
-    def _activated(self, _index):
-        paths = self.selected_paths()
+    def _activated(self, index):
+        item = self.model.item(index.row()) if index is not None and index.isValid() else None
+        if item is not None and item.kind == FOLDER:
+            self.show_location(item.path)  # open it, like a directory
+            return
+        paths = [i.path for i in self.selected_items() if i.kind != FOLDER]
         if paths:
             self.add_requested.emit(paths)
 
@@ -1898,6 +1941,20 @@ class Sidebar(QWidget):
         chosen = self.selected_items()
         paths = [i.path for i in chosen]
         where = view.viewport().mapToGlobal(pos)
+        folders = [i.path for i in chosen if i.kind == FOLDER]
+        if folders:
+            menu = QMenu(self)
+            menu.addAction(theme.icon("folder", theme.MUTED), "Open",
+                           lambda: self.show_location(folders[0]))
+            menu.addAction(theme.icon("plus", theme.MUTED), "Add its videos to the wall",
+                           lambda: self.add_requested.emit(folders[:1]))
+            pinned = folders[0] in self.cfg.library_pinned
+            menu.addAction(theme.icon("star", theme.MUTED),
+                           "Remove from Favorites" if pinned else "Add to Favorites",
+                           lambda: self.set_pinned(folders[0], not pinned))
+            menu.addAction("Show in Explorer", lambda: reveal_in_explorer(folders[0]))
+            menu.exec(where)
+            return
         if (paths and self.ring_handler is not None and not any(i.missing for i in chosen)
                 and not QApplication.keyboardModifiers() & Qt.ShiftModifier):
             # The radial menu (2.14); its middle button opens this full menu.
@@ -1991,7 +2048,7 @@ class Sidebar(QWidget):
         menu.exec(self.tree.viewport().mapToGlobal(pos))
 
     def _update_status(self):
-        n = len(self.model.rows)
+        n = sum(1 for i in self.model.rows if i.kind != FOLDER)
         parts = []
         if self.location is None:
             parts.append("No folder chosen")

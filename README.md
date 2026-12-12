@@ -40,6 +40,10 @@ or at 60 fps.
   controls are one small bar at the bottom of the picture.
 - **Right-click ring:** move the file to one of your folders, tag it, rotate or
   flip it, or open it in LosslessCut. "More" in the middle has every option.
+- **A library like a file browser:** folders show first in the grid
+  (double-click to open one); a thumbnail's type and length show when you
+  point at it. The wall starts empty each time you open the app (Settings can
+  reopen the last videos instead).
 - **Browse mode** (the switch at the top, or Ctrl+E): big thumbnails on the
   left, the file you pick plays on the right. Hover a video's thumbnail to
   scrub through it.
@@ -143,7 +147,7 @@ in the middle of the ring) for all options.
 | Del or Backspace, Close in the ring | close it (or the selected tiles) |
 | Ctrl+Z, Ctrl+Shift+Z | undo, redo closing tiles |
 | Ctrl+click, Shift+click, Ctrl+A, Esc | select tiles, select all, clear selection |
-| Ctrl+Shift+Del, "Close all" at the bottom right | close every tile (asks above 3; undoable) |
+| Ctrl+Shift+Del, "Close all" in the footer | close every tile (asks above 3; undoable) |
 | Ctrl+1–9, Ctrl+Shift+1–9 | move, copy the file to destination 1–9 (undo with Ctrl+Z) |
 | T, Ctrl+P | tags of the file (or the selected files), add to a playlist |
 | Del in a playlist (library) | take the file out of the playlist (the file stays) |
