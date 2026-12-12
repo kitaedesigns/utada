@@ -1,6 +1,55 @@
 # Progress
 
-## Status: 2.16 done (2026-12-11). Next: Phase 3 (performance and robustness).
+## Status: Phase 3 done (2026-12-12). Next: Phase 4 (packaging and docs).
+
+## Phase 3: performance and robustness (R10), done 2026-12-12
+Measured on this PC (RTX 5070 Ti 16 GB, driver 610.88), window 2700 × 1560, tiles muted, NVDEC zero-copy on every tile. About 6 GB of the card's memory was already used by other programs.
+
+**1. Hardware decode budget** (10 s per row; "speed" = media time per real second)
+
+| Tiles | fps per tile | Speed | Dropped | NVDEC load | GPU load | GPU memory (whole card) | App RAM |
+|---|---|---|---|---|---|---|---|
+| 1080p60 HEVC × 4 | 60.0 | 1.00 | 0 | 12% | 11% | 8.1 GB | 3.1 GB |
+| × 6 | 60.0 | 1.00 | 0 | 16% | 17% | 8.9 GB | 4.2 GB |
+| × 9 | 60.0 | 1.00 | 0 | 24% | 22% | 10.2 GB | 6.0 GB |
+| × 12 | 60.1 | 1.00 | 0 | 32% | 29% | 11.5 GB | 7.7 GB |
+| × 16 | 60.0–60.2 | 1.00 | 0 | 42% | 35% | 13.2 GB | 10.0 GB |
+| 4K30 HEVC × 2 | 30.0 | 1.00 | 0 | 25% | 22% | 8.4 GB | 3.4 GB |
+| × 4 | 29.9–30.0 | 1.00 | 0 | 23% | 9% | 10.3 GB | 5.9 GB |
+| × 6 | 30.0 | 1.00 | 0 | 33% | 11% | 12.2 GB | 8.3 GB |
+| × 8 | 29.9–30.0 | 1.00 | 0 | 42% | 16% | 14.2 GB | 10.7 GB |
+| × 10 | 29.9–30.0 | 1.00 | 0 | 56% | 49% | 15.1 GB | 13.2 GB |
+| × 12 (budget lifted for the test) | **8.2–10.0** | 0.94–1.01 | **2,735** | 98% | 100% | 15.4 GB (full) | 15.7 GB |
+
+The knee is graphics memory, not the decoder: 10 × 4K is fine, 12 × 4K fills the card and collapses. The wall's budget (past 8 tiles, at most 8 × 4K worth of pixels) stays below that with room for other programs.
+
+**2. Guardrails:** Settings > Playback > "Videos playing at once", Auto (default) or 1–16. Auto sets no count, because the measurement shows every wall the budget admits plays at full speed here. With a number, extra videos (new ones, or "play all") wait paused with "Paused (limit)" on the tile and one notice; playing one more says to pause another first. Never crashes: tested from 1 to 16 tiles and with the budget lifted to 12 × 4K (slow, no crash).
+
+**3. Hidden tiles:** focus mode and minimising already pause the others by default. With those settings off, tiles that play but can't be seen (another one focused, the window minimised, the wall hidden in Browse) now decode no video (mpv `vid=no`); their sound continues, and their last frame comes back with the picture when shown.
+
+**4. Lower-cost decode for small tiles:** skipped. FFmpeg's reduced-resolution decoding (`lowres`) only exists for a few old codecs (MPEG-2, MJPEG…), not H.264/HEVC/VP9 or the GPU decoders. Tiles already render at their on-screen size, so drawing costs follow tile size; decoding doesn't.
+
+**5. Errors:** a tile that can't play shows its name and the reason, with Retry and Remove buttons (Remove undoes with Ctrl+Z; Retry says "Still not found" for a missing file). The log is `%LOCALAPPDATA%\Diva Video Player\logs\app.log` (2.5 MB, then one older file: about 5 MB at most); unplayable and missing files are logged. Help > Copy diagnostics copies the app, Windows, Qt, mpv and FFmpeg versions, GPU and driver, the decoder settings, each tile (file name, size, decoder, state) and the last 30 warnings and errors, with your user folder shown as ~.
+
+**6. Resource cleanup and soak:**
+
+| Check | Result |
+|---|---|
+| 30-minute soak, 9 looping tiles (3 × 1080p60 HEVC, 2 × 1080p H.264, VP9, 720p, portrait 1080 × 1920, 10-bit HEVC) | RAM 5,639 → 5,648 MB from minute 2 to 30 (flat); GPU memory 9.81 GB throughout; every tile at its full rate (30 / 60 fps); 0 dropped frames; 0 errors |
+| Close all 9 | RAM 5.6 GB → 436 MB (372 MB with an empty wall before); GPU memory back to its starting level |
+| Switching files in 9 tiles (360 switches) | flat (5.5–5.7 GB, no trend) |
+| Opening and closing 9 tiles, 30 times | **creeps about 2–3 MB per tile opened and closed** (closed: 0.7 → 1.3 GB, with ±250 MB noise) |
+
+The creep is open, not fixed. It isn't mpv or the decoder (bare mpv with the same files, with and without an OpenGL render context: flat), the undo history (cleared every cycle: same creep), NVIDIA's zero-copy path (copy-back decoding: same), or Python objects (no growth beyond a few layout entries). What is left is native memory in the app's multi-threaded rendering, probably the OpenGL driver's per-context or per-thread allocations. It only matters when hundreds of tiles are added and closed without restarting the app (1,000 tiles ≈ 2–3 GB); Next, Previous and replacing files reuse the tile's player and don't add to it. Also found: a probe that pumps Qt events by hand never deletes closed tiles (`deleteLater` needs the real event loop, which the app has).
+
+**7. Startup:** from launching the process to the window drawn and taking input, 6 runs: **1.69–1.78 s** (before: 2.05–2.38 s). Breakdown: Python and Qt imports 0.35 s, main window built 0.37 s, window and OpenGL setup 0.5 s, first frame drawn at 1.38–1.43 s. The fix: the render threads' OpenGL contexts (about 0.4 s with this driver) are now made a second after start, or at once when a tile needs them. Measured on desktop 2 through the test guard, which adds its own work; files were already in the disk cache (a cold boot was not tested).
+
+| Check | Result |
+|---|---|
+| Unit tests | 212 passed, 2 skipped, 1 xfailed, 1 xpassed |
+| App tests (desktop 2), with 4 new: play limit, Retry/Remove, hidden tiles decode no video, Copy diagnostics | 125 passed in 8:51, guard 0/0 |
+| Tests and your clipboard | the tests no longer touch the real Windows clipboard (Copy path and Copy diagnostics are patched); earlier runs had put test file paths there |
+
 
 ## Phase 2.15 and your requests during it, 2026-12-11
 - **Up to 16 videos, within a resolution budget** (your option 2, then 16): the first 8 always fit; past 8 a file joins only while the wall's pictures add up to at most 8 × 4K (`FREE_TILES`, `MAX_WALL_PIXELS` in `canvas.py`). Sizes the library already knows are checked before adding; a file whose size isn't known yet is checked as soon as it starts and taken off again if the wall is over, with a notice ("The wall can't play more at this resolution (about 8 4K videos at once). Not added: …"). A tile now also reports a new size at the same shape (1080p to 4K), which the decoder choice needed too.
@@ -699,7 +748,7 @@ Both builds give identical results: JPG, PNG, WebP, BMP, TIFF, AVIF, **HEIC** (s
 - Screenshots capture only the test app's own window (`PrintWindow`), never the whole screen.
 - MosaicPlayer merged 2026-11-20; `NOTICE.md` added. `LICENSES.md` comes in Phase 4.
 - Rendering stays on OpenGL. Plan 2.12A asks for mpv on Direct3D 11 (`gpu-api=d3d11`), but libmpv's render API, which lets the app draw controls over video, only supports OpenGL. Direct3D 11 would mean a native child window per tile and the "airspace" problem (plan 2.4). Hardware decode is unaffected.
-- Where the plan says 9 or 12 tiles (layout, hover, zoom and sidebar acceptance, "drop 9 files", the 30-minute soak, the Enhance cost test), use 6, the wall maximum. Plan Phase 3 step 2 ("max simultaneously playing tiles") is covered by the 6-tile cap.
+- Where the plan says 9 or 12 tiles, use 6, the wall maximum (2026-11-20; superseded: the wall now holds 16, and Phase 3's 9-tile soak, the 9-tile Enhance test and the playing limit were done as planned).
 
 ## Plan vs. MosaicPlayer: changes Phase 2 must make
 - **Remove (plan rule 7 and the out-of-scope list):** ~~the update check, Open URL and yt-dlp~~ (done in 2.1); "Random positions" and the speed setting.

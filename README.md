@@ -95,14 +95,19 @@ or at 60 fps.
 - **reference and practice** videos (dance, sports, music) playing together
 - background visuals for parties, streams or shop windows
 
-## Smooth with 5 videos or 50
+## Smooth with up to 16 videos
 
 | | |
 |---|---|
 | ![5 videos playing at once, filling the screen](docs/screenshot-5-videos.jpg) | ![15 portrait and landscape videos in a video mosaic](docs/screenshot-15-videos.jpg) |
-| **5 videos:** every video at its full 24 fps, screen redrawn 60 times a second | **15 videos:** full 24 fps each, 60 redraws a second |
-| ![48 videos at once in a video wall](docs/screenshot-48-videos.jpg) | ![120 videos at the same time, just for fun](docs/screenshot-120-videos.jpg) |
-| **48 videos:** still full 24 fps each, 60 redraws a second | **120 videos, just for fun:** it still plays (about 22 of 24 fps each), but the screen redraws less often, so this is past the comfortable limit |
+| **5 videos:** every video at its full frame rate | **15 videos:** full frame rate each |
+
+Measured on an RTX 5070 Ti (16 GB): 16 × 1080p60 HEVC play at a full 60 fps
+each, and 10 × 4K HEVC at a full 30 fps. At 12 × 4K the graphics card's
+memory runs out and playback falls apart, so past 8 videos the wall only takes
+more while their total resolution stays under about 8 × 4K. Settings >
+Playback > "Videos playing at once" can also cap how many play together on a
+slower PC (the rest wait, paused).
 
 Measured on an Intel Core i9-12900KF with an RTX 3090, using 480p–720p clips at
 24 fps. Up to about 60 videos stay perfectly smooth on a PC like this.
@@ -250,7 +255,10 @@ Thumbnails are in `%LOCALAPPDATA%\Diva Video Player\thumbs`.
 ## Help and feedback
 
 Found a bug or have an idea? [Open an issue](https://github.com/itsui/mosaicplayer/issues).
-*Help → Open log folder* has a log file you can attach.
+*Help → Copy diagnostics* copies your graphics card, driver, versions, the
+open videos and recent errors (your user folder shows as ~), and *Help → Open
+log folder* has the log (`%LOCALAPPDATA%\Diva Video Player\logs\app.log`).
+A video that can't play shows why, with Retry and Remove buttons.
 
 ## License
 
