@@ -211,6 +211,7 @@ class Tile(QObject):
         self.play_gate = None
         self.limited = False
         self._video_hidden = False  # not on screen: mpv decodes no video (vid=no)
+        self._hide_when_loaded = False  # asked to hide before the file had loaded
         self.has_audio: bool | None = None  # None until the file's tracks are known
         self.video_codec: str | None = None  # for the Details panel
         self.audio_codec: str | None = None
@@ -389,6 +390,8 @@ class Tile(QObject):
     @_while_open
     def _after_load(self):
         """UI thread: restore a saved position or jump to a random one."""
+        if self._hide_when_loaded:
+            self.set_video_hidden(True)
         if self._resume_at:
             self.seek_to(self._resume_at, exact=True)
             self._resume_at = 0.0
@@ -474,7 +477,15 @@ class Tile(QObject):
             return
         self._ctx.update_cb = self._on_render_update
         if self.player.path is None and self.error is None:
-            self.player.play(self.entry.path)
+            if self._resume_at and math.isfinite(self._resume_at) and self._resume_at > 0:
+                # Start there (mpv's own start option, on the exact frame: these
+                # players otherwise seek to keyframes) rather than seeking once
+                # loaded, so the first frame shown is already the right one.
+                self.player.loadfile(self.entry.path, start=f"{self._resume_at:.3f}",
+                                     hr_seek="yes")
+                self._resume_at = 0.0
+            else:
+                self.player.play(self.entry.path)
 
     def _on_render_update(self):
         self._dirty = True
@@ -591,7 +602,16 @@ class Tile(QObject):
         """Phase 3: a tile that can't be seen (another one focused, the window
         minimised) but keeps playing decodes no video; its sound goes on."""
         if hidden == self._video_hidden or self.entry.kind != VIDEO or self.error:
+            self._hide_when_loaded = False
             return
+        if hidden and self.has_audio is not True:
+            # Only a tile with sound keeps playing without its video. A silent one
+            # would have no track left: mpv gives up on a file still loading
+            # (a silent video added from Browse) or loops back to the start.
+            # Until the tracks are known, wait and decide once loaded.
+            self._hide_when_loaded = self.has_audio is None
+            return
+        self._hide_when_loaded = False
         self._video_hidden = hidden
         self.player["vid"] = "no" if hidden else "auto"
         if not hidden:

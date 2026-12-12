@@ -411,8 +411,6 @@ class DetailsPanel(QScrollArea):
         self.pin_button.clicked.connect(self.pin_requested)
         col.addWidget(self.pin_button, 0, Qt.AlignLeft)
         self.advance = QCheckBox("After moving, show the next file")
-        self.advance.setToolTip("In Next mode, a tile whose file was moved or deleted "
-                                "goes on to the next file in its folder.")
         self.advance.setChecked(config.advance_after_move)
         self.advance.toggled.connect(self.advance_changed)
         col.addWidget(self.advance)
@@ -562,10 +560,7 @@ class DetailsPanel(QScrollArea):
 
     def _sync_delete(self):
         self.delete_button.setEnabled(self.current is not None)
-        self.delete_button.setToolTip(
-            "Send the file to the Recycle Bin (asks first)" if self._disk_delete else
-            "Send the file to the Recycle Bin. Deleting is off in Settings: "
-            "you'll be asked to turn it on.")
+        self.delete_button.setToolTip("" if self._disk_delete else "Deleting is off in Settings")
 
     def set_destinations(self, dests: list):
         """``dests``: (label, color, path, problem) for each pinned folder."""
@@ -577,7 +572,7 @@ class DetailsPanel(QScrollArea):
             b = QPushButton()
             b.setCursor(Qt.PointingHandCursor)
             b.setFixedHeight(30)
-            b.setToolTip(f"{path} ({problem})" if problem else path)
+            b.setToolTip(problem or "")
             row = QHBoxLayout(b)
             row.setContentsMargins(10, 0, 8, 0)
             row.setSpacing(8)

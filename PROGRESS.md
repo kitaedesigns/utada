@@ -1,6 +1,49 @@
 # Progress
 
-## Status: Phase 4 done (2026-12-12). Next: the final QA checklist (plan section 6).
+## Status: final QA done (2026-12-12), with the open items listed under it. Waiting on your review.
+
+## Final QA checklist (plan section 6), 2026-12-12
+
+Evidence is the automated tests (all run on virtual desktop 2 with the desktop guard), the phase measurements below, and screenshots of the app's own window. "Open" means not fully verified or a known limit.
+
+| Checklist item | Result | Evidence |
+|---|---|---|
+| Fresh clone builds from the README alone | Pass | new clone in a temp folder: `tools/dev.ps1 setup` 61 s, units pass, `build_portable.py` makes the zip (Phase 4) |
+| Drop: 1, 6, folder of 20, mixed, junk, corrupt | Pass | Phase 2.1 / 2.2 tests; junk and corrupt files are skipped or shown with Retry / Remove |
+| HEVC 4K and 1080p on hardware decode | Pass | NVDEC on every tile, NVDEC load measured (Phase 3); `check_frozen.py` in a bare environment |
+| H.264, VP9, GIF loop, JPG/PNG/WebP | Pass | Phase 2.2 tests; `check_frozen.py` |
+| Fit: landscape, portrait, square, rotated; no crop or stretch | Pass | layout unit tests (aspect kept); rotation tests |
+| Hover controls on every type; no flicker; window drag unaffected | Pass | Phase 2.4 tests; handle and Expand tests |
+| GIFs: timing, loop, pause, large GIF, transparency | Pass | Phase 2.2 tests and screenshots |
+| GPU: F3 overlay, switch latency table, no black frames, rapid Next | Pass | Phase 2.12: latency table, black-frame sampling (none in 32 switches), rapid-Next test |
+| Autoplay, audio on autoplay, glitch-free volume | Pass | Phase 2.12 / 2.5 tests |
+| Loop / Next per tile and globally; display time; queue end; Next after move | Pass | Phase 2.13 tests |
+| Sidebar: tree, Grid / List, sorts, recent, filters, search, live updates, cache | Pass | Phase 2.7 tests plus the Phase 4 sort menu |
+| 5,000-file folder stays smooth | **Open** | grid scroll, sorting and idle stay at or under ~110 ms; list-view scrolling paused 0.8–3.1 s in 4 of 7 runs on desktop 2, inside Qt's event processing (no app code on the stack); not checked on a visible screen |
+| No speed controls, frame-step or advanced menus | Pass (after fixing) | QA found More > Speed and "Speed for all"; removed; `test_no_speed_controls_anywhere` |
+| Images: EXIF rotation, 8000 × 6000, HEIC / AVIF reported honestly | Pass, one gap | tests and README; a synthetic HEIC plays, a real iPhone HEIC is untested |
+| Remove: X, Delete, menu, multi-select, Clear all, Undo / redo, memory freed | Pass, one limit | Phase 2.10 tests; memory creeps ~2–3 MB per tile opened and closed (Phase 3, open) |
+| Send to folder: all routes, undo, collisions, cross-drive verify, locked files, log | Pass | Phase 2.11 tests |
+| Delete from disk: off by default, Recycle Bin, confirm, log, locked files | Pass | Phase 2.10 tests |
+| Zoom / pan / scrub | Pass | Phase 2.9 tests |
+| Master and per-tile volume; solo audio | Pass | Phase 2.5 tests |
+| Normal / maximize / full screen; Esc, F10, F11; no borderless mode | Pass | Phase 2.6 tests |
+| Enhance | Pass | Phase 2.16: E and menus, Off costs nothing, F3 shows upscaling, 1/4/9-tile costs recorded |
+| Single-video use; one-at-a-time; Next / Previous with the mouse outside | Pass | Phase 2.13 / 2.15 tests |
+| Sidebar open / close without gap or stutter; add by double-click and drag | Pass | Phase 2.7 / 2.15 tests |
+| Panels collapse by button, chevron and keys; state persists; not focusable | Pass | Phase 2.14 tests |
+| No permanent tile labels; look matches the mockup | **For you to judge** | names and controls only on hover (tests); the look itself needs your eye |
+| Layout matches the mockup (footer, right panel, one blue accent) | **For you to judge** | Phase 2.14; Browse moved its info into the footer at your request |
+| Right-click menus; Details Delete / Remove with hotkeys | Pass | Phase 2.15 tests |
+| Session restore, playlists, corrupt settings | Pass | Phase 2.8 tests; Phase 3 corrupt-settings check |
+| 30-minute soak, 9 tiles | Pass | Phase 3: memory flat, 0 dropped, 0 errors |
+| Portable zip on a clean profile | Pass, with limits | `check_frozen.py` (bare environment, fresh profile); not tried on a second PC or one without the VC++ runtime |
+| Docs current | Pass | this file, ARCHITECTURE.md, NOTICE.md, LICENSES.md, README.md |
+
+Final test run: app tests 134 of 135 passed in 15 min, desktop guard 0/0. The one failure (`test_switching_files_keeps_the_old_frame_and_reports_latency`) was a timing race in the test: mpv's restart event came just after the first frame. It passed 3 of 3 alone, and now waits for the latency to be reported. Unit tests: 222 passed (2 skipped); one earlier run had a single failure, the known timing-flaky layout test, which passed on rerun.
+
+Also still open: the installer (not made; the old Inno Setup script still says MosaicPlayer), and the Random start / Random file features that the plan's early notes said to remove (still in; your call). The library list doesn't use Explorer's exact sort rules (natural sort, not checked side by side).
+
 
 ## Phase 4: packaging and docs (R9), done 2026-12-12
 
@@ -39,6 +82,11 @@ No warnings or errors; desktop guard `seen_elsewhere=0 focus_taken=0`. Not teste
 | Middle-click a library file: details | card with picture, type, resolution, length, size, bit rate, format, dates, tags, folder | `test_middle_click_shows_a_file_card` |
 | No full path on hover | library rows and Places folders | in the card test |
 | Browse info and buttons in one row; footer follows the mode | Browse: name, facts and buttons in the footer, play/pause acts on the preview | `test_footer_follows_playback_and_browse` |
+| Shorter tooltips; no seek tooltip | seek, play and volume tips gone; the rest cut to a few words (key in brackets where there is one); the per-tile Speed menu and "Speed for all" removed (not in the plan) | `test_no_speed_controls_anywhere`; existing tooltip tests |
+| Add from Browse keeps the preview's time | the wall tile starts where the preview is (Add to wall, Enter, radial menu) | `test_adding_from_browse_carries_on_at_the_preview_time` |
+| Performance stats at the footer's right | Playback: fps per tile · GPU n/m · dropped · CPU % · RAM, once a second; left out in Browse or when the window is too narrow | `test_footer_shows_performance_at_the_right`; screenshot |
+| (found on the way) a silent video added while browsing failed to play | the hidden wall turned its video off while it loaded, leaving mpv nothing to play (error -16). Now only tiles with sound drop their video while unseen | `test_adding_from_browse_carries_on_at_the_preview_time`, `test_hidden_tiles_decode_no_video` |
+| Expand button on a hovered tile | top-right of the tile: big on the left, the others in one column on the right, all still playing; click again to go back | `test_expand_puts_one_tile_big_and_the_rest_in_a_strip`, `test_filmstrip_*`, `test_expand_button_sits_top_right_when_asked` |
 
 Tests: units 212 passed (2 skipped, 2 expected failures). App tests: full run 130 of 131 passed (the failure was the diagnostics test still expecting the log in the real profile folder; fixed and rerun with the menu tests, 3 passed); desktop guard 0/0.
 

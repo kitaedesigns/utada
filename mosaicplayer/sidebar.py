@@ -697,7 +697,7 @@ class ThumbDelegate(QStyledItemDelegate):
 
 
 DOT = 12.0
-DOT_TIP = "On the wall. Click the dot to close its tile."
+DOT_TIP = "Close its tile"
 
 
 def _key(path: str) -> str:
@@ -1234,7 +1234,7 @@ class Sidebar(QWidget):
         tree_head = QHBoxLayout()
         tree_head.addWidget(QLabel("Places", objectName="title"))
         tree_head.addStretch(1)
-        self.add_folder_button = _tool("Open folder…", "Add a folder to the library", icon="plus")
+        self.add_folder_button = _tool("Open folder…", "Add folder", icon="plus")
         self.add_folder_button.clicked.connect(self.ask_folder)
         tree_head.addWidget(self.add_folder_button)
         tree_col.addLayout(tree_head)
@@ -1250,9 +1250,9 @@ class Sidebar(QWidget):
         head.addStretch(1)
         self.open_button = self.add_folder_button  # (in the tree column's header)
         self.view_buttons = QButtonGroup(self)
-        self.grid_button = _tool("Grid", "Thumbnails (Ctrl+Shift+G)", checkable=True,
+        self.grid_button = _tool("Grid", "Grid (Ctrl+Shift+G)", checkable=True,
                                  icon="grid")
-        self.list_button = _tool("List", "Details (Ctrl+Shift+L)", checkable=True, icon="list")
+        self.list_button = _tool("List", "List (Ctrl+Shift+L)", checkable=True, icon="list")
         for b, view in ((self.grid_button, "grid"), (self.list_button, "list")):
             self.view_buttons.addButton(b)
             b.clicked.connect(lambda _=False, v=view: self.set_view(v))
@@ -1288,7 +1288,7 @@ class Sidebar(QWidget):
         self.kind_buttons.setExclusive(True)
         self._kind_button = {}
         for key, label in KIND_FILTERS.items():
-            b = _tool(label, f"Show {label.lower()}" if key != "all" else "Show every type",
+            b = _tool(label, label if key != "all" else "",
                       checkable=True, icon=KIND_ICONS.get(key))
             b.clicked.connect(lambda _=False, k=key: self.set_kind(k))
             self.kind_buttons.addButton(b)
@@ -1299,7 +1299,7 @@ class Sidebar(QWidget):
 
         self.tag_row = QHBoxLayout()  # R22: the tag filter, as pills
         self.tag_row.setSpacing(4)
-        self.tag_button = _tool("Tags ▾", "Show only files that have these tags")
+        self.tag_button = _tool("Tags ▾", "")
         self.tag_button.clicked.connect(self._tag_filter_menu)
         self.tag_row.addWidget(self.tag_button)
         self.tag_row.addStretch(1)
@@ -1312,10 +1312,10 @@ class Sidebar(QWidget):
             self.sort_box.addItem(label, key)
         self.sort_box.activated.connect(lambda _i: self.set_sort(self.sort_box.currentData(),
                                                                  self.cfg.library_sort_desc))
-        self.order_button = _tool("↑", "Ascending / descending", icon="sort-up")
+        self.order_button = _tool("↑", "Ascending", icon="sort-up")
         self.order_button.clicked.connect(lambda: self.set_sort(self.cfg.library_sort,
                                                                 not self.cfg.library_sort_desc))
-        self.recent_button = _tool("Recent", "Newest first, within a time window", checkable=True)
+        self.recent_button = _tool("Recent", "", checkable=True)
         self.recent_button.clicked.connect(self.toggle_recent)
         self.recent_box = QComboBox()
         for key, label in RECENT_WINDOWS.items():
@@ -1409,11 +1409,11 @@ class Sidebar(QWidget):
         files_col.addWidget(self.stack, 1)
 
         actions = QHBoxLayout()
-        self.add_all_button = _tool("Add all", "Add every file shown to the wall", icon="plus",
+        self.add_all_button = _tool("Add all", "", icon="plus",
                                     beside=True)
         self.add_all_button.clicked.connect(self.add_all)
         self.play_button = _tool("Play folder in a tile",
-                                 "One tile that plays these files in this order",
+                                 "",
                                  icon="playlist", beside=True)
         self.play_button.clicked.connect(self.play_folder)
         actions.addWidget(self.add_all_button)
@@ -1448,8 +1448,7 @@ class Sidebar(QWidget):
         self.order_button.setText("↓" if c.library_sort_desc else "↑")
         self.order_button.setIcon(theme.icon("sort-down" if c.library_sort_desc else "sort-up",
                                              theme.TEXT))
-        self.order_button.setToolTip("Descending (click for ascending)" if c.library_sort_desc
-                                     else "Ascending (click for descending)")
+        self.order_button.setToolTip("Descending" if c.library_sort_desc else "Ascending")
         self._sync_sort_box()
         recent = c.library_recent_on or self.location == RECENT
         self.recent_button.setChecked(recent)
@@ -1728,7 +1727,7 @@ class Sidebar(QWidget):
     def _load_tree(self):
         self.tree.clear()
         # Favourite folders first (☆ on any folder row, or right-click it).
-        group = self._group("Favorites", "Click the star on a folder to keep it here")
+        group = self._group("Favorites")
         pinned = [p for p in self.cfg.library_pinned if os.path.isdir(p)]
         for path in pinned:
             group.addChild(self._folder_item(path))
@@ -1738,7 +1737,6 @@ class Sidebar(QWidget):
         recent = QTreeWidgetItem(["Recent"])
         recent.setData(0, ROLE_PATH, RECENT)
         recent.setIcon(0, theme.icon("clock"))
-        recent.setToolTip(0, "Recently modified media in all library folders")
         self.tree.addTopLevelItem(recent)
         if self.db is not None:
             self._db_tree()
@@ -1756,7 +1754,7 @@ class Sidebar(QWidget):
 
     def _this_pc(self):
         """Your usual folders and every drive, to browse to any folder."""
-        group = self._group("This PC", "Browse any folder; star one to keep it in Favorites")
+        group = self._group("This PC")
         from PySide6.QtCore import QStandardPaths as SP
         seen = set()
         for kind in (SP.DesktopLocation, SP.DownloadLocation, SP.MoviesLocation,
@@ -1773,8 +1771,7 @@ class Sidebar(QWidget):
 
     def _db_tree(self):
         """Playlists and Tags, above the folders (R22)."""
-        group = self._group("Playlists", "Right-click for a new playlist or to import one",
-                            GROUP + "playlists")
+        group = self._group("Playlists", path=GROUP + "playlists")
         for p in self.db.playlists():
             smart = p.kind == SMART
             item = QTreeWidgetItem([p.name])
@@ -1782,8 +1779,8 @@ class Sidebar(QWidget):
             item.setData(0, ROLE_COUNT, p.count)
             item.setData(0, ROLE_PATH, f"{PLAYLIST}{p.id}")
             item.setData(0, ROLE_KIND, p.kind)
-            item.setToolTip(0, f"Smart playlist: {p.rule}" if smart
-                            else f"{p.count} files. Drop files here to add them.")
+            if smart:
+                item.setToolTip(0, p.rule)  # the rule isn't shown anywhere else
             group.addChild(item)
         if not group.childCount():
             self._hint(group, "Right-click a file: Add to playlist")
@@ -1794,7 +1791,6 @@ class Sidebar(QWidget):
             item.setIcon(0, tagui.swatch(t.color, 10))
             item.setData(0, ROLE_COUNT, t.count)
             item.setData(0, ROLE_PATH, f"{TAG}{t.id}")
-            item.setToolTip(0, f"Files tagged “{t.name}”. Drop files here to tag them.")
             group.addChild(item)
         if not group.childCount():
             self._hint(group, "Press T on a file to tag it")
@@ -2098,7 +2094,7 @@ class Sidebar(QWidget):
             pill.deleteLater()
         self._pills = []
         for n, name in enumerate(names):
-            pill = _tool(f"{name}  ✕", "Stop filtering by this tag")
+            pill = _tool(f"{name}  ✕", "")
             pill.setStyleSheet("QToolButton { background: rgba(76,141,255,0.28); "
                                "border-radius: 9px; padding: 1px 8px; }")
             pill.clicked.connect(lambda _=False, name=name: self.set_tag_filter(

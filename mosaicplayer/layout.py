@@ -328,6 +328,37 @@ def grid_layout(aspects, width, height, gap=0.0) -> LayoutResult:
     return _finish(rects, aspects, width, height)
 
 
+def filmstrip_layout(aspects, width, height, featured: int, gap=0.0) -> LayoutResult:
+    """One video big on the left; the others in one column down the right edge,
+    in wall order (the tile's Expand button)."""
+    n = len(aspects)
+    if n < 2 or not 0 <= featured < n:
+        return grid_layout(aspects, width, height, gap)
+    others = [i for i in range(n) if i != featured]
+    m = len(others)
+    cell_h = (height - gap * (m - 1)) / m
+    if cell_h < 2 or width < 4 * gap + 8:
+        return grid_layout(aspects, width, height, gap)
+    widest = max(aspects[i] for i in others)
+    strip_w = min(max(cell_h * widest, width * 0.12), width * 0.3)
+    main_w = width - strip_w - gap
+    rects: list = [None] * n
+    a = aspects[featured]
+    w = min(main_w, height * a)
+    h = w / a
+    rects[featured] = Rect((main_w - w) / 2, (height - h) / 2, w, h)
+    heights = [min(cell_h, strip_w / aspects[i]) for i in others]
+    y = (height - sum(heights) - gap * (m - 1)) / 2
+    x0 = main_w + gap
+    for i, h in zip(others, heights):
+        w = h * aspects[i]
+        rects[i] = Rect(x0 + (strip_w - w) / 2, y, w, h)
+        y += h + gap
+    result = _finish(rects, aspects, width, height)
+    result.method = "filmstrip"
+    return result
+
+
 def _finish(rects, aspects, width, height, weights=None) -> LayoutResult:
     areas = [r.area for r in rects]
     # Size spread ignores deliberate size changes: compare area per unit weight.

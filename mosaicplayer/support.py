@@ -90,6 +90,57 @@ def mpv_version() -> str:
         return f"unknown ({e.__class__.__name__})"
 
 
+def process_usage() -> tuple[float, int] | None:
+    """(CPU seconds used so far, working-set bytes) of this process; None off Windows
+    or if Windows won't say. For the footer's performance readout."""
+    if sys.platform != "win32":
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    class _Counters(ctypes.Structure):
+        _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD),
+                    ("PeakWorkingSetSize", ctypes.c_size_t), ("WorkingSetSize", ctypes.c_size_t),
+                    ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                    ("PagefileUsage", ctypes.c_size_t), ("PeakPagefileUsage", ctypes.c_size_t)]
+
+    try:
+        k32 = ctypes.windll.kernel32
+        k32.GetCurrentProcess.restype = wintypes.HANDLE
+        k32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+        psapi = ctypes.windll.psapi
+        psapi.GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD]
+        me = k32.GetCurrentProcess()
+        times = [wintypes.FILETIME() for _ in range(4)]
+        if not k32.GetProcessTimes(me, *[ctypes.byref(t) for t in times]):
+            return None
+        kernel, user = ((t.dwHighDateTime << 32 | t.dwLowDateTime) / 1e7 for t in times[2:])
+        counters = _Counters()
+        counters.cb = ctypes.sizeof(counters)
+        if not psapi.GetProcessMemoryInfo(me, ctypes.byref(counters), counters.cb):
+            return None
+        return kernel + user, counters.WorkingSetSize
+    except (OSError, AttributeError, ctypes.ArgumentError):
+        return None
+
+
+def stats_text(tiles, fps: float, cpu: float | None, ram: int | None) -> str:
+    """The footer's readout: "60 fps · GPU 4/4 · 0 dropped · CPU 12% · 1.4 GB"."""
+    videos = [t for t in tiles if t.entry.kind == "video" and not t.error]
+    parts = [f"{fps:.0f} fps"]
+    if videos:
+        parts.append(f"GPU {sum(1 for t in videos if t.on_gpu)}/{len(videos)}")
+        parts.append(f"{sum(t.dropped_frames for t in videos)} dropped")
+    if cpu is not None:
+        parts.append(f"CPU {cpu:.0f}%")
+    if ram is not None:
+        parts.append(f"{ram / 1024 ** 3:.1f} GB")
+    return "  ·  ".join(parts)
+
+
 def diagnostics(canvas, cfg) -> str:
     """Text for Help > Copy diagnostics."""
     import PySide6

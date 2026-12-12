@@ -26,8 +26,8 @@ from . import hoverbar, settings_file, tilequeue
 from . import zoom as zoommath
 from .audio import MasterAudio
 from .config import Config
-from .layout import (LayoutResult, Rect, fixed_grid, grid_layout, justified_columns,
-                     justified_rows, puzzle)
+from .layout import (LayoutResult, Rect, filmstrip_layout, fixed_grid, grid_layout,
+                     justified_columns, justified_rows, puzzle)
 from .playlist import GIF, IMAGE, VIDEO, Entry, media_kind, natural_key, siblings
 from .render import Fence, RenderPool, sync_functions
 from .options import NEXT, RANDOM
@@ -88,6 +88,7 @@ class Canvas(QOpenGLWidget):
         self._layout_tiles: list[Tile] = []
         self.layout_info: LayoutResult | None = None
         self.solo: Tile | None = None
+        self.featured: Tile | None = None  # expanded: big, the rest in a strip on the right
         self.hovered: Tile | None = None
         self.dragging_tile: Tile | None = None  # its file is being dragged (the handle)
         self.full_width_bars = False  # Browse mode's preview: the timeline spans the video
@@ -339,6 +340,8 @@ class Canvas(QOpenGLWidget):
                                     tile.pan_y, tile.end_action, self.solo is tile))
         if self.solo in tiles:
             self.set_solo(None)
+        if self.featured in tiles:
+            self.featured = None
         for tile in tiles:
             self._unchecked.discard(tile)
             self._destroy_tile(tile)
@@ -494,6 +497,8 @@ class Canvas(QOpenGLWidget):
         self.cancel_pick()  # the wall changed under the question
         if self.solo is tile:
             self.set_solo(None)
+        if self.featured is tile:
+            self.featured = None
         self._destroy_tile(tile)
         self.tiles.remove(tile)
         self._forget_from_layout({id(tile)})
@@ -504,6 +509,7 @@ class Canvas(QOpenGLWidget):
     def clear(self):
         self.cancel_pick()
         self.set_solo(None)
+        self.featured = None
         if self.selected:
             self.selected = []
             self.selection_changed.emit()
@@ -674,7 +680,8 @@ class Canvas(QOpenGLWidget):
         return (c.layout_mode if len(tiles) > 1 else "single",
                 tuple(id(t) for t in tiles), tuple(round(t.aspect, 3) for t in tiles),
                 tuple(t.entry.size_weight for t in tiles), round(w), round(h), c.gap,
-                round(c.max_crop, 3), c.size_balance, self._seed, c.fixed_cols, c.fixed_rows)
+                round(c.max_crop, 3), c.size_balance, self._seed, c.fixed_cols, c.fixed_rows,
+                id(self.featured) if self.featured in tiles else None)
 
     def _relayout_now(self):
         tiles = self._visible_tiles()
@@ -708,7 +715,9 @@ class Canvas(QOpenGLWidget):
         mode = "grid" if len(tiles) == 1 else c.layout_mode
         if mode in ("grid", "rows", "columns") and any(w != 1.0 for w in weights):
             mode = "puzzle"  # a tile made bigger or smaller: lay out by size
-        if mode == "grid":
+        if self.featured in tiles and len(tiles) > 1:
+            result = filmstrip_layout(aspects, w, h, tiles.index(self.featured), gap)
+        elif mode == "grid":
             result = grid_layout(aspects, w, h, gap)
         elif mode == "fixed-grid":
             result = fixed_grid(aspects, w, h, c.fixed_cols, c.fixed_rows, gap)
@@ -1415,9 +1424,11 @@ class Canvas(QOpenGLWidget):
         r = self._rect_of(tile)
         if r is None or tile.error:
             return None
+        expand = (None if self.full_width_bars or self.solo is not None or len(self.tiles) < 2
+                  else self.featured is tile)
         return hoverbar.layout_bars(self._bars_frame(tile, r), tile.entry.kind,
                                     self._time_width(), zoomed=tile.zoomed,
-                                    full_width=self.full_width_bars)
+                                    full_width=self.full_width_bars, expand=expand)
 
     def _bars_frame(self, tile: Tile, r: QRectF) -> QRectF:
         """The pill sits over the bottom centre of the picture (not the letterbox)."""
@@ -1505,13 +1516,10 @@ class Canvas(QOpenGLWidget):
             self.setCursor(Qt.OpenHandCursor)  # drag to rearrange, or out as a file
         if hot != self._bar_hot:
             self._bar_hot = hot
-            tip = hoverbar.tip_for(hot, live[0], self.solo is live[0]) if live else ""
-            if hot == "mode" and live and self._overridden(live[0]):
-                tip += (f"\nThis tile only; the others: "
-                        f"{hoverbar.MODE_LABELS.get(self.cfg.end_action, 'Loop')}.")
-            if hot and hot.startswith("chip") and live:
-                label = live[1].chips[int(hot[4:])][0]
-                tip = f"Move to “{label}” (Shift+click: copy there)"
+            if hot == "expand":
+                tip = "Back to the wall" if self.featured is live[0] else "Expand"
+            else:
+                tip = hoverbar.tip_for(hot, live[0], self.solo is live[0]) if live else ""
             if tip:
                 QToolTip.showText(global_pos, tip, self)
             else:
@@ -1560,6 +1568,9 @@ class Canvas(QOpenGLWidget):
             self._bar_hot = None  # show the new mode's tooltip
         elif name == "focus":
             self.set_solo(None if self.solo is tile else tile)
+        elif name == "expand":
+            self.set_featured(None if self.featured is tile else tile)
+            self._bar_hot = None  # show the other tooltip
         elif name == "zoom":
             tile.reset_zoom()
             self._bar_hot = None
@@ -1991,6 +2002,16 @@ class Canvas(QOpenGLWidget):
     def sort_by_name(self):
         self.tiles.sort(key=lambda t: natural_key(t.title))
         self.schedule_relayout()
+
+    def set_featured(self, tile: Tile | None):
+        """Expand ``tile`` (big on the left, the others in a column on the right,
+        all still playing), or None for the usual wall."""
+        if tile is self.featured or (tile is not None and tile not in self.tiles):
+            return
+        self.featured = tile
+        self._relayout_timer.stop()
+        self._relayout_now()
+        self.update()
 
     def set_solo(self, tile: Tile | None):
         if tile is self.solo:

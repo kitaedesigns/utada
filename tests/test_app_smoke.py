@@ -2234,7 +2234,9 @@ def test_switching_files_keeps_the_old_frame_and_reports_latency(app, window, cl
     window.load([str(clips / "c0.mp4")])
     assert _wait(app, lambda: c.tiles and c.tiles[0].frames_drawn > 0)
     tile = c.tiles[0]
-    assert tile.last_switch_cold and tile.last_switch_ms is not None
+    # (mpv's playback-restart can arrive just after the first frame is drawn)
+    assert _wait(app, lambda: tile.last_switch_ms is not None, timeout=3)
+    assert tile.last_switch_cold
     shown = []
     real_swap = tile.swap_buffers
 
@@ -3732,15 +3734,26 @@ def test_failed_tile_offers_retry_and_remove(app, window, tmp_path, clips):
     assert len(c.tiles) == 2  # Remove is undoable like any close
 
 
-def test_hidden_tiles_decode_no_video(app, window, clips):
+def test_hidden_tiles_decode_no_video(app, window, clips, tmp_path):
     """With "pause the others while focused" off, the hidden tiles keep playing
-    (and are heard) but decode no video; shown again, they do."""
+    (and are heard) but decode no video; shown again, they do. A silent one keeps
+    its video (without it mpv would have nothing to play)."""
     c = window.canvas
     window.cfg.pause_others_when_focused = False
-    window.load([clips / "c0.mp4", clips / "c2.mp4"])
-    assert _wait(app, lambda: len(c._layout_tiles) == 2 and all(t.frames_drawn for t in c.tiles))
-    a, b = c.tiles
+    voiced = []
+    for i in range(2):
+        out = tmp_path / f"voiced{i}.mp4"
+        subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                        "testsrc2=size=320x180:rate=25:duration=4", "-f", "lavfi", "-i",
+                        "sine=frequency=440:duration=4", "-c:v", "libx264", "-preset",
+                        "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest",
+                        str(out)], check=True)
+        voiced.append(out)
+    window.load(voiced + [clips / "c0.mp4"])
+    assert _wait(app, lambda: len(c._layout_tiles) == 3 and all(t.frames_drawn for t in c.tiles))
+    a, b, silent = c.tiles
     c.set_solo(a)
+    assert not silent._video_hidden  # no sound: it keeps its picture
     assert b._video_hidden and not b.paused and not a._video_hidden
     pump(app, 0.5)
     frames = b.frames_drawn
@@ -3943,3 +3956,88 @@ def test_no_speed_controls_anywhere(app, window, clips, monkeypatch):
     banned = ("speed", "frame step", "next frame", "previous frame", "subtitle", "equalizer")
     assert found and not [t for t in found if any(b in t for b in banned)]
     assert c.tiles[0].player.speed == 1.0
+
+
+def test_expand_puts_one_tile_big_and_the_rest_in_a_strip(app, window, talks):
+    c = window.canvas
+    window.resize(1400, 800)
+    window.load([str(talks / f"t{i}.mp4") for i in range(4)])
+    assert _wait(app, lambda: len(c._layout_tiles) == 4 and all(t.aspect_known for t in c.tiles))
+    second = _tile_for(c, "t1.mp4")
+    bars = _hover(app, c, second)
+    assert bars.corner is not None and not bars.expanded
+    _click(app, c, bars.controls["expand"].center())
+    assert c.featured is second
+    assert _wait(app, lambda: c.layout_info is not None and c.layout_info.method == "filmstrip")
+    rects = {id(t): c._rect_of(t) for t in c.tiles}
+    big = rects[id(second)]
+    others = [rects[id(t)] for t in c.tiles if t is not second]
+    assert all(big.width() * big.height() > r.width() * r.height() for r in others)
+    assert all(r.left() >= big.right() for r in others)  # one column on the right
+    assert len({round(r.center().x()) for r in others}) <= 3  # (centred in the column)
+    pump(app, 0.5)
+    assert not any(t.paused for t in c.tiles)  # the strip keeps playing
+    bars = _hover(app, c, second)
+    assert bars.expanded
+    _click(app, c, bars.controls["expand"].center())  # back to the wall
+    assert c.featured is None
+    assert _wait(app, lambda: c.layout_info.method != "filmstrip")
+    # Closing the big one also ends it.
+    c.set_featured(second)
+    c.remove_tile(second)
+    assert c.featured is None
+    # Browse's preview has no Expand button.
+    assert window.preview.canvas.full_width_bars
+
+
+def test_adding_from_browse_carries_on_at_the_preview_time(app, window, tmp_path):
+    from mosaicplayer import browse
+    c, s, pv = window.canvas, window.sidebar, window.preview
+    folder = tmp_path / "long"
+    folder.mkdir()
+    subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                    "testsrc2=size=320x180:rate=25:duration=10", "-c:v", "libx264", "-preset",
+                    "ultrafast", "-pix_fmt", "yuv420p", str(folder / "ten.mp4")], check=True)
+    window.resize(1400, 800)
+    s.add_root(str(folder))
+    assert _wait(app, lambda: len(s.model.rows) == 1)
+    window.set_app_mode(browse.BROWSE)
+    s.grid.setCurrentIndex(s.model.index(0, 0))
+    assert _wait(app, lambda: pv.canvas.tiles and pv.canvas.tiles[0].frames_drawn)
+    shown = pv.canvas.tiles[0]
+    shown.set_paused(True)
+    shown.seek_to(5.0, exact=True)
+    assert _wait(app, lambda: abs(shown.progress()[0] - 5.0) < 0.1)
+    pv.add_button.click()
+    # The wall is hidden while browsing; the silent clip still loads (it used to
+    # fail: no video track while hidden and no sound = nothing to play).
+    assert _wait(app, lambda: len(c.tiles) == 1 and c.tiles[0].progress()[1] > 0)
+    new = c.tiles[0]
+    assert not new.error and new.entry.position == pytest.approx(5.0, abs=0.1)
+    window.set_app_mode(browse.PLAYBACK)
+    assert _wait(app, lambda: new.frames_drawn > 0 and new.progress()[0] > 0)
+    assert not new.error
+    assert 4.8 <= new.progress()[0] < 8  # started there, not at the beginning
+
+def test_footer_shows_performance_at_the_right(app, window, talks):
+    from mosaicplayer import browse
+    c, f = window.canvas, window.footer
+    window.resize(1600, 800)
+    window.load([str(talks / "t0.mp4"), str(talks / "t1.mp4")])
+    assert _wait(app, lambda: all(t.frames_drawn for t in c.tiles))
+    assert _wait(app, lambda: "CPU" in f.stats, timeout=4)  # needs two samples
+    text = f.stats
+    assert "fps" in text and "GPU" in text and "/2" in text and "dropped" in text and "GB" in text
+    r = f.controls()["stats"]
+    assert abs(r.right() - (f.width() - 10)) < 1  # bottom right
+    assert r.left() > f.controls()["details"].right()
+    assert f._control_at(r.center()) is None  # just a readout
+    window.set_app_mode(browse.BROWSE)
+    window._update_stats()
+    assert f.stats == "" and "stats" not in f.controls()
+    window.set_app_mode(browse.PLAYBACK)
+    window.resize(700, 800)  # no room beside the controls: left out
+    pump(app, 0.2)
+    window._update_stats()
+    assert "stats" not in f.controls()
+

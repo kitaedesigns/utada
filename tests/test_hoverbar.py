@@ -90,3 +90,16 @@ def test_full_width_pill_spans_the_picture():
     full = layout_bars(wide, VIDEO, full_width=True)
     assert full.bottom.width() == wide.width() - 2 * INSET
     assert full.controls["seek"].width() > PILL_MAX
+
+
+def test_expand_button_sits_top_right_when_asked():
+    assert "expand" not in names(hoverbar.layout_bars(BIG, "video"))
+    for expanded in (False, True):
+        bars = hoverbar.layout_bars(BIG, "video", expand=expanded)
+        r = bars.controls["expand"]
+        assert bars.corner == r and bars.expanded is expanded
+        assert r.right() == BIG.right() - hoverbar.INSET and r.top() == BIG.top() + hoverbar.INSET
+        assert bars.control_at(r.center()) == "expand" and bars.contains(r.center())
+        assert not r.intersects(bars.controls["handle"])
+    tiny = hoverbar.layout_bars(QRectF(0, 0, 100, 90), "video", expand=False)
+    assert tiny is None or "expand" not in tiny.controls

@@ -32,31 +32,30 @@ EDGE = QColor(255, 255, 255, 20)
 ACTIVE = QColor(76, 141, 255, 70)  # the accent, as a soft tint behind an active toggle
 WHEEL_STEP = 0.05
 
-TIPS = {
-    "library": "Show the library (Ctrl+B)",
-    "details": "Show the details panel (Ctrl+I)",
-    "play": "Play every tile (Shift+Space)",
-    "mute": "Mute all sound (Ctrl+M)",
-    "volume": "Master volume: scales every tile (Ctrl+Up / Ctrl+Down)",
+TIPS = {  # short; the volume slider and Close all say what they are
+    "library": "Library (Ctrl+B)",
+    "details": "Details (Ctrl+I)",
+    "play": "Play all (Shift+Space)",
+    "mute": "Mute all (Ctrl+M)",
+    "volume": "",
     "maximize": "Maximize (F10)",
     "fullscreen": "Full screen (F11)",
-    "clear": "Close all videos (Ctrl+Shift+Del); Ctrl+Z brings them back",
-    "mode": "When files end, in every tile: Loop, Next or Stop (click to change). "
-            "A tile's own mode button overrides it.",
+    "clear": "",
+    "mode": "At the end of each file",
 }
 CLEAR_LABEL = "Close all"
 ACTIVE_TIPS = {
-    "library": "Hide the library (Ctrl+B)",
-    "details": "Hide the details panel (Ctrl+I)",
-    "play": "Pause every tile (Shift+Space)",
-    "maximize": "Restore the previous size (F10)",
-    "fullscreen": "Leave full screen (F11 or Esc)",
+    "library": "Library (Ctrl+B)",
+    "details": "Details (Ctrl+I)",
+    "play": "Pause all (Shift+Space)",
+    "maximize": "Restore (F10)",
+    "fullscreen": "Leave full screen (F11)",
 }
 
 
 BROWSE_TIPS = {  # (inactive, active)
-    "play": ("Play the preview (Shift+Space)", "Pause the preview (Shift+Space)"),
-    "library": ("Back to the wall (Ctrl+Shift+E)", "Back to the wall (Ctrl+Shift+E)"),
+    "play": ("Play (Shift+Space)", "Pause (Shift+Space)"),
+    "library": ("Back to the wall", "Back to the wall"),
 }
 
 
@@ -79,6 +78,7 @@ class Footer(QWidget):
         self.has_tiles = False  # "Clear all" is greyed out on an empty wall
         self.end_mode = hoverbar.LOOP
         self.context: QWidget | None = None  # Browse: the preview's info bar
+        self.stats = ""  # Playback: the performance readout at the right
         self.setFixedHeight(HEIGHT)
         # Never so narrow that the controls overlap.
         self.setMinimumWidth(int(self._group_width() + 2 * PAD))
@@ -163,8 +163,26 @@ class Footer(QWidget):
         maximize = QRectF(clear.right() + 8, y, BTN, BTN)
         fullscreen = QRectF(maximize.right() + 4, y, BTN, BTN)
         details = QRectF(fullscreen.right() + 8, y, BTN, BTN)
-        return {"details": details, "library": library, "mode": mode, "clear": clear, "play": play, "mute": mute,
-                "volume": volume, "level": level, "maximize": maximize, "fullscreen": fullscreen}
+        out = {"details": details, "library": library, "mode": mode, "clear": clear, "play": play,
+               "mute": mute, "volume": volume, "level": level, "maximize": maximize,
+               "fullscreen": fullscreen}
+        if self.stats:  # bottom right, if there's room beside the controls
+            w = QFontMetricsF(self._stats_font()).horizontalAdvance(self.stats) + 2
+            stats = QRectF(self.width() - PAD - w, y, w, BTN)
+            if stats.left() >= details.right() + GROUP_GAP:
+                out["stats"] = stats
+        return out
+
+    def set_stats(self, text: str):
+        """The performance readout at the right (Playback); "" hides it."""
+        if text != self.stats:
+            self.stats = text
+            self.update()
+
+    def _stats_font(self) -> QFont:
+        f = self._font()
+        f.setPointSizeF(f.pointSizeF() * 0.9)
+        return f
 
     def set_playing(self, on: bool):
         if on != self.playing:
@@ -186,7 +204,7 @@ class Footer(QWidget):
 
     def _control_at(self, pos: QPointF) -> str | None:
         for name, r in self.controls().items():
-            if name not in ("level", "context") and r.contains(pos) and (
+            if name not in ("level", "context", "stats") and r.contains(pos) and (
                     name not in ("clear", "play") or self.has_tiles):
                 return name
         return None
@@ -259,6 +277,10 @@ class Footer(QWidget):
                          hoverbar.MUTED if self.master.muted else hoverbar.ACCENT_COLOR)
         p.setPen(hoverbar.MUTED if self.master.muted else hoverbar.TEXT)
         p.drawText(c["level"], Qt.AlignVCenter | Qt.AlignLeft, self.level_text())
+        if "stats" in c:
+            p.setFont(self._stats_font())
+            p.setPen(hoverbar.MUTED)
+            p.drawText(c["stats"], Qt.AlignVCenter | Qt.AlignRight, self.stats)
         p.end()
 
     def _paint_wall_controls(self, p: QPainter, c: dict):

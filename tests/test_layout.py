@@ -4,8 +4,8 @@ import time
 
 import pytest
 
-from mosaicplayer.layout import (equal_area_layout, fixed_grid, grid_layout, justified_columns,
-                               justified_rows, puzzle, puzzle_layout)
+from mosaicplayer.layout import (equal_area_layout, filmstrip_layout, fixed_grid, grid_layout,
+                               justified_columns, justified_rows, puzzle, puzzle_layout)
 
 EPS = 1e-6
 PORTRAIT, LANDSCAPE, OLD_TV = 9 / 16, 16 / 9, 4 / 3
@@ -303,3 +303,30 @@ def test_auto_grid_shows_whole_pictures_at_any_window_shape():
     # One file fills the window as far as its shape allows.
     one = grid_layout([16 / 9], 1920, 1080).rects[0]
     assert (one.w, one.h) == (1920, 1080)
+
+
+@pytest.mark.parametrize("n", [2, 3, 6, 16])
+@pytest.mark.parametrize("featured", [0, 1])
+def test_filmstrip_puts_one_big_and_the_rest_in_a_column(n, featured):
+    aspects = [LANDSCAPE, PORTRAIT, OLD_TV, 1.0] * 4
+    aspects = aspects[:n]
+    W, H, gap = 1920.0, 1080.0, 4.0
+    result = filmstrip_layout(aspects, W, H, featured, gap)
+    rects = result.rects
+    assert result.method == "filmstrip" and len(rects) == n
+    big = rects[featured]
+    others = [r for i, r in enumerate(rects) if i != featured]
+    for r, a in zip(rects, aspects):
+        assert r.x >= -EPS and r.y >= -EPS and r.x + r.w <= W + EPS and r.y + r.h <= H + EPS
+        assert abs(r.w / r.h - a) < 1e-6  # nothing cropped
+    assert all(big.area > r.area for r in others)
+    strip_left = min(r.x for r in others)
+    assert big.x + big.w <= strip_left + EPS  # the strip is to the right of the big one
+    ys = [r.y for r in others]
+    assert ys == sorted(ys)  # one column, wall order top to bottom
+    for a, b in zip(others, others[1:]):
+        assert a.y + a.h + gap <= b.y + EPS  # no overlaps
+
+
+def test_filmstrip_with_one_video_is_the_grid():
+    assert filmstrip_layout([LANDSCAPE], 800, 600, 0).rects == grid_layout([LANDSCAPE], 800, 600).rects

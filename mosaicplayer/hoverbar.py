@@ -47,28 +47,23 @@ ACCENT_COLOR = QColor(76, 141, 255)  # canvas.ACCENT, the plan's one accent
 
 MODES = (LOOP, NEXT, STOP)  # the mode button cycles these
 MODE_LABELS = {LOOP: "Loop", NEXT: "Next", STOP: "Stop"}
-MODE_TIPS = {
-    LOOP: "When this clip ends: repeat it. Click for Next.",
-    NEXT: "When this clip ends: play the next file in its folder (pictures: after a few "
-          "seconds). Click for Stop.",
-    STOP: "When this clip ends: stop on the last frame. Click for Loop.",
+MODE_TIPS = {  # tooltips stay short (asked for 2026-12-12)
+    LOOP: "At the end: loop",
+    NEXT: "At the end: next file",
+    STOP: "At the end: stop",
 }
 
-TIPS = {
-    "play": "Play or pause (Space)",
-    "prev": "Previous file in the folder (PageUp or P)",
-    "next": "Next file in the folder (PageDown or N)",
-    "mute": "Mute this tile (M); wheel: volume",
-    "volume": "Volume of this tile (Up / Down)",
-    "seek": "Seek",
-    "focus": "Focus this tile (double-click, Enter)",
-    "unfocus": "Show all tiles (double-click, Esc)",
-    "close": "Close this tile (Del)",
-    "zoom": "Reset zoom and pan (0)",
-    "grip": "Drag to move this tile (right-click for more)",
-    "handle": "Drag the file: onto a folder in the library to move it there "
-              "(Ctrl: copy), into Explorer to copy it, or onto another tile to swap",
-    "move": "Move or copy the file to a folder",
+TIPS = {  # only where the icon doesn't say it; play, seek and volume have none
+    "prev": "Previous file (P)",
+    "next": "Next file (N)",
+    "mute": "Mute (M)",
+    "focus": "Focus",
+    "unfocus": "Show all",
+    "close": "Close (Del)",
+    "zoom": "Reset zoom (0)",
+    "grip": "Drag to swap",
+    "handle": "Drag to swap or move the file",
+    "move": "Move to…",
 }
 CHIP_PAD = 9.0  # text padding inside a destination chip (plan 2.11)
 CHIP_MAX = 110.0
@@ -94,6 +89,8 @@ class Bars:
     times: tuple | None = None  # (elapsed QRectF, total QRectF)
     mode_label: bool = False
     chips: list = field(default_factory=list)
+    corner: QRectF | None = None  # the round Expand button, top-right
+    expanded: bool = False  # this tile is the big one (the button shrinks it back)
 
     def control_at(self, pos: QPointF) -> str | None:
         for name, rect in self.controls.items():
@@ -102,7 +99,8 @@ class Bars:
         return None
 
     def contains(self, pos: QPointF) -> bool:
-        return any(b is not None and b.contains(pos) for b in (self.top, self.bottom))
+        return any(b is not None and b.contains(pos)
+                   for b in (self.top, self.bottom, self.corner))
 
 
 def bottom_items(kind: str) -> set[str]:
@@ -129,12 +127,14 @@ def _bottom_width(items: set[str], time_w: float) -> float:
 
 
 def layout_bars(picture: QRectF, kind: str, time_w: float = 34.0,
-                zoomed: bool = False, full_width: bool = False, **_ignored) -> Bars | None:
+                zoomed: bool = False, full_width: bool = False, expand: bool | None = None,
+                **_ignored) -> Bars | None:
     """The pill for a tile whose picture is at ``picture``; None if too small.
 
     ``time_w`` is the width of one time label ("12:34"), measured by the caller.
     ``zoomed``: a reset-zoom button (plan 2.9). ``full_width``: a video's pill
     spans the whole picture (Browse mode's preview: one big timeline).
+    ``expand``: None for no Expand button, else whether the tile is expanded.
     """
     r = picture
     avail = r.width() - 2 * INSET
@@ -190,7 +190,12 @@ def layout_bars(picture: QRectF, kind: str, time_w: float = 34.0,
     if r.height() >= 2 * BAR_H + 3 * INSET and r.width() >= BAR_H + 2 * INSET:
         top = QRectF(r.left() + INSET, r.top() + INSET, BAR_H, BAR_H)
         controls["handle"] = top
-    return Bars(top, pill, controls, None, times)
+    corner = None
+    if (expand is not None and top is not None
+            and r.width() >= 2 * BAR_H + 3 * INSET):
+        corner = QRectF(r.right() - INSET - BAR_H, r.top() + INSET, BAR_H, BAR_H)
+        controls["expand"] = corner
+    return Bars(top, pill, controls, None, times, corner=corner, expanded=bool(expand))
 
 
 def seek_fraction(bars: Bars, x: float) -> float:
@@ -223,7 +228,7 @@ def paint_bars(p: QPainter, bars: Bars, tile, opacity: float, hot: str | None,
     p.setOpacity(opacity)
     p.setRenderHint(QPainter.Antialiasing)
     p.setFont(font)
-    for bar in (bars.top, bars.bottom):
+    for bar in (bars.top, bars.bottom, bars.corner):
         if bar is not None:
             p.setPen(QPen(BAR_EDGE, 1))
             p.setBrush(BAR_COLOR)
@@ -244,6 +249,8 @@ def paint_bars(p: QPainter, bars: Bars, tile, opacity: float, hot: str | None,
                 p.drawEllipse(QPointF(g.x() + dx, g.y() + dy), 1.3, 1.3)
     if "handle" in c:
         _drag_icon(p, c["handle"], TEXT if hot == "handle" else MUTED)
+    if "expand" in c:
+        _expand_icon(p, c["expand"], TEXT if hot == "expand" else MUTED, bars.expanded)
     if "play" in c:
         _icon(p, "play" if tile.paused else "pause", c["play"])
     if "prev" in c:
@@ -346,6 +353,25 @@ def _drag_icon(p: QPainter, box: QRectF, color: QColor):
         back = QPointF(tip.x() - dx * h, tip.y() - dy * h)
         side = QPointF(dy * h, dx * h)
         p.drawPolyline([back + side, tip, back - side])
+    p.restore()
+
+
+def _expand_icon(p: QPainter, box: QRectF, color: QColor, shrink: bool):
+    """Two corner brackets pointing out (expand) or in (back to the wall)."""
+    p.save()
+    p.setPen(QPen(color, 1.6, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    p.setBrush(Qt.NoBrush)
+    c = box.center()
+    a, s = 6.5, 3.5  # corner distance from the centre, bracket arm length
+    for dx, dy in ((1, -1), (-1, 1)):
+        if shrink:  # brackets near the centre, opening outwards
+            corner = QPointF(c.x() + dx * 1.5, c.y() + dy * 1.5)
+            sx, sy = dx, dy
+        else:
+            corner = QPointF(c.x() + dx * a, c.y() + dy * a)
+            sx, sy = -dx, -dy
+        p.drawPolyline([QPointF(corner.x() + sx * s, corner.y()), corner,
+                        QPointF(corner.x(), corner.y() + sy * s)])
     p.restore()
 
 
@@ -459,7 +485,5 @@ def tip_for(name: str | None, tile, focused: bool) -> str:
     if name == "focus":
         return TIPS["unfocus" if focused else "focus"]
     if name.startswith("chip"):
-        return "Move the file to this folder (Shift+click: copy)"
-    if name == "play" and tile.entry.kind == GIF:
-        return "Play or pause the GIF (Space)"
+        return "Shift: copy"
     return TIPS.get(name, "")

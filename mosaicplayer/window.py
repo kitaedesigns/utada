@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 from dataclasses import fields
 from pathlib import Path
 
@@ -29,7 +30,7 @@ from .tile import Tile
 from .settings_dialog import RELOAD_FIELDS, SettingsDialog
 from .sidebar import PLAYLIST as LIBRARY_PLAYLIST, TAG as LIBRARY_TAG, Sidebar, reveal_in_explorer
 from .thumbs import ThumbCache, ThumbService, file_key
-from .support import log_dir
+from .support import log_dir, process_usage, stats_text
 from .options import END_ACTIONS, LOOP, NEXT, STOP
 from .winmode import FULLSCREEN, MAXIMIZED, NORMAL
 
@@ -132,7 +133,7 @@ class MainWindow(QMainWindow):
         service = ThumbService(ThumbCache(cap_mb=config.thumb_cache_mb), parent=self)
         self.sidebar = Sidebar(config, self, service=service)
         self.sidebar.setMinimumWidth(180)
-        self.sidebar.add_requested.connect(self.load)
+        self.sidebar.add_requested.connect(self._add_from_preview)
         self.sidebar.play_folder_requested.connect(self.play_queue)
         self.sidebar.remove_from_wall_requested.connect(self._remove_path_from_wall)
         self.sidebar.delete_requested.connect(self.delete_files)
@@ -148,7 +149,7 @@ class MainWindow(QMainWindow):
         # Browse mode (2.14): the library wide on the left, one file playing here.
         self.preview = browse.PreviewPane(config, self)
         self.preview.hide()
-        self.preview.add_requested.connect(self.load)
+        self.preview.add_requested.connect(self._add_from_preview)
         self.preview.cut_requested.connect(self.open_in_losslesscut)
         self.preview.delete_requested.connect(self.delete_files)
         self.preview.canvas.message.connect(self.toast)
@@ -182,6 +183,11 @@ class MainWindow(QMainWindow):
         self._details_timer = QTimer(self, interval=1000)
         self._details_timer.timeout.connect(self._refresh_details)
         self._details_timer.start()
+        # Performance readout at the footer's right (Playback, with tiles).
+        self._usage_mark = None  # (time, CPU seconds) at the last update
+        self._stats_timer = QTimer(self, interval=1000)
+        self._stats_timer.timeout.connect(self._update_stats)
+        self._stats_timer.start()
         # The chevron tabs on the wall's inner edges.
         self.library_tab = details.EdgeTab("left", self.canvas)
         self.library_tab.clicked.connect(self.toggle_library)
@@ -623,18 +629,15 @@ class MainWindow(QMainWindow):
             radial.Item("rotate", "Rotate", "rotate", stay=True,
                         run=lambda m: [t.rotate_by(-90 if m & Qt.ShiftModifier else 90)
                                        for t in targets],
-                        tip="Turn 90° clockwise (Shift: anticlockwise)"),
+                        tip="Shift: anticlockwise"),
             radial.Item("flip", "Flip", "flip", stay=True,
-                        run=lambda m: ([t.toggle_flip() for t in targets], c.update()),
-                        tip="Mirror left to right"),
+                        run=lambda m: ([t.toggle_flip() for t in targets], c.update())),
             radial.Item("focus", "Show all" if c.solo is tile else "Focus", "focus",
                         run=lambda m: c.set_solo(None if c.solo is tile else tile)),
             radial.Item("close", "Close" if len(targets) == 1 else f"Close {len(targets)}",
-                        "x", danger=True, run=lambda m: self.remove_tiles(targets),
-                        tip="Close the tile (Del)"),
+                        "x", danger=True, run=lambda m: self.remove_tiles(targets)),
         ]
-        hub = radial.Item("more", "More", run=lambda m: self.classic_menu(tile, where),
-                          tip="All actions (Shift+right-click)")
+        hub = radial.Item("more", "More", run=lambda m: self.classic_menu(tile, where))
         self.radial.popup(self.mapFromGlobal(where), items, hub)
 
     def file_ring(self, paths: list[str], where, full_menu):
@@ -643,11 +646,10 @@ class MainWindow(QMainWindow):
             self._make_current(("path", paths[0]))
         fresh = [p for p in paths if not self._tiles_showing([p])]
         items = [radial.Item("add", "Add to wall", "plus", enabled=bool(fresh),
-                             run=lambda m: self.load(fresh),
-                             tip="Add to the wall (Enter)" if fresh else "Already on the wall")]
+                             run=lambda m: self._add_from_preview(fresh),
+                             tip="" if fresh else "Already on the wall")]
         items += self._file_ring_items(paths)
-        hub = radial.Item("more", "More", run=lambda m: full_menu(),
-                          tip="All actions (Shift+right-click)")
+        hub = radial.Item("more", "More", run=lambda m: full_menu())
         self.radial.popup(self.mapFromGlobal(where), items, hub)
 
     def _file_ring_items(self, paths: list[str]) -> list[radial.Item]:
@@ -660,25 +662,19 @@ class MainWindow(QMainWindow):
             items.append(radial.Item(
                 f"dest{i}", dest.label, color=dest.color, enabled=not problem,
                 run=lambda m, i=i: self.send_paths(paths, i, bool(m & Qt.ShiftModifier)),
-                tip=f"Move to {dest.path} (Shift+click: copy)" if not problem
-                else f"{dest.path} ({problem})"))
+                tip=problem or "Shift: copy"))
         fav = self.is_favorite(paths)
         items.append(radial.Item("favorite", "Unfavorite" if fav else "Favorite",
                                  "star-filled" if fav else "star",
-                                 run=lambda m: self.set_favorite(paths, not fav),
-                                 tip="Take off the Favorite tag" if fav else
-                                 "Tag as Favorite (find them under Tags in the library)"))
+                                 run=lambda m: self.set_favorite(paths, not fav)))
         items.append(radial.Item("move", "Move to…", "move",
-                                 run=lambda m: self._move_paths_menu(paths),
-                                 tip="Move or copy to any folder"))
+                                 run=lambda m: self._move_paths_menu(paths)))
         items.append(radial.Item("tags", "Tags", "tag",
                                  run=lambda m: self.tagging.edit_tags(paths)))
         items.append(radial.Item("cut", "LosslessCut", "scissors",
-                                 run=lambda m: self.open_in_losslesscut(paths[0]),
-                                 tip="Open the file in LosslessCut"))
+                                 run=lambda m: self.open_in_losslesscut(paths[0])))
         items.append(radial.Item("delete", "Delete", "trash", danger=True,
-                                 run=lambda m: self.delete_files(paths),
-                                 tip="Send the file to the Recycle Bin (asks first)"))
+                                 run=lambda m: self.delete_files(paths)))
         return items
 
     def is_favorite(self, paths: list[str]) -> bool:
@@ -812,9 +808,8 @@ class MainWindow(QMainWindow):
                            f"Close {len(targets)} selected tiles\tDel",
                            lambda: self.remove_tiles(targets))
             if paths:
-                delete = menu.addAction(theme.icon("trash", theme.DANGER), "Delete file…\tShift+Del",
-                                        lambda: self.delete_files(paths))
-                delete.setToolTip("Send to the Recycle Bin (asks first)")
+                menu.addAction(theme.icon("trash", theme.DANGER), "Delete file…\tShift+Del",
+                               lambda: self.delete_files(paths))
             menu.addSeparator()
         if c.tiles:
             menu.addAction("Clear all…\tCtrl+Shift+Del", self.clear_all)
@@ -842,7 +837,19 @@ class MainWindow(QMainWindow):
             return int(row[1]) * int(row[2])
         return None
 
-    def load(self, inputs, recursive: bool | None = None, target: Tile | None = None):
+    def _add_from_preview(self, paths):
+        """Add from the library or Browse: a file playing in the preview carries on
+        on the wall from where the preview is (others start as usual)."""
+        tiles = self.preview.canvas.tiles
+        start = {}
+        if self.app_mode == browse.BROWSE and tiles and tiles[0].entry.kind == VIDEO:
+            pos, _ = tiles[0].progress()
+            if pos > 0.5:
+                start[_path_key(tiles[0].entry.path)] = pos
+        self.load(paths, start_at=start)
+
+    def load(self, inputs, recursive: bool | None = None, target: Tile | None = None,
+             start_at: dict | None = None):
         """Add files, folders and playlists as tiles; the wall holds at most MAX_TILES.
 
         Videos, GIFs and images are added in the order given (folders in natural
@@ -851,7 +858,7 @@ class MainWindow(QMainWindow):
         left out and listed in one notice. ``recursive`` (default: the setting)
         includes the subfolders of folders. When the wall is full, a single
         file replaces ``target`` (the tile it was dropped on) or else the tile
-        clicked next.
+        clicked next. ``start_at``: {path key: seconds} to start those files at.
         """
         c = self.canvas
         c.cancel_pick()
@@ -890,6 +897,9 @@ class MainWindow(QMainWindow):
                     skipped.add("No videos, GIFs or images in", name)
                 for e in found:
                     e.start_random = self.cfg.start_random
+                    at = (start_at or {}).get(_path_key(e.path))
+                    if at:
+                        e.position, e.start_random = at, False
                 new_files += found
             entries += found
         # Playlists may name web addresses or files that are gone.
@@ -1359,7 +1369,7 @@ class MainWindow(QMainWindow):
             act = menu.addAction(sendto.swatch(dest.color, warn=bool(problem)),
                                  f"{dest.label}{keys}",
                                  lambda i=i: self.send_paths(paths(), i, copy))
-            act.setToolTip(f"{dest.path} ({problem})" if problem else dest.path)
+            act.setToolTip(problem or "")
         menu.setToolTipsVisible(True)
         if self.destinations:
             menu.addSeparator()
@@ -1877,6 +1887,23 @@ class MainWindow(QMainWindow):
 
     def toggle_app_mode(self, *_):
         self.set_app_mode(browse.PLAYBACK if self.app_mode == browse.BROWSE else browse.BROWSE)
+
+    def _update_stats(self):
+        c = self.canvas
+        if self.app_mode != browse.PLAYBACK or not c.tiles:
+            self.footer.set_stats("")
+            return
+        cpu = ram = None
+        usage = process_usage()
+        now = time.monotonic()
+        if usage is not None:
+            used, ram = usage
+            if self._usage_mark is not None and now > self._usage_mark[0]:
+                cores = os.cpu_count() or 1
+                cpu = max(0.0, (used - self._usage_mark[1]) / (now - self._usage_mark[0])
+                          / cores * 100)
+            self._usage_mark = (now, used)
+        self.footer.set_stats(stats_text(c.tiles, c.tile_fps(), cpu, ram))
 
     def set_app_mode(self, mode: str):
         """Playback: the wall (and the library if open). Browse: the library's

@@ -40,8 +40,6 @@ class ModeSwitch(QWidget):
         self.setMouseTracking(True)
         self.setFixedSize(2 * self.SEG_W + 4, self.H)
         self.setCursor(Qt.PointingHandCursor)
-        self.setToolTip("Playback: the video wall  •  Browse: big thumbnails and a preview "
-                        "(Ctrl+Shift+E)")
         self._font = QFont(self.font())
         self._font.setPointSizeF(9.0)
         self._font.setWeight(QFont.DemiBold)
@@ -155,13 +153,10 @@ class PreviewPane(QWidget):
         self.details = ElidedLabel("")
         self.details.setStyleSheet(f"color: {theme.MUTED};")
         self.add_button = QPushButton(theme.icon("plus", theme.TEXT), "Add to wall")
-        self.add_button.setToolTip("Add this file to the video wall (Enter)")
         self.add_button.clicked.connect(lambda: self.path and self.add_requested.emit([self.path]))
         self.cut_button = QPushButton(theme.icon("scissors", theme.TEXT), "LosslessCut")
-        self.cut_button.setToolTip("Open this file in LosslessCut")
         self.cut_button.clicked.connect(lambda: self.path and self.cut_requested.emit(self.path))
         self.delete_button = QPushButton(theme.icon("trash", theme.DANGER), "Delete")
-        self.delete_button.setToolTip("Send this file to the Recycle Bin (asks first)")
         self.delete_button.clicked.connect(
             lambda: self.path and self.delete_requested.emit([self.path]))
         row = QHBoxLayout(self.info_bar)

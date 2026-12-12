@@ -90,9 +90,7 @@ class SettingsDialog(QDialog):
                                        "current one)", checked=c.one_at_a_time)
         self.max_playing = QSpinBox(minimum=0, maximum=16, value=c.max_playing)
         self.max_playing.setSpecialValueText("Auto")
-        self.max_playing.setToolTip("Auto: every video on the wall plays (the wall only takes "
-                                    "as many as the graphics card can play). A number: the "
-                                    "rest wait, paused, with \"Paused (limit)\".")
+        self.max_playing.setToolTip("Auto: no limit. Over a number, the rest wait paused.")
         self.pause_others = QCheckBox("Pause the other videos while one is focused",
                                       checked=c.pause_others_when_focused)
         self.solo_audio = QCheckBox("Solo audio: only the tile under the mouse (or the "
