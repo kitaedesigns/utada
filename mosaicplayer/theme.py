@@ -12,11 +12,12 @@ rounded, borderless popups.
 
 from __future__ import annotations
 
+import os
 import sys
 
 from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, Qt
-from PySide6.QtGui import (QColor, QGuiApplication, QIcon, QPainter, QPainterPath, QPalette,
-                           QPen, QPixmap)
+from PySide6.QtGui import (QColor, QGuiApplication, QIcon, QImage, QPainter, QPainterPath,
+                           QPalette, QPen, QPixmap)
 from PySide6.QtWidgets import QApplication, QComboBox, QMenu, QWidget
 
 # --- colours (the plan's dark theme) --------------------------------------------
@@ -152,6 +153,71 @@ QLabel {{ background: transparent; }}
 """
 
 
+# --- small images the style sheet points at ---------------------------------------
+# Styling a check box, combo box, spin box, menu or tree branch replaces Qt's own
+# drawing, which removes its tick marks and arrows; these put them back.
+
+_UI_IMAGES = {  # name: (icon, colour, size in px)
+    "check": ("check", "#ffffff", 14), "menu-check": ("check", TEXT, 14),
+    "arrow-down": ("chevron-down", MUTED, 12), "arrow-up": ("chevron-up", MUTED, 12),
+    "arrow-right": ("chevron-right", MUTED, 12),
+    "arrow-down-faint": ("chevron-down", FAINT, 12),
+    "branch-closed": ("chevron-right", FAINT, 12), "branch-open": ("chevron-down", FAINT, 12),
+}
+_ui_dir: list = []
+
+
+def ui_url(name: str) -> str:
+    """A style sheet ``url(...)`` for one of the small images above (drawn once into
+    a temporary folder, at 1x and 2x)."""
+    if not _ui_dir:
+        import tempfile
+        folder = os.path.join(tempfile.gettempdir(), "diva-ui-1")  # bump when they change
+        os.makedirs(folder, exist_ok=True)
+        for key, (glyph, color, size) in _UI_IMAGES.items():
+            for ratio, suffix in ((1, ""), (2, "@2x")):
+                path = os.path.join(folder, f"{key}{suffix}.png")
+                if os.path.exists(path):
+                    continue
+                img = QImage(size * ratio, size * ratio, QImage.Format_ARGB32_Premultiplied)
+                img.fill(Qt.transparent)
+                p = QPainter(img)
+                p.setRenderHint(QPainter.Antialiasing)
+                p.scale(ratio, ratio)
+                draw_icon(p, glyph, QRectF(0, 0, size, size), QColor(color))
+                p.end()
+                img.save(path)
+        _ui_dir.append(folder.replace("\\", "/"))
+    return f"url({_ui_dir[0]}/{name}.png)"
+
+
+def _images_style() -> str:
+    u = ui_url
+    return f"""
+QCheckBox::indicator:checked {{ image: {u('check')}; }}
+QComboBox::down-arrow {{ image: {u('arrow-down')}; width: 12px; height: 12px; }}
+QComboBox::down-arrow:disabled {{ image: {u('arrow-down-faint')}; }}
+QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{ image: {u('arrow-up')}; width: 10px;
+    height: 10px; }}
+QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{ image: {u('arrow-down')}; width: 10px;
+    height: 10px; }}
+QMenu::indicator:checked {{ image: {u('menu-check')}; }}
+QMenu::right-arrow {{ image: {u('arrow-right')}; }}
+QHeaderView::down-arrow {{ image: {u('arrow-down')}; width: 10px; height: 10px; }}
+QHeaderView::up-arrow {{ image: {u('arrow-up')}; width: 10px; height: 10px; }}
+{branch_style()}"""
+
+
+def branch_style(prefix: str = "") -> str:
+    """Expand arrows for a styled tree (``prefix`` scopes it, as the library does)."""
+    u = ui_url
+    sel = f"{prefix}QTreeView::branch"
+    return f"""
+{sel}:has-children:closed {{ image: {u('branch-closed')}; }}
+{sel}:has-children:open {{ image: {u('branch-open')}; }}
+"""
+
+
 def palette() -> QPalette:
     pal = QPalette()
     roles = {
@@ -224,7 +290,7 @@ def apply(app: QApplication | None = None) -> None:
         pass  # Qt before 6.8
     app.setStyle("Fusion")
     app.setPalette(palette())
-    app.setStyleSheet(STYLE)
+    app.setStyleSheet(STYLE + _images_style())
     chrome = _Chrome(app)
     app.installEventFilter(chrome)
     _installed.append(chrome)
@@ -445,6 +511,12 @@ def draw_icon(p: QPainter, name: str, box: QRectF, color: QColor) -> None:
         d = -1 if name == "chevron-left" else 1
         p.drawPolyline([QPointF(8 - 2.5 * d, 3.5), QPointF(8 + 2.5 * d, 8),
                         QPointF(8 - 2.5 * d, 12.5)])
+    elif name == "check":
+        p.drawPolyline([QPointF(3.5, 8.4), QPointF(6.6, 11.4), QPointF(12.5, 4.8)])
+    elif name in ("chevron-up", "chevron-down"):
+        d = -1 if name == "chevron-up" else 1
+        p.drawPolyline([QPointF(3.5, 8 - 2.5 * d), QPointF(8, 8 + 2.5 * d),
+                        QPointF(12.5, 8 - 2.5 * d)])
     elif name == "dots":
         p.setBrush(color)
         for x in (3.5, 8, 12.5):

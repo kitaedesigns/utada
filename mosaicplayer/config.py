@@ -6,6 +6,7 @@ imported once, the first time there is no settings.json yet.
 
 from __future__ import annotations
 
+import os
 import sys
 from dataclasses import dataclass, field, fields
 
@@ -78,8 +79,10 @@ _RENAMED = ((("gridmosaic", "gridmosaic"), ("mosaicplayer", "mosaicplayer")),
 
 def import_old_settings() -> None:
     """The first time there is no settings.json: bring in the QSettings of
-    earlier versions (under the old GridMosaic name, or MosaicPlayer's)."""
-    if settings_file.exists():
+    earlier versions (under the old GridMosaic name, or MosaicPlayer's).
+    Not with ``DIVA_FRESH_PROFILE`` (a packaged-build check that must not read
+    the registry of the PC it runs on)."""
+    if settings_file.exists() or os.environ.get("DIVA_FRESH_PROFILE"):
         return
     for old_name, new_name in _RENAMED:
         new = QSettings(*new_name)

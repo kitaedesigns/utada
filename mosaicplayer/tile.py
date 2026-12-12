@@ -258,7 +258,7 @@ class Tile(QObject):
             mute="yes" if self._silent() else "no",
             aid="no" if entry.muted else "auto",
             pause=entry.paused,
-            speed=entry.rate,
+            speed=1.0,  # no speed controls (plan: out of scope); a playlist's rate is kept
             video_rotate=entry.rotate % 360,
             volume=self._effective_volume() * 100,
             # Whole picture, never stretched (plan 2.3). The layouts size tiles to
@@ -649,11 +649,6 @@ class Tile(QObject):
         """Mirror left to right. Drawn mirrored by the canvas: free, and it keeps
         the zero-copy GPU decoding (an mpv filter would not)."""
         self.entry.flip = not self.entry.flip
-
-    @_while_open
-    def set_speed(self, rate: float):
-        self.entry.rate = max(0.1, min(rate, 8.0))
-        self.player.speed = self.entry.rate
 
     @_while_open
     def _loop_value(self, action: str) -> str:

@@ -1236,9 +1236,6 @@ class Canvas(QOpenGLWidget):
                 p.setBrush(QColor(255, 255, 255, 220))
                 p.drawRect(QRectF(r.right() - 25, r.top() + 13, 4, 12))
                 p.drawRect(QRectF(r.right() - 17, r.top() + 13, 4, 12))
-            if tile.audible and tile.has_audio is not False:
-                p.setPen(QColor(120, 220, 255))
-                p.drawText(QPointF(r.left() + 8, r.top() + 20), "🔊")
             if self.cfg.titles == "always":
                 self._paint_info_bar(p, tile, r, full=False)
 
@@ -1492,11 +1489,20 @@ class Canvas(QOpenGLWidget):
             return
         self.hide_bar()
 
+    def _handle_at(self, tile: Tile | None, pos: QPointF) -> hoverbar.Bars | None:
+        """``tile``'s bars, if ``pos`` is on its top-left drag handle."""
+        if tile is None or tile.error:
+            return None
+        bars = self._bars_for(tile)
+        handle = bars.controls.get("handle") if bars is not None else None
+        return bars if handle is not None and handle.contains(pos) else None
+
     def _bar_hover(self, pos: QPointF, global_pos):
         live = self._live_bars(pos)
         hot = live[1].control_at(pos) if live else None
-        if live is not None and self._on_title(live[1], pos):
-            self.setCursor(Qt.OpenHandCursor)  # drag to rearrange
+        if ((live is not None and (self._on_title(live[1], pos) or hot == "handle"))
+                or (live is None and self._handle_at(self.hovered, pos) is not None)):
+            self.setCursor(Qt.OpenHandCursor)  # drag to rearrange, or out as a file
         if hot != self._bar_hot:
             self._bar_hot = hot
             tip = hoverbar.tip_for(hot, live[0], self.solo is live[0]) if live else ""
@@ -1719,6 +1725,13 @@ class Canvas(QOpenGLWidget):
             if live is not None:
                 # The bars are controls: no pause toggle, no tile drag from here.
                 self._bar_press(*live, pos, event.modifiers())
+                return
+            handle = self._handle_at(tile, pos)
+            if handle is not None:
+                # The corner handle works even while the controls are still fading
+                # in (or have faded out): that corner always drags the tile.
+                self.show_bar(tile)
+                self._bar_press(tile, handle, pos, event.modifiers())
                 return
         if self.pick is not None:
             # Choosing a tile to replace: a left click on a tile answers;
@@ -2082,10 +2095,6 @@ class Canvas(QOpenGLWidget):
         for t in self.tiles:
             if t is not source:
                 t.seek_to(pos, exact=True)
-
-    def set_all_speed(self, rate: float):
-        for t in self.tiles:
-            t.set_speed(rate)
 
     def set_all_end_action(self, action: str):
         """The global mode (footer, Playback menu): every tile follows it again."""

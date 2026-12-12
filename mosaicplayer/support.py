@@ -20,7 +20,11 @@ LOG_MAX_BYTES = 2_500_000  # app.log plus one older file: about 5 MB at most (pl
 
 
 def log_dir() -> Path:
-    """%LOCALAPPDATA%\\Diva Video Player\\logs on Windows (~/.local/share/... on Linux)."""
+    """%LOCALAPPDATA%\\Diva Video Player\\logs on Windows (~/.local/share/... on Linux);
+    inside ``DIVA_CONFIG_DIR`` when that is set (a separate profile, as in tests)."""
+    override = os.environ.get("DIVA_CONFIG_DIR")
+    if override:
+        return Path(override) / "logs"
     base = QStandardPaths.writableLocation(QStandardPaths.GenericDataLocation)
     return Path(base) / APP_NAME / "logs"
 

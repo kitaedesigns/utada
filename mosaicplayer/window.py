@@ -68,7 +68,6 @@ HELP = f"""<h3>{APP_NAME} keys</h3><table cellspacing=4>
 </table>"""
 
 PLAYLIST_SETTINGS_KEY = "mosaicplayer"  # in the playlist's #P: line (GridPlayer ignores it)
-SPEEDS = (0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0)
 PLAYLIST_FILTER = "Playlists (*.gpls *.m3u *.m3u8)"
 FAVORITE_TAG = "Favorite"  # the radial menu's Favorite is this tag
 VIDEO_FILTER = ("Videos, GIFs, images and playlists ("
@@ -455,9 +454,6 @@ class MainWindow(QMainWindow):
         self._act(m, "Restart all", c.restart_all, ["Home"])
         self._act(m, "Random positions for all", lambda: [t.seek_random() for t in c.tiles], ["S"])
         self._act(m, "Sync all to the current video", self._current(c.sync_to), ["Y"])
-        speed = m.addMenu("Speed for all")
-        for rate in SPEEDS:
-            self._act(speed, f"{rate:g}×", lambda _=False, r=rate: c.set_all_speed(r))
         ends = m.addMenu("When a video ends")
         group = QActionGroup(self)
         self.end_actions = {}
@@ -795,11 +791,6 @@ class MainWindow(QMainWindow):
             size.addAction("Normal\tAlt+0", lambda: c.reset_tile_size(tile))
             more.addAction("Sync all to this video", lambda: c.sync_to(tile))
             more.addAction("Replace with random from folder", lambda: c.replace_with_random(tile))
-            speed = more.addMenu("Speed")
-            for rate in SPEEDS:
-                a = speed.addAction(f"{rate:g}×", lambda r=rate: tile.set_speed(r))
-                a.setCheckable(True)
-                a.setChecked(abs(tile.entry.rate - rate) < 1e-6)
             volume = more.addMenu("Volume")
             for v in (0.25, 0.5, 0.75, 1.0, 1.25):
                 volume.addAction(f"{int(v * 100)}%", lambda v=v: tile.set_volume(v))
@@ -1906,6 +1897,7 @@ class MainWindow(QMainWindow):
             s.show()
             s.set_browse(True)
             self.preview.show()
+            self.footer.set_context(self.preview.info_bar)  # the preview's row, below
             self._remember_details_width()
             self.details_panel.hide()
             total = max(2, sum(self.body.sizes()))
@@ -1918,6 +1910,7 @@ class MainWindow(QMainWindow):
             self.app_mode = mode
             self.preview.stop()
             self.preview.hide()
+            self.footer.set_context(None)
             s.set_browse(False)
             c.show()
             s.setVisible(self.cfg.library_open and not self._panels_hidden_fs)
@@ -1958,8 +1951,7 @@ class MainWindow(QMainWindow):
         tags = self.library_db.tags_of(item.path)
         if tags:
             facts.append("  ".join(f"#{t}" for t in tags))
-        facts.append(os.path.dirname(item.path))
-        self.preview.show_file(item.path, "  •  ".join(facts[:-1]) + "\n" + facts[-1])
+        self.preview.show_file(item.path, "  •  ".join(facts))  # one row, in the footer
 
     def toggle_library(self, *_):
         if self.app_mode == browse.BROWSE:
@@ -2487,13 +2479,16 @@ class MainWindow(QMainWindow):
     def toggle_play_all(self):
         """Footer play/pause and Shift+Space: pause everything that plays, or
         play every tile when all are paused."""
-        c = self.canvas
+        c = self.preview.canvas if self.app_mode == browse.BROWSE else self.canvas
         c.set_all_paused(not c.all_paused())
         self._sync_play_button()
 
     def _sync_play_button(self):
         c = self.canvas
         c.sync_hidden_video()  # every 250 ms: cheap, and catches every way a tile plays
+        if self.app_mode == browse.BROWSE:
+            c = self.preview.canvas  # Browse: the footer plays and pauses the preview
+        self.footer.set_has_tiles(bool(c.tiles))
         self.footer.set_playing(bool(c.tiles) and not c.all_paused())
 
     def _master_step(self, step: float):

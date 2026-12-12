@@ -4,7 +4,11 @@ Left: the Library button (plan 2.7) and "All: Loop/Next/Stop" (plan 2.13).
 Centre: play/pause every tile, then the master mute, volume and level (plan
 2.5). Right: Close all, then the window buttons, Maximize and Full screen
 (plan 2.6), and last the Details panel button. It stays visible in full screen,
-so the buttons can undo it."""
+so the buttons can undo it.
+
+It follows the mode: in Browse, the window gives it the preview's one-row info
+bar (``set_context``): name, facts and the file's buttons take the place of
+"All: Loop" and Close all, and play/pause acts on the preview."""
 
 from __future__ import annotations
 
@@ -50,6 +54,12 @@ ACTIVE_TIPS = {
 }
 
 
+BROWSE_TIPS = {  # (inactive, active)
+    "play": ("Play the preview (Shift+Space)", "Pause the preview (Shift+Space)"),
+    "library": ("Back to the wall (Ctrl+Shift+E)", "Back to the wall (Ctrl+Shift+E)"),
+}
+
+
 class Footer(QWidget):
     maximize_clicked = Signal()
     fullscreen_clicked = Signal()
@@ -68,6 +78,7 @@ class Footer(QWidget):
         self.details_open = False
         self.has_tiles = False  # "Clear all" is greyed out on an empty wall
         self.end_mode = hoverbar.LOOP
+        self.context: QWidget | None = None  # Browse: the preview's info bar
         self.setFixedHeight(HEIGHT)
         # Never so narrow that the controls overlap.
         self.setMinimumWidth(int(self._group_width() + 2 * PAD))
@@ -98,11 +109,49 @@ class Footer(QWidget):
         return (BTN + 8 + self._mode_width() + GROUP_GAP + self._centre_width() + GROUP_GAP
                 + self._clear_width() + 8 + BTN + 4 + BTN + 8 + BTN)
 
+    def set_context(self, widget: QWidget | None):
+        """Show ``widget`` in the bar (Browse), or the wall's own controls (None)."""
+        if widget is self.context:
+            return
+        if self.context is not None:
+            self.context.hide()
+        self.context = widget
+        if widget is not None:
+            widget.setParent(self)
+            widget.show()
+        self._hot = None
+        self._place_context()
+        self.update()
+
+    def _place_context(self):
+        if self.context is not None:
+            self.context.setGeometry(self.controls()["context"].toAlignedRect())
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._place_context()
+
     def controls(self) -> dict[str, QRectF]:
         """name -> rect, all in one group in the bottom centre (2.14): "library",
         "mode"; "play", "mute", "volume" (the slider's hit area), "level"
-        (readout); "clear", "maximize", "fullscreen", "details"."""
+        (readout); "clear", "maximize", "fullscreen", "details". With a context
+        (Browse) the playing controls sit at the left, the window buttons at the
+        right and "context" between them, instead of "mode" and "clear"."""
         y = (HEIGHT - BTN) / 2
+        if self.context is not None:
+            library = QRectF(PAD, y, BTN, BTN)
+            play = QRectF(library.right() + 12, (HEIGHT - PLAY) / 2, PLAY, PLAY)
+            mute = QRectF(play.right() + 14, y, BTN, BTN)
+            volume = QRectF(mute.right() + 4, y, SLIDER_W, BTN)
+            level = QRectF(volume.right() + 6, y, self._level_width(), BTN)
+            details = QRectF(self.width() - PAD - BTN, y, BTN, BTN)
+            fullscreen = QRectF(details.left() - 8 - BTN, y, BTN, BTN)
+            maximize = QRectF(fullscreen.left() - 4 - BTN, y, BTN, BTN)
+            left = level.right() + GROUP_GAP
+            context = QRectF(left, 4, max(0.0, maximize.left() - GROUP_GAP - left), HEIGHT - 8)
+            return {"details": details, "library": library, "play": play, "mute": mute,
+                    "volume": volume, "level": level, "maximize": maximize,
+                    "fullscreen": fullscreen, "context": context}
         x = max(PAD, (self.width() - self._group_width()) / 2)
         library = QRectF(x, y, BTN, BTN)
         mode = QRectF(library.right() + 8, y, self._mode_width(), BTN)
@@ -137,7 +186,7 @@ class Footer(QWidget):
 
     def _control_at(self, pos: QPointF) -> str | None:
         for name, r in self.controls().items():
-            if name != "level" and r.contains(pos) and (
+            if name not in ("level", "context") and r.contains(pos) and (
                     name not in ("clear", "play") or self.has_tiles):
                 return name
         return None
@@ -166,6 +215,8 @@ class Footer(QWidget):
                 or (name == "fullscreen" and self.mode == FULLSCREEN))
 
     def tip(self, name: str) -> str:
+        if self.context is not None and name in BROWSE_TIPS:
+            return BROWSE_TIPS[name][self._is_active(name)]
         return (ACTIVE_TIPS if self._is_active(name) else TIPS)[name]
 
     def volume_at(self, x: float) -> float:
@@ -181,17 +232,37 @@ class Footer(QWidget):
         p.fillRect(QRectF(0, 0, self.width(), 1), EDGE)
         p.setFont(self._font())
         c = self.controls()
-        for a, b in (("mode", "play"), ("level", "clear")):  # dividers between the groups
+        browsing = "context" in c
+        pairs = ((("level", "context"), ("context", "maximize")) if browsing
+                 else (("mode", "play"), ("level", "clear")))
+        for a, b in pairs:  # dividers between the groups
             x = round((c[a].right() + c[b].left()) / 2) + 0.5
             p.fillRect(QRectF(x, (HEIGHT - 16) / 2, 1, 16), EDGE)
         self._paint_play(p, c["play"])
         for name in ("library", "mute", "mode", "clear", "maximize", "fullscreen", "details"):
+            if name not in c:
+                continue
             fill = (ACTIVE if self._is_active(name)
                     else hoverbar.HOVER_FILL if self._hot == name else None)
             if fill is not None:
                 p.setPen(Qt.NoPen)
                 p.setBrush(fill)
                 p.drawRoundedRect(c[name], 6, 6)
+        if not browsing:
+            self._paint_wall_controls(p, c)
+        _library_icon(p, c["library"])
+        _library_icon(p, c["details"], right=True)
+        _maximize_icon(p, c["maximize"], restore=self.mode == MAXIMIZED)
+        hoverbar._icon(p, "unfocus" if self.mode == FULLSCREEN else "focus", c["fullscreen"])
+        hoverbar._icon(p, "mute" if self.master.muted else "vol", c["mute"])
+        hoverbar._slider(p, c["volume"].adjusted(4, 0, -4, 0), self.master.volume,
+                         hoverbar.MUTED if self.master.muted else hoverbar.ACCENT_COLOR)
+        p.setPen(hoverbar.MUTED if self.master.muted else hoverbar.TEXT)
+        p.drawText(c["level"], Qt.AlignVCenter | Qt.AlignLeft, self.level_text())
+        p.end()
+
+    def _paint_wall_controls(self, p: QPainter, c: dict):
+        """Close all and "All: Loop" (Playback only)."""
         color = hoverbar.TEXT if self.has_tiles else QColor(110, 110, 114)
         r = c["clear"]
         x, cy = r.left() + 13, r.center().y()  # a small X before the label
@@ -206,16 +277,6 @@ class Footer(QWidget):
         p.setPen(hoverbar.TEXT)
         p.drawText(QRectF(r.left() + BTN, r.top(), r.width() - BTN, r.height()),
                    Qt.AlignVCenter | Qt.AlignLeft, f"All: {hoverbar.MODE_LABELS[mode]}")
-        _library_icon(p, c["library"])
-        _library_icon(p, c["details"], right=True)
-        _maximize_icon(p, c["maximize"], restore=self.mode == MAXIMIZED)
-        hoverbar._icon(p, "unfocus" if self.mode == FULLSCREEN else "focus", c["fullscreen"])
-        hoverbar._icon(p, "mute" if self.master.muted else "vol", c["mute"])
-        hoverbar._slider(p, c["volume"].adjusted(4, 0, -4, 0), self.master.volume,
-                         hoverbar.MUTED if self.master.muted else hoverbar.ACCENT_COLOR)
-        p.setPen(hoverbar.MUTED if self.master.muted else hoverbar.TEXT)
-        p.drawText(c["level"], Qt.AlignVCenter | Qt.AlignLeft, self.level_text())
-        p.end()
 
     def _paint_play(self, p: QPainter, r: QRectF):
         """A round button: white when it can act, with Pause while anything plays."""

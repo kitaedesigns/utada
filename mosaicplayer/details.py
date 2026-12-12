@@ -17,14 +17,14 @@ import os
 from dataclasses import dataclass, field
 
 from PySide6.QtCore import QEvent, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPixmap
+from PySide6.QtGui import QColor, QFont, QGuiApplication, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QFrame, QGridLayout, QHBoxLayout,
                                QLabel, QPushButton, QScrollArea, QSizePolicy, QSplitter,
                                QSplitterHandle, QVBoxLayout, QWidget)
 
 from . import theme, thumbs
 from .library import format_duration, format_size, media_kind
-from .playlist import GIF, VIDEO
+from .playlist import GIF, IMAGE, VIDEO
 
 MIN_W = 240
 MAX_W = 400
@@ -80,6 +80,118 @@ def file_facts(path: str, width=None, height=None, duration=None) -> list[tuple[
     return rows
 
 
+KIND_NAMES = {VIDEO: "Video", GIF: "Animated GIF", IMAGE: "Image"}
+
+
+def _resolution_name(w: int, h: int) -> str:
+    short = min(w, h)
+    for edge, name in ((4320, "8K"), (2160, "4K"), (1440, "1440p"), (1080, "1080p"),
+                       (720, "720p"), (480, "480p")):
+        if short >= edge * 0.95:
+            return name
+    return ""
+
+
+def item_facts(item, tags=()) -> list[tuple[str, str]]:
+    """Everything the library knows about a file, for the middle-click card."""
+    rows = [("Type", KIND_NAMES.get(item.kind, item.kind.capitalize()))]
+    if item.width and item.height:
+        name = _resolution_name(item.width, item.height)
+        mp = item.width * item.height / 1e6
+        extra = f"{name} · " if name and item.kind != IMAGE else ""
+        rows.append(("Resolution", f"{item.width}×{item.height}  ({extra}{mp:.1f} MP)"))
+    if item.kind in (VIDEO, GIF) and item.duration:
+        rows.append(("Duration", format_duration(item.duration)))
+    try:
+        st = os.stat(item.path)
+        size, modified, created = st.st_size, st.st_mtime, st.st_ctime
+    except OSError:
+        size = modified = created = None
+        rows.append(("Size", "file not found"))
+    if size is not None:
+        rows.append(("Size", f"{format_size(size)}  ({size:,} bytes)"))
+        if item.kind == VIDEO and item.duration:
+            rows.append(("Bit rate", f"{size * 8 / item.duration / 1e6:.1f} Mb/s (average)"))
+    ext = os.path.splitext(item.path)[1].lstrip(".").upper()
+    if ext:
+        rows.append(("Format", ext))
+    if modified is not None:
+        rows.append(("Modified", _date(modified)))
+        rows.append(("Created", _date(created)))
+    if tags:
+        rows.append(("Tags", ", ".join(tags)))
+    rows.append(("Location", os.path.dirname(item.path)))
+    return rows
+
+
+class InfoCard(QFrame):
+    """A small popup with a file's picture and facts (middle-click in the library).
+    Closes on any click elsewhere or Esc, like a menu."""
+
+    WIDTH = 320
+
+    def __init__(self, title: str, rows, pixmap: QPixmap | None = None, parent=None):
+        super().__init__(parent, Qt.Popup | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
+        self.setObjectName("infocard")
+        self.setAttribute(Qt.WA_DeleteOnClose)
+        self.setStyleSheet(f"""
+QFrame#infocard {{ background: {theme.RAISED}; border: 1px solid {theme.BORDER};
+    border-radius: 10px; }}
+QLabel {{ background: transparent; }}
+QLabel#cardtitle {{ color: {theme.TEXT}; font-weight: 600; font-size: 13px; }}
+QLabel#cardkey {{ color: {theme.FAINT}; }}
+QLabel#cardvalue {{ color: {theme.TEXT}; }}
+""")
+        box = QVBoxLayout(self)
+        box.setContentsMargins(12, 12, 12, 12)
+        box.setSpacing(8)
+        if pixmap is not None and not pixmap.isNull():
+            picture = QLabel()
+            picture.setAlignment(Qt.AlignCenter)
+            w = self.WIDTH - 24
+            picture.setPixmap(pixmap.scaled(w, int(w * 9 / 16), Qt.KeepAspectRatio,
+                                            Qt.SmoothTransformation))
+            box.addWidget(picture)
+        heading = QLabel(title)
+        heading.setObjectName("cardtitle")
+        heading.setWordWrap(True)
+        heading.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        box.addWidget(heading)
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(12)
+        grid.setVerticalSpacing(4)
+        self.rows = list(rows)
+        for i, (key, value) in enumerate(self.rows):
+            k = QLabel(key)
+            k.setObjectName("cardkey")
+            k.setAlignment(Qt.AlignRight | Qt.AlignTop)
+            v = QLabel(value)
+            v.setObjectName("cardvalue")
+            v.setWordWrap(True)
+            v.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            grid.addWidget(k, i, 0)
+            grid.addWidget(v, i, 1)
+        grid.setColumnStretch(1, 1)
+        box.addLayout(grid)
+        self.setFixedWidth(self.WIDTH)
+
+    def popup(self, at):
+        """Show near ``at`` (global), kept on its screen."""
+        self.adjustSize()
+        screen = QGuiApplication.screenAt(at) or QGuiApplication.primaryScreen()
+        area = screen.availableGeometry()
+        x = min(max(at.x() + 12, area.left()), area.right() - self.width())
+        y = min(max(at.y() + 12, area.top()), area.bottom() - self.height())
+        self.move(x, y)
+        self.show()
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key_Escape:
+            self.close()
+            return
+        super().keyPressEvent(event)
+
+
 def tile_facts(tile) -> list[tuple[str, str]]:
     """Facts of a file playing on the wall: what mpv reports, plus the file's own."""
     e = tile.entry
@@ -118,6 +230,9 @@ def _drop(layout, widget: QWidget):
 
 def _date(t: float) -> str:
     return datetime.datetime.fromtimestamp(t).strftime("%Y-%m-%d %H:%M")
+
+
+date_text = _date
 
 
 def _heading(text: str) -> QLabel:

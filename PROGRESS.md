@@ -1,6 +1,46 @@
 # Progress
 
-## Status: Phase 3 done (2026-12-12). Next: Phase 4 (packaging and docs).
+## Status: Phase 4 done (2026-12-12). Next: the final QA checklist (plan section 6).
+
+## Phase 4: packaging and docs (R9), done 2026-12-12
+
+**1. Release build:** `python packaging/build_portable.py` → `dist/DivaVideoPlayer-portable.zip`, 80 MB (203 MB unpacked, 182 files): `DivaVideoPlayer.exe`, `_internal/` (libmpv-2.dll with FFmpeg linked in, as upstream's portable release ships it; Qt; Python), `LICENSE`, `NOTICE.md`, `LICENSES.md`, `THIRD-PARTY-NOTICES.md`, `README.txt` (quick start and keys). Unused Qt parts (QML, Quick, PDF, virtual keyboard, software OpenGL) are left out: 242 → 203 MB.
+
+**2. Clean profile:** Windows Sandbox isn't available (Windows 10 Home), and no second PC. Instead `tools/check_frozen.py` runs a test copy of the build (same spec, plus a hook that keeps the window on desktop 2 and writes a report) from a new temporary folder with a bare environment: PATH only the Windows folders, no Python or dev folders, a fresh profile (settings, cache and log in the temp folder; the registry isn't read). Result:
+
+| File | Decoder | Frames drawn in ~10 s | Result |
+|---|---|---|---|
+| hevc_4k_30.mp4 | nvdec | 307 (30 fps) | pass |
+| hevc_1080_60.mp4 | nvdec | 609 (60 fps) | pass |
+| hevc_10bit.mp4 | nvdec | 308 | pass |
+| h264_1080_30.mp4 | nvdec | 310 | pass |
+| vp9.webm | nvdec | 308 | pass |
+| anim.gif | - | 160 (animating) | pass |
+| still.jpg | - | shown | pass |
+
+No warnings or errors; desktop guard `seen_elsewhere=0 focus_taken=0`. Not tested: a PC without the Visual C++ runtime installed system-wide (the build carries its own copies of the runtime DLLs), and other GPUs.
+
+**3. HEVC Video Extensions:** not needed. They are not installed on this PC (`Get-AppxPackage *HEVC*` finds nothing), and HEVC 8-bit, 10-bit, 1080p60 and 4K play on the GPU. The check also lists every DLL the process loaded: no Media Foundation or HEVC extension DLL (mfplat, mfcore, msmpeg2vdec, hevcdecoder…). mpv decodes with FFmpeg and talks to the GPU (NVDEC/D3D11VA) directly.
+
+**4. Developer README:** README.md now describes Diva Video Player (portable zip, local files only, 16 videos) and has "For developers": run from source (`tools/dev.ps1`), the desktop-guard test run, building the zip, `check_frozen.py`, the project layout, and how to add a feature. Upstream claims that no longer held (60+ videos, Linux downloads, web addresses, upstream issue links) were removed.
+
+**5. LICENSES.md:** every bundled library from the built folder, with license and source, the GPL-3.0 conclusion, and (README) the note that commercial distribution needs an LGPL libmpv/FFmpeg build and a patent review first.
+
+**6. Installer:** not made (only if asked; the old Inno Setup script still says MosaicPlayer).
+
+**Also asked for during Phase 4:**
+
+| Request | Done | Test |
+|---|---|---|
+| Missing icons: check box ticks, dropdown arrows, folder expand arrows | `theme.ui_url` images; also menu ticks, submenu, spin box and header sort arrows | `test_styled_controls_have_ticks_and_arrows`; screenshots |
+| Mouse Back/Forward between folders | `Sidebar.go_back/go_forward`, over the whole library | `test_mouse_back_and_forward_move_between_folders` |
+| Sorting in grid mode | the Sort box had lost its arrow (looked like a text field); fixed, plus right-click on empty space → Sort by / Ascending / Descending | `test_sort_menu_on_empty_space` |
+| Tile drag handle; remove the sound emoji | emoji gone; the corner handle grabs even while the controls fade in or out, hand cursor over it | `test_tile_handle_grabs_even_while_the_controls_fade`, handle drag test |
+| Middle-click a library file: details | card with picture, type, resolution, length, size, bit rate, format, dates, tags, folder | `test_middle_click_shows_a_file_card` |
+| No full path on hover | library rows and Places folders | in the card test |
+| Browse info and buttons in one row; footer follows the mode | Browse: name, facts and buttons in the footer, play/pause acts on the preview | `test_footer_follows_playback_and_browse` |
+
+Tests: units 212 passed (2 skipped, 2 expected failures). App tests: full run 130 of 131 passed (the failure was the diagnostics test still expecting the log in the real profile folder; fixed and rerun with the menu tests, 3 passed); desktop guard 0/0.
 
 ## Phase 3: performance and robustness (R10), done 2026-12-12
 Measured on this PC (RTX 5070 Ti 16 GB, driver 610.88), window 2700 × 1560, tiles muted, NVDEC zero-copy on every tile. About 6 GB of the card's memory was already used by other programs.

@@ -12,7 +12,7 @@ import sys
 import time
 
 import pytest
-from PySide6.QtCore import QPointF, Qt
+from PySide6.QtCore import QPoint, QPointF, Qt
 
 from mosaicplayer import hoverbar, settings_file
 
@@ -107,7 +107,7 @@ def test_full_session(app, window, clips, tmp_path):
     for tile in c.tiles:
         tile.seek(1)
     c.sync_to(c.tiles[0])
-    c.set_all_speed(1.5)
+    assert all(t.player.speed == 1.0 for t in c.tiles)  # no speed controls
     for action in END_ACTIONS:
         c.set_all_end_action(action)
     c.set_all_end_action("loop")
@@ -3764,7 +3764,9 @@ def test_copy_diagnostics(app, window, clips, monkeypatch):
     from mosaicplayer import APP_NAME
     from mosaicplayer import window as window_module
     from mosaicplayer.support import log_dir
-    assert log_dir().parts[-2:] == (APP_NAME, "logs")
+    # The tests' own profile (DIVA_CONFIG_DIR) keeps its log; a normal run uses
+    # %LOCALAPPDATA%\\Diva Video Player\\logs.
+    assert log_dir() == Path(os.environ["DIVA_CONFIG_DIR"]) / "logs"
     window.load([clips / "c0.mp4"])
     assert _wait(app, lambda: window.canvas.tiles and window.canvas.tiles[0].frames_drawn)
     logging.getLogger("mosaicplayer.test").warning("problem with %s", Path.home() / "x.mp4")
@@ -3776,3 +3778,168 @@ def test_copy_diagnostics(app, window, clips, monkeypatch):
                  "problem with ~"):
         assert part in text, part
     assert str(Path.home()) not in text
+
+
+# --- Phase 4 requests: icons, mouse Back/Forward, middle-click card, sorting, handle ---
+
+
+def test_styled_controls_have_ticks_and_arrows(app, window):
+    from mosaicplayer import theme
+    sheet = app.styleSheet()
+    for name in ("check", "arrow-down", "branch-closed", "branch-open", "menu-check"):
+        url = theme.ui_url(name)
+        assert url in sheet
+        path = url[len("url("):-1]
+        assert os.path.isfile(path) and os.path.isfile(path.replace(".png", "@2x.png"))
+
+
+def _press(widget, point, button):
+    from PySide6.QtCore import QEvent
+    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtWidgets import QApplication
+    point = QPointF(point)
+    for kind in (QEvent.MouseButtonPress, QEvent.MouseButtonRelease):
+        QApplication.sendEvent(widget, QMouseEvent(kind, point, widget.mapToGlobal(point),
+                                                   button, button if kind ==
+                                                   QEvent.MouseButtonPress else Qt.NoButton,
+                                                   Qt.NoModifier))
+
+
+def test_mouse_back_and_forward_move_between_folders(app, window, talks):
+    sub = talks / "Keep"
+    sub.mkdir()
+    s = window.sidebar
+    s.add_root(str(talks))
+    assert _wait(app, lambda: s.model.rows and s.model.rows[0].name == "Keep")
+    s.show_location(str(sub))  # as a double-click on the folder does
+    assert s.location == str(sub)
+    _press(s.grid.viewport(), QPointF(5, 5), Qt.BackButton)
+    assert s.location == str(talks)
+    _press(s.tree.viewport(), QPointF(5, 5), Qt.ForwardButton)
+    assert s.location == str(sub)
+    _press(s, QPointF(2, 2), Qt.BackButton)  # anywhere on the library
+    assert s.location == str(talks)
+    s.show_location(str(sub))
+    _press(s.grid.viewport(), QPointF(5, 5), Qt.ForwardButton)  # nothing ahead: stays
+    assert s.location == str(sub)
+
+
+def test_middle_click_shows_a_file_card(app, window, talks, monkeypatch):
+    from mosaicplayer import sidebar as sidebar_module
+    s = window.sidebar
+    s.add_root(str(talks))
+    s.set_view("grid")
+    assert _wait(app, lambda: len(s.model.rows) == 10)
+    assert _wait(app, lambda: s.model.rows[0].width is not None)
+    shown = []
+    monkeypatch.setattr(sidebar_module.Sidebar, "_show_card",
+                        staticmethod(lambda card, at: shown.append(card)))
+    s.grid.scrollToTop()
+    pump(app, 0.2)
+    rect = s.grid.visualRect(s.model.index(0, 0))
+    _press(s.grid.viewport(), rect.center(), Qt.MiddleButton)
+    assert len(shown) == 1
+    facts = dict(shown[0].rows)
+    first = s.model.rows[0]
+    assert facts["Resolution"].startswith(f"{first.width}×{first.height}")
+    assert "bytes" in facts["Size"] and facts["Type"] == "Video" and "Duration" in facts
+    assert "Bit rate" in facts
+    shown[0].deleteLater()
+    # No full path on hover any more.
+    assert s.model.data(s.model.index(0, 0), Qt.ToolTipRole) is None
+
+
+def test_sort_menu_on_empty_space(app, window, talks):
+    s = window.sidebar
+    s.add_root(str(talks))
+    assert _wait(app, lambda: len(s.model.rows) == 10)
+    menu = s.sort_menu()
+    acts = {a.text(): a for a in menu.actions() if a.text()}
+    assert acts["Name"].isChecked() and acts["Ascending"].isChecked()
+    acts["Size"].trigger()
+    assert window.cfg.library_sort == "size"
+    menu.deleteLater()
+    menu = s.sort_menu()
+    acts = {a.text(): a for a in menu.actions() if a.text()}
+    acts["Descending"].trigger()
+    assert window.cfg.library_sort == "size" and window.cfg.library_sort_desc
+    menu.deleteLater()
+    s.set_sort("name", False)
+
+
+def test_tile_handle_grabs_even_while_the_controls_fade(app, window, talks):
+    c = window.canvas
+    window.resize(1400, 800)
+    window.load([str(talks / "t1.mp4"), str(talks / "t2.mp4")])
+    assert _wait(app, lambda: len(c._layout_tiles) == 2 and all(t.aspect_known for t in c.tiles))
+    first = _tile_for(c, "t1.mp4")
+    bars = _hover(app, c, first)
+    handle = bars.controls["handle"].center()
+    c.hide_bar()
+    c._bar_opacity = 0.0  # faded out, as after resting the mouse
+    _mouse(c, "move", handle)
+    c._bar_opacity = 0.0  # (the move starts fading them in again)
+    _mouse(c, "press", handle, Qt.LeftButton, Qt.LeftButton)
+    assert c._press_mode == "handle"
+    _mouse(c, "release", handle, Qt.NoButton, Qt.LeftButton)
+    assert not first.paused  # a click on the handle never pauses
+
+
+def test_footer_follows_playback_and_browse(app, window, talks):
+    from mosaicplayer import browse
+    c, s, pv, f = window.canvas, window.sidebar, window.preview, window.footer
+    window.resize(1400, 800)
+    window.load([str(talks / "t0.mp4")])
+    assert _wait(app, lambda: c.tiles and c.tiles[0].frames_drawn)
+    assert f.context is None and "clear" in f.controls() and "mode" in f.controls()
+    s.add_root(str(talks))
+    assert _wait(app, lambda: len(s.model.rows) == 10)
+    window.set_app_mode(browse.BROWSE)
+    assert f.context is pv.info_bar and pv.info_bar.isVisible()
+    assert "clear" not in f.controls() and "context" in f.controls()
+    row = s.model.row_of_path(str(talks / "t3.mp4"))
+    s.grid.setCurrentIndex(s.model.index(row, 0))
+    assert _wait(app, lambda: pv.canvas.tiles and pv.canvas.tiles[0].frames_drawn)
+    # One row: the name, its facts (no folder path), and the buttons, inside the footer.
+    assert pv.name.text() == "t3.mp4" and "\n" not in pv.details.text()
+    assert str(talks) not in pv.details.text()
+    bar = f.controls()["context"]
+    assert pv.info_bar.geometry() == bar.toAlignedRect()
+    for b in (pv.add_button, pv.cut_button, pv.delete_button):
+        assert b.isVisible() and pv.info_bar.isAncestorOf(b)
+    # Play/pause acts on the preview, not the (paused) wall.
+    pump(app, 0.4)
+    assert f.has_tiles and f.playing
+    window.toggle_play_all()
+    assert pv.canvas.tiles[0].paused and c.tiles[0].paused
+    pump(app, 0.4)
+    assert not f.playing
+    window.toggle_play_all()
+    assert not pv.canvas.tiles[0].paused and c.tiles[0].paused
+    window.set_app_mode(browse.PLAYBACK)
+    assert f.context is None and not pv.info_bar.isVisible() and "clear" in f.controls()
+
+
+def test_no_speed_controls_anywhere(app, window, clips, monkeypatch):
+    """Plan: playback speed, frame stepping and other advanced-player controls are
+    out of scope. Searches every menu (the menu bar and a tile's full menu)."""
+    c = window.canvas
+    window.load([str(clips / "c0.mp4")])
+    assert _wait(app, lambda: c.tiles and c.tiles[0].frames_drawn)
+
+    def texts(menu):
+        out = []
+        for a in menu.actions():
+            out.append(a.text().lower())
+            if a.menu() is not None:
+                out += texts(a.menu())
+        return out
+    shown = []
+    monkeypatch.setattr(window, "_show_menu", lambda menu, at: shown.append(menu))
+    window.classic_menu(c.tiles[0], QPoint(10, 10))  # it holds the menu bar's menus too
+    assert shown
+    found = texts(shown[0])
+    assert "file" in " ".join(found) and len(found) > 60
+    banned = ("speed", "frame step", "next frame", "previous frame", "subtitle", "equalizer")
+    assert found and not [t for t in found if any(b in t for b in banned)]
+    assert c.tiles[0].player.speed == 1.0

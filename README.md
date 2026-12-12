@@ -1,29 +1,17 @@
 <h1 align="center">
-  <img src="mosaicplayer/icons/mosaicplayer-128.png" width="96" alt="MosaicPlayer icon"><br>
-  MosaicPlayer: multi video player
+  <img src="mosaicplayer/icons/mosaicplayer-128.png" width="96" alt="Diva Video Player icon"><br>
+  Diva Video Player
 </h1>
 
-<p align="center"><b>Play multiple videos at the same time, packed like a puzzle to fill your screen.</b><br>
-A free video wall and split-screen video player for Windows and Linux. A fast GridPlayer alternative.</p>
+<p align="center"><b>Play up to 16 videos, GIFs and images at once on one wall, and browse your folders like a file browser.</b><br>
+For Windows. Based on <a href="https://github.com/itsui/mosaicplayer">MosaicPlayer</a>.</p>
 
-<p align="center">
-  <a href="https://github.com/itsui/mosaicplayer/releases/latest"><img alt="Download" src="https://img.shields.io/github/v/release/itsui/mosaicplayer?label=download"></a>
-  <img alt="Windows and Linux" src="https://img.shields.io/badge/platform-Windows%20%7C%20Linux-blue">
-  <a href="LICENSE"><img alt="License: GPL-3.0" src="https://img.shields.io/github/license/itsui/mosaicplayer"></a>
-</p>
+![Videos playing at once as a video mosaic](docs/screenshot-15-videos.jpg)
 
-![MosaicPlayer playing 15 portrait and landscape videos at once as a video mosaic](docs/screenshot-15-videos.jpg)
-
-Watch dozens of videos at once, side by side: open a folder and MosaicPlayer
-arranges every clip, portrait and landscape mixed, into a video mosaic that
-fills the screen, with a similar size for each video. No rows and columns to
-set up.
-
-Inspired by [GridPlayer](https://github.com/vzhd1701/gridplayer), MosaicPlayer
-plays far more videos at once without stuttering: 60 or more, even in 4K
-or at 60 fps.
-
-**[⬇ Download for Windows or Linux](https://github.com/itsui/mosaicplayer/releases/latest)**
+Open a folder and every clip, portrait and landscape mixed, is fitted into one
+wall that fills the screen. Browse mode shows the library as big thumbnails
+with the chosen file playing beside it; move, tag, favorite and delete files
+as you watch.
 
 ## Features
 
@@ -109,25 +97,16 @@ more while their total resolution stays under about 8 × 4K. Settings >
 Playback > "Videos playing at once" can also cap how many play together on a
 slower PC (the rest wait, paused).
 
-Measured on an Intel Core i9-12900KF with an RTX 3090, using 480p–720p clips at
-24 fps. Up to about 60 videos stay perfectly smooth on a PC like this.
-
 ## Download and install
 
-**Windows 10 and 11:** download `MosaicPlayer-…-windows-setup.exe` from the
-[latest release](https://github.com/itsui/mosaicplayer/releases/latest) and
-run it. Or take the portable `.zip`, unpack it and run `MosaicPlayer.exe`.
-Windows may say the publisher is unknown: click *More info → Run anyway*.
+**Windows 10 and 11 (64-bit):** unpack `DivaVideoPlayer-portable.zip`
+anywhere and run `DivaVideoPlayer.exe`. Nothing is installed; `README.txt`
+in the zip has a quick start and the keys. Windows may say the publisher is
+unknown: click *More info → Run anyway*. HEVC (H.265) plays without
+Microsoft's HEVC Video Extensions.
 
-**Linux:** download `MosaicPlayer-…-x86_64.AppImage`, then make it executable
-and run it (Ubuntu 24.04, Linux Mint 22, Fedora 40 or newer):
-
-```bash
-chmod +x MosaicPlayer-*-x86_64.AppImage
-./MosaicPlayer-*-x86_64.AppImage
-```
-
-Prefer to run it from source? See the [technical notes](docs/TECHNICAL.md).
+To build the zip yourself, or to run from source, see
+[For developers](#for-developers).
 
 ## How to use
 
@@ -190,30 +169,18 @@ in the middle of the ring) for all options.
 
 </details>
 
-## MosaicPlayer and GridPlayer
+## Based on MosaicPlayer
 
-[GridPlayer](https://github.com/vzhd1701/gridplayer) is a great app and the
-inspiration for this one. MosaicPlayer focuses on large, mixed collections:
-
-| | GridPlayer | MosaicPlayer |
-|---|---|---|
-| Many videos at once | stutters on 30+ videos | smooth with 60+ |
-| Layout | grid, rows and columns set by hand | automatic puzzle, rows, columns or grid |
-| Portrait and landscape mixed | leaves big gaps | fills the screen |
-| Resize one video | no | yes |
-| `.gpls` playlists | yes | yes, both ways |
-| Systems | Windows, Linux, macOS | Windows, Linux |
-
-Measured with 32 videos on the same PC: smooth playback, 1.2 GB of memory
-instead of about 3 GB, and 97% of the screen used instead of 63%
-([details](docs/TECHNICAL.md#whats-different-from-gridplayer)).
+Diva Video Player started from [MosaicPlayer](https://github.com/itsui/mosaicplayer)
+by itsui (GPL-3.0), whose puzzle layout and GPU playback it keeps; its history
+is in this repository's git log. See [NOTICE.md](NOTICE.md).
 
 ## FAQ
 
-### How do I play multiple videos at the same time on Windows or Linux?
+### How do I play multiple videos at the same time on Windows?
 
-Install MosaicPlayer, then drop a folder of videos onto its window. All of
-them play at once, arranged to fill the screen.
+Unpack Diva Video Player, then drop a folder of videos onto its window. They
+play at once (up to 16), arranged to fill the screen.
 
 ### Can I make a video wall or video mosaic for a second screen?
 
@@ -226,8 +193,11 @@ Yes. Vertical and horizontal videos are fitted together automatically.
 
 ### Which formats does it play?
 
-Nearly everything: MP4, MKV, WebM, MOV, AVI, WMV, GIF and more, plus web
-addresses (with [yt-dlp](https://github.com/yt-dlp/yt-dlp) installed).
+Nearly every video: MP4, MKV, WebM, MOV, AVI, WMV and more (H.264, HEVC and
+VP9 are tested), plus GIF, animated WebP and AVIF, and pictures (JPEG, PNG, WebP, BMP,
+TIFF, AVIF, HEIC; HEIC was tested with a single-image file, not yet with an
+iPhone photo).
+Local files only.
 
 ### Do I need a powerful computer?
 
@@ -236,8 +206,8 @@ videos at once need a modern processor or graphics card.
 
 ### Is it a GridPlayer fork?
 
-No. MosaicPlayer is a separate app written from scratch, inspired by
-GridPlayer. It opens and saves the same `.gpls` playlists, so you can use both.
+No. It is based on MosaicPlayer, a separate app written from scratch and
+inspired by GridPlayer. It opens and saves the same `.gpls` playlists.
 
 ### Is it free? Does it collect data?
 
@@ -254,15 +224,71 @@ Thumbnails are in `%LOCALAPPDATA%\Diva Video Player\thumbs`.
 
 ## Help and feedback
 
-Found a bug or have an idea? [Open an issue](https://github.com/itsui/mosaicplayer/issues).
 *Help → Copy diagnostics* copies your graphics card, driver, versions, the
 open videos and recent errors (your user folder shows as ~), and *Help → Open
 log folder* has the log (`%LOCALAPPDATA%\Diva Video Player\logs\app.log`).
 A video that can't play shows why, with Retry and Remove buttons.
 
+## For developers
+
+**Run from source** (Windows, Python 3.12):
+
+```powershell
+.\tools\dev.ps1 setup     # .venv with the app and dev dependencies, and libmpv in vendor\mpv
+.\tools\dev.ps1 run       # start the app (add files or folders to open them)
+.\tools\dev.ps1 test      # pyflakes, unit tests, then the app tests
+```
+
+The app tests open real windows; run them through the desktop guard so they
+stay on virtual desktop 2 and never take focus or the mouse:
+`$env:PYTHONPATH="tools"; python -m pytest -p desktop_guard tests/test_app_smoke.py`.
+Set `DIVA_CONFIG_DIR` and `DIVA_CACHE_DIR` to temporary folders to keep a run
+away from your own settings, library and log (the tests do this).
+
+**Build the portable zip:** `python packaging/build_portable.py` (after
+`setup`). It runs PyInstaller on `packaging/mosaicplayer.spec` and writes
+`dist/DivaVideoPlayer/` and `dist/DivaVideoPlayer-portable.zip` (exe,
+`libmpv-2.dll` with FFmpeg inside, LICENSE, NOTICE.md, LICENSES.md,
+README.txt). `python tools/check_frozen.py` builds a test copy and runs it from
+a temporary folder with a bare environment (no Python, no dev folders on PATH,
+a fresh profile) on desktop 2, and reports what played and which decoder was
+used.
+
+**Project layout** (`mosaicplayer/`):
+
+| File | What it does |
+|---|---|
+| `__main__.py`, `window.py` | start-up; the main window, menus, keys, panels, Playback/Browse |
+| `canvas.py`, `tile.py`, `render.py` | the wall: one OpenGL canvas, one mpv player per tile, rendering on worker threads |
+| `layout.py` | the puzzle and grid layouts |
+| `hoverbar.py`, `footer.py`, `radial.py` | tile controls, the footer, the right-click ring |
+| `sidebar.py`, `library.py`, `librarydb.py`, `thumbs.py` | the library: folders, grid and list, tags and playlists, thumbnails |
+| `browse.py`, `details.py` | Browse mode's preview, the Details panel and the file card |
+| `fileops.py`, `destinations.py`, `trash.py`, `undo.py` | moving, copying and deleting files, undo |
+| `config.py`, `settings_file.py`, `settings_dialog.py` | settings |
+| `theme.py` | the dark look: colours, style sheet, drawn icons |
+| `support.py` | log file and Copy diagnostics |
+
+[ARCHITECTURE.md](ARCHITECTURE.md) explains how the parts fit together and
+[docs/TECHNICAL.md](docs/TECHNICAL.md) has the measurements.
+
+**Adding a feature:** find the file above that owns the area, keep the change
+small, add a test to `tests/` (unit tests for logic, `tests/test_app_smoke.py`
+for anything with a window; it never opens real menus or dialogs, it patches
+them), run `.\tools\dev.ps1 test`, then note it in PROGRESS.md and, for a new
+part, in ARCHITECTURE.md. The app must not go online, collect anything or
+update itself.
+
 ## License
 
-Free software under the [GPL-3.0](LICENSE). Uses [mpv](https://mpv.io) and
-Qt; see [third-party notices](THIRD-PARTY-NOTICES.md). Screenshots show
+Free software under the [GPL-3.0](LICENSE), based on MosaicPlayer (GPL-3.0).
+It uses [mpv](https://mpv.io), FFmpeg and Qt; every bundled library and its
+license is in [LICENSES.md](LICENSES.md) (short form:
+[third-party notices](THIRD-PARTY-NOTICES.md)). Screenshots show
 [Big Buck Bunny](https://peach.blender.org) and [Sintel](https://durian.blender.org)
 © Blender Foundation, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).
+
+Because the bundled libmpv and FFmpeg are GPL builds, the whole app is
+GPL-3.0. That is fine for internal use. **Commercial distribution** would need
+a different approach (an LGPL build of libmpv and FFmpeg) and a legal review
+of HEVC and other codec patent royalties; don't attempt it without that review.

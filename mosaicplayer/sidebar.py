@@ -27,7 +27,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QC
                                QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTableView, QToolButton, QToolTip,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from . import library, librarydb, tagui, theme
+from . import details, library, librarydb, tagui, theme
 from .config import Config
 from .librarydb import MANUAL, SMART
 from .library import (KIND_BADGES, KIND_FILTERS, KIND_LABELS, PROBED_FIELDS, RECENT_WINDOWS,
@@ -46,6 +46,7 @@ COLUMN_TITLES = {"name": "Name", "type": "Type", "duration": "Duration",
 PIXMAP_CACHE = 600  # thumbnails kept in memory
 PREFETCH_MS = 250  # how often the background asks for more off-screen thumbnails
 PREFETCH_BATCH = 8  # and how many at a time
+HISTORY = 50  # folders the mouse's Back button can go back through
 WATCH_LIMIT = 200  # folders watched for changes at once (subfolder mode)
 RECENT = "::recent"  # the tree's Recent entry
 PLAYLIST = "::playlist:"  # + id: a playlist in the tree (R22)
@@ -426,7 +427,7 @@ class FileListModel(QAbstractTableModel):
                 icon = self._icons[key] = QIcon(_boxed(pixmap))
             return icon
         if role == Qt.ToolTipRole:
-            return f"Not found: {item.path}" if item.missing else item.path
+            return "File not found" if item.missing else None  # (no path on hover)
         if role == ROLE_PATH:
             return item.path
         if role == Qt.TextAlignmentRole and column in ("duration", "size"):
@@ -1121,6 +1122,34 @@ class _Keys(QObject):
         return False
 
 
+class _Buttons(QObject):
+    """Mouse Back/Forward move between the folders shown; a middle click on a file
+    or folder shows its facts in a small card."""
+
+    def __init__(self, sidebar, views):
+        super().__init__(sidebar)
+        self.sidebar = sidebar
+        self.views = {view.viewport(): view for view in views}
+
+    def eventFilter(self, obj, event):
+        if event.type() not in (QEvent.MouseButtonPress, QEvent.MouseButtonDblClick):
+            return False
+        button = event.button()
+        if button == Qt.BackButton:
+            self.sidebar.go_back()
+            return True
+        if button == Qt.ForwardButton:
+            self.sidebar.go_forward()
+            return True
+        view = self.views.get(obj)
+        if button == Qt.MiddleButton and view is not None:
+            index = view.indexAt(event.position().toPoint())
+            if index.isValid():
+                self.sidebar.show_card(index.row(), event.globalPosition().toPoint())
+            return True
+        return False
+
+
 class Sidebar(QWidget):
     add_requested = Signal(list)  # paths to add as tiles
     play_folder_requested = Signal(list)  # one tile, these files as its queue
@@ -1370,6 +1399,12 @@ class Sidebar(QWidget):
         self.table.setItemDelegateForColumn(0, self.name_delegate)
         for view, delegate in ((self.grid, self.delegate), (self.table, self.name_delegate)):
             view.viewport().installEventFilter(_DotClicks(self, view, delegate))
+        self._back: list[str] = []  # folders shown before (mouse Back / Forward)
+        self._forward: list[str] = []
+        self._navigating = False
+        self._buttons = _Buttons(self, (self.grid, self.table))
+        for widget in (self, self.grid.viewport(), self.table.viewport(), self.tree.viewport()):
+            widget.installEventFilter(self._buttons)
         self.table.setColumnWidth(0, 160)
         files_col.addWidget(self.stack, 1)
 
@@ -1771,7 +1806,6 @@ class Sidebar(QWidget):
         drive = os.path.splitdrive(path.rstrip("\\/"))[1] == ""
         item.setIcon(0, theme.icon("drive" if drive else "folder"))
         item.setData(0, ROLE_PATH, path)
-        item.setToolTip(0, path)
         item.setChildIndicatorPolicy(QTreeWidgetItem.ShowIndicator)  # children load on expand
         return item
 
@@ -1812,6 +1846,10 @@ class Sidebar(QWidget):
 
     def show_location(self, path: str, from_tree=False):
         """Show a folder (or RECENT) in the file pane."""
+        if path != self.location and self.location is not None and not self._navigating:
+            self._back.append(self.location)
+            del self._back[:-HISTORY]
+            self._forward.clear()
         self.location = path
         self.cfg.library_folder = path
         self._save.start()
@@ -1822,6 +1860,48 @@ class Sidebar(QWidget):
                 self.tree.blockSignals(False)
         self._apply_view()
         self._list()
+
+    def go_back(self):
+        """The folder shown before this one (the mouse's Back button)."""
+        self._step(self._back, self._forward)
+
+    def go_forward(self):
+        self._step(self._forward, self._back)
+
+    def _step(self, source: list, other: list):
+        while source:
+            path = source.pop()
+            if path == RECENT or _ref(path) is not None or os.path.isdir(path):
+                if self.location is not None:
+                    other.append(self.location)
+                self._navigating = True
+                try:
+                    self.show_location(path)
+                finally:
+                    self._navigating = False
+                return
+
+    def show_card(self, row: int, at):
+        """Middle click: a card with the file's (or folder's) facts."""
+        item = self.model.item(row)
+        if item is None:
+            return
+        if item.kind == FOLDER:
+            rows = [("Type", "Folder"), ("Location", os.path.dirname(item.path.rstrip("\\/")))]
+            try:
+                rows.insert(1, ("Modified", details.date_text(os.stat(item.path).st_mtime)))
+            except OSError:
+                pass
+        else:
+            tags = self.db.tags_of(item.path) if self.db is not None else []
+            rows = details.item_facts(item, tags)
+        key = self.model.keys.get(item.path)
+        pixmap = self.model._pixmaps.get(key) if key else None
+        self._show_card(details.InfoCard(item.name, rows, pixmap, self), at)
+
+    @staticmethod
+    def _show_card(card, at):  # tests replace this (no real popups)
+        card.popup(at)
 
     def _list(self, keep=False):
         """List the location again (``keep``: the same folder changed, keep the selection)."""
@@ -2161,9 +2241,33 @@ class Sidebar(QWidget):
             sub.addSeparator()
         sub.addAction("Manage destinations…", self.manage_destinations_requested.emit)
 
+    def sort_menu(self) -> QMenu:
+        """Right-click on empty space in the files: sort by, and the order."""
+        menu = QMenu(self)
+        field, desc = self._sort()
+        heading = menu.addAction("Sort by")
+        heading.setEnabled(False)
+        for i in range(self.sort_box.count()):
+            key = self.sort_box.itemData(i)
+            act = menu.addAction(self.sort_box.itemText(i),
+                                 lambda k=key: self.set_sort(k, self._sort()[1]))
+            act.setCheckable(True)
+            act.setChecked(key == field)
+            act.setEnabled(self.sort_box.isEnabled())
+        menu.addSeparator()
+        for label, value in (("Ascending", False), ("Descending", True)):
+            act = menu.addAction(label, lambda v=value: self.set_sort(self._sort()[0], v))
+            act.setCheckable(True)
+            act.setChecked(desc == value)
+            act.setEnabled(self.order_button.isEnabled())
+        return menu
+
     def _file_menu(self, pos):
         view = self._view()
         index = view.indexAt(pos)
+        if not index.isValid():
+            self.sort_menu().exec(view.viewport().mapToGlobal(pos))
+            return
         if index.isValid() and not view.selectionModel().isSelected(index):
             view.selectionModel().select(
                 index, view.selectionModel().SelectionFlag.ClearAndSelect

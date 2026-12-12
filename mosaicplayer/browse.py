@@ -12,7 +12,8 @@ import os
 
 from PySide6.QtCore import QEvent, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
-from PySide6.QtWidgets import (QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QHBoxLayout, QLabel, QPushButton, QSizePolicy, QVBoxLayout,
+                               QWidget)
 
 from . import theme
 from .playlist import Entry
@@ -105,8 +106,29 @@ class ModeSwitch(QWidget):
         p.end()
 
 
+class ElidedLabel(QLabel):
+    """One line that ends in "…" when it doesn't fit (it can shrink to nothing)."""
+
+    def __init__(self, text="", parent=None, fill=True):
+        super().__init__(text, parent)
+        # fill: take the room left; else as wide as the text, shrinking when short of room.
+        self.setSizePolicy(QSizePolicy.Ignored if fill else QSizePolicy.Preferred,
+                           QSizePolicy.Preferred)
+
+    def minimumSizeHint(self):
+        return QSize(0, super().minimumSizeHint().height())
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setPen(self.palette().color(self.foregroundRole()))
+        text = self.fontMetrics().elidedText(self.text(), Qt.ElideMiddle, self.width())
+        p.drawText(self.rect(), Qt.AlignVCenter | Qt.AlignLeft, text)
+        p.end()
+
+
 class PreviewPane(QWidget):
-    """One file, playing, with its name and details below and a few actions."""
+    """One file, playing. Its name, facts and actions are one row (``info_bar``)
+    that the window shows in the footer while browsing."""
 
     add_requested = Signal(list)
     cut_requested = Signal(str)
@@ -122,15 +144,16 @@ class PreviewPane(QWidget):
         self.canvas = Canvas(config, self)
         self.canvas.full_width_bars = True  # the timeline spans the whole video
         self.canvas.setMinimumSize(QSize(200, 150))
-        self.name = QLabel("Pick a file to preview it here")
-        self.name.setWordWrap(True)
+        self.info_bar = QWidget()
+        self.info_bar.setObjectName("previewinfo")
+        self.info_bar.setStyleSheet(
+            "#previewinfo QPushButton { padding: 3px 10px; min-height: 16px; }")
+        self.name = ElidedLabel("Pick a file to preview it here", fill=False)
         bold = QFont(self.name.font())
-        bold.setPointSizeF(11.0)
         bold.setWeight(QFont.DemiBold)
         self.name.setFont(bold)
-        self.details = QLabel("")
+        self.details = ElidedLabel("")
         self.details.setStyleSheet(f"color: {theme.MUTED};")
-        self.details.setWordWrap(True)
         self.add_button = QPushButton(theme.icon("plus", theme.TEXT), "Add to wall")
         self.add_button.setToolTip("Add this file to the video wall (Enter)")
         self.add_button.clicked.connect(lambda: self.path and self.add_requested.emit([self.path]))
@@ -141,24 +164,18 @@ class PreviewPane(QWidget):
         self.delete_button.setToolTip("Send this file to the Recycle Bin (asks first)")
         self.delete_button.clicked.connect(
             lambda: self.path and self.delete_requested.emit([self.path]))
-        buttons = QHBoxLayout()
-        buttons.setSpacing(8)
-        buttons.addWidget(self.add_button)
-        buttons.addWidget(self.cut_button)
-        buttons.addWidget(self.delete_button)
-        buttons.addStretch(1)
-        info = QVBoxLayout()
-        info.setContentsMargins(16, 12, 16, 14)
-        info.setSpacing(4)
-        info.addWidget(self.name)
-        info.addWidget(self.details)
-        info.addSpacing(6)
-        info.addLayout(buttons)
+        row = QHBoxLayout(self.info_bar)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(8)
+        row.addWidget(self.name)
+        row.addSpacing(8)
+        row.addWidget(self.details, 1)
+        for b in (self.add_button, self.cut_button, self.delete_button):
+            row.addWidget(b)
         column = QVBoxLayout(self)
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(0)
         column.addWidget(self.canvas, 1)
-        column.addLayout(info)
         self._set_buttons()
 
     def _set_buttons(self):
