@@ -151,6 +151,8 @@ class SettingsDialog(QDialog):
         self.on_top = QCheckBox("Always on top (Ctrl+T)", checked=c.stay_on_top)
         self.menubar = QCheckBox("Show menu bar (right-click brings it back)", checked=c.show_menubar)
         self.start_fs = QCheckBox("Always start in full screen", checked=c.start_fullscreen)
+        self.hide_panels_fs = QCheckBox("Hide panels in full screen",
+                                        checked=c.hide_panels_fullscreen)
         self.remember_zoom = QCheckBox("Remember zoom and pan for each file",
                                        checked=c.remember_zoom)
         self.disk_delete = QCheckBox("Enable delete-from-disk commands (to the Recycle Bin, "
@@ -169,6 +171,7 @@ class SettingsDialog(QDialog):
         form.addRow(self.on_top)
         form.addRow(self.menubar)
         form.addRow(self.start_fs)
+        form.addRow(self.hide_panels_fs)
         form.addRow(self.remember_zoom)
         form.addRow(self.disk_delete)
         tabs.addTab(_page(form), "Interface")
@@ -291,6 +294,7 @@ class SettingsDialog(QDialog):
                              (self.solo_audio, d.solo_audio),
                              (self.on_top, d.stay_on_top),
                              (self.menubar, d.show_menubar), (self.start_fs, d.start_fullscreen),
+                             (self.hide_panels_fs, d.hide_panels_fullscreen),
                              (self.remember_zoom, d.remember_zoom),
                              (self.disk_delete, d.allow_disk_delete),
                              (self.send_chips, d.send_chips),
@@ -338,6 +342,7 @@ class SettingsDialog(QDialog):
             stay_on_top=self.on_top.isChecked(),
             show_menubar=self.menubar.isChecked(),
             start_fullscreen=self.start_fs.isChecked(),
+            hide_panels_fullscreen=self.hide_panels_fs.isChecked(),
             remember_zoom=self.remember_zoom.isChecked(),
             allow_disk_delete=self.disk_delete.isChecked(),
             send_chips=self.send_chips.isChecked(),

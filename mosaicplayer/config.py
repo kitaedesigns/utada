@@ -54,6 +54,7 @@ RANGES = {
     "master_volume": (0.0, 1.0),
     "library_width": (180, 1200),
     "library_tree_width": (150, 600),
+    "details_width": (240, 400),
     "library_thumb": (72, 360),
     "browse_thumb": (72, 360),
     "thumb_cache_mb": (64, 20000),
@@ -212,6 +213,10 @@ class Config:
     browse_thumb: int = 220  # Browse mode's thumbnail size (the library keeps its own)
     app_mode: str = "playback"  # "playback" (the wall) or "browse" (2.14)
     losslesscut_path: str = ""  # LosslessCut.exe, found or chosen once (radial menu)
+    # The right-hand Details panel (2.14): closed at first, so the wall is wide.
+    details_open: bool = False
+    details_width: int = 300
+    hide_panels_fullscreen: bool = True  # full screen collapses both panels
     library_roots: list = field(default_factory=list)
     library_pinned: list = field(default_factory=list)
     library_folder: str = ""

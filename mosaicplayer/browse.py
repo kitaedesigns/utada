@@ -40,7 +40,7 @@ class ModeSwitch(QWidget):
         self.setFixedSize(2 * self.SEG_W + 4, self.H)
         self.setCursor(Qt.PointingHandCursor)
         self.setToolTip("Playback: the video wall  •  Browse: big thumbnails and a preview "
-                        "(Ctrl+E)")
+                        "(Ctrl+Shift+E)")
         self._font = QFont(self.font())
         self._font.setPointSizeF(9.0)
         self._font.setWeight(QFont.DemiBold)

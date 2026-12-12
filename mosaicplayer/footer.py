@@ -3,7 +3,8 @@
 Left: the Library button (plan 2.7) and "All: Loop/Next/Stop" (plan 2.13).
 Centre: play/pause every tile, then the master mute, volume and level (plan
 2.5). Right: Close all, then the window buttons, Maximize and Full screen
-(plan 2.6). It stays visible in full screen, so the buttons can undo it."""
+(plan 2.6), and last the Details panel button. It stays visible in full screen,
+so the buttons can undo it."""
 
 from __future__ import annotations
 
@@ -29,6 +30,7 @@ WHEEL_STEP = 0.05
 
 TIPS = {
     "library": "Show the library (Ctrl+B)",
+    "details": "Show the details panel (Ctrl+I)",
     "play": "Play every tile (Shift+Space)",
     "mute": "Mute all sound (Ctrl+M)",
     "volume": "Master volume: scales every tile (Ctrl+Up / Ctrl+Down)",
@@ -41,6 +43,7 @@ TIPS = {
 CLEAR_LABEL = "Close all"
 ACTIVE_TIPS = {
     "library": "Hide the library (Ctrl+B)",
+    "details": "Hide the details panel (Ctrl+I)",
     "play": "Pause every tile (Shift+Space)",
     "maximize": "Restore the previous size (F10)",
     "fullscreen": "Leave full screen (F11 or Esc)",
@@ -51,6 +54,7 @@ class Footer(QWidget):
     maximize_clicked = Signal()
     fullscreen_clicked = Signal()
     library_clicked = Signal()
+    details_clicked = Signal()
     clear_clicked = Signal()
     mode_clicked = Signal()  # cycle the end mode for all tiles (plan 2.13)
     play_clicked = Signal()  # pause every tile, or play them all if all are paused
@@ -61,6 +65,7 @@ class Footer(QWidget):
         self.playing = False  # something on the wall plays (the button shows Pause)
         self.mode = NORMAL
         self.library_open = False
+        self.details_open = False
         self.has_tiles = False  # "Clear all" is greyed out on an empty wall
         self.end_mode = hoverbar.LOOP
         self.setFixedHeight(HEIGHT)
@@ -91,12 +96,12 @@ class Footer(QWidget):
     def _group_width(self) -> float:
         """Every control in one row: library, mode | play, volume | Close all, window."""
         return (BTN + 8 + self._mode_width() + GROUP_GAP + self._centre_width() + GROUP_GAP
-                + self._clear_width() + 8 + BTN + 4 + BTN)
+                + self._clear_width() + 8 + BTN + 4 + BTN + 8 + BTN)
 
     def controls(self) -> dict[str, QRectF]:
         """name -> rect, all in one group in the bottom centre (2.14): "library",
         "mode"; "play", "mute", "volume" (the slider's hit area), "level"
-        (readout); "clear", "maximize", "fullscreen"."""
+        (readout); "clear", "maximize", "fullscreen", "details"."""
         y = (HEIGHT - BTN) / 2
         x = max(PAD, (self.width() - self._group_width()) / 2)
         library = QRectF(x, y, BTN, BTN)
@@ -108,7 +113,8 @@ class Footer(QWidget):
         clear = QRectF(level.right() + GROUP_GAP, y, self._clear_width(), BTN)
         maximize = QRectF(clear.right() + 8, y, BTN, BTN)
         fullscreen = QRectF(maximize.right() + 4, y, BTN, BTN)
-        return {"library": library, "mode": mode, "clear": clear, "play": play, "mute": mute,
+        details = QRectF(fullscreen.right() + 8, y, BTN, BTN)
+        return {"details": details, "library": library, "mode": mode, "clear": clear, "play": play, "mute": mute,
                 "volume": volume, "level": level, "maximize": maximize, "fullscreen": fullscreen}
 
     def set_playing(self, on: bool):
@@ -147,8 +153,14 @@ class Footer(QWidget):
             self.library_open = on
             self.update()
 
+    def set_details_open(self, on: bool):
+        if on != self.details_open:
+            self.details_open = on
+            self.update()
+
     def _is_active(self, name: str) -> bool:
         return ((name == "library" and self.library_open)
+                or (name == "details" and self.details_open)
                 or (name == "play" and self.playing)
                 or (name == "maximize" and self.mode == MAXIMIZED)
                 or (name == "fullscreen" and self.mode == FULLSCREEN))
@@ -173,7 +185,7 @@ class Footer(QWidget):
             x = round((c[a].right() + c[b].left()) / 2) + 0.5
             p.fillRect(QRectF(x, (HEIGHT - 16) / 2, 1, 16), EDGE)
         self._paint_play(p, c["play"])
-        for name in ("library", "mute", "mode", "clear", "maximize", "fullscreen"):
+        for name in ("library", "mute", "mode", "clear", "maximize", "fullscreen", "details"):
             fill = (ACTIVE if self._is_active(name)
                     else hoverbar.HOVER_FILL if self._hot == name else None)
             if fill is not None:
@@ -195,6 +207,7 @@ class Footer(QWidget):
         p.drawText(QRectF(r.left() + BTN, r.top(), r.width() - BTN, r.height()),
                    Qt.AlignVCenter | Qt.AlignLeft, f"All: {hoverbar.MODE_LABELS[mode]}")
         _library_icon(p, c["library"])
+        _library_icon(p, c["details"], right=True)
         _maximize_icon(p, c["maximize"], restore=self.mode == MAXIMIZED)
         hoverbar._icon(p, "unfocus" if self.mode == FULLSCREEN else "focus", c["fullscreen"])
         hoverbar._icon(p, "mute" if self.master.muted else "vol", c["mute"])
@@ -232,6 +245,8 @@ class Footer(QWidget):
         name = self._control_at(event.position())
         if name == "library":
             self.library_clicked.emit()
+        elif name == "details":
+            self.details_clicked.emit()
         elif name == "play":
             self.play_clicked.emit()
         elif name == "mute":
@@ -288,13 +303,14 @@ class Footer(QWidget):
         self.master.set_volume(self.volume_at(x))
 
 
-def _library_icon(p: QPainter, box: QRectF):
-    """A panel with a bar on its left: the sidebar."""
+def _library_icon(p: QPainter, box: QRectF, right=False):
+    """A panel with a bar on its left (the library) or right (the details panel)."""
     x, y = box.center().x(), box.center().y()
     p.setPen(QPen(hoverbar.TEXT, 1.4))
     p.setBrush(Qt.NoBrush)
     p.drawRoundedRect(QRectF(x - 7, y - 5.5, 14, 11), 2, 2)
-    p.drawLine(QPointF(x - 2.5, y - 5.5), QPointF(x - 2.5, y + 5.5))
+    bar = x + 2.5 if right else x - 2.5
+    p.drawLine(QPointF(bar, y - 5.5), QPointF(bar, y + 5.5))
 
 
 def _maximize_icon(p: QPainter, box: QRectF, restore: bool):

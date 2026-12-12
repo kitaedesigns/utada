@@ -2677,9 +2677,9 @@ def test_footer_play_pauses_and_plays_every_tile(app, window, clips):
     # Every button in one row in the bottom centre, in this order.
     k = f.controls()
     order = ["library", "mode", "play", "mute", "volume", "level", "clear", "maximize",
-             "fullscreen"]
+             "fullscreen", "details"]
     assert all(k[a].right() < k[b].left() for a, b in zip(order, order[1:]))
-    left, right = k["library"].left(), f.width() - k["fullscreen"].right()
+    left, right = k["library"].left(), f.width() - k["details"].right()
     assert abs(left - right) < 1.5 and left > 100  # centred, not at the edges
     _mouse(f, "press", play.center(), Qt.LeftButton, Qt.LeftButton)
     _mouse(f, "release", play.center(), Qt.NoButton, Qt.LeftButton)
@@ -2989,8 +2989,8 @@ def test_browse_mode_previews_the_chosen_file_and_pauses_the_wall(app, window, t
     pv.add_button.click()  # Add to wall
     assert _wait(app, lambda: len(c.tiles) == 3)
     assert window.app_mode == browse.BROWSE  # still browsing
-    # Ctrl+E: back to the wall, which plays on as it was.
-    _run(window, "Ctrl+E").trigger()
+    # Ctrl+Shift+E: back to the wall, which plays on as it was.
+    _run(window, "Ctrl+Shift+E").trigger()
     assert window.app_mode == browse.PLAYBACK and c.isVisible() and not pv.isVisible()
     assert not pv.canvas.tiles and window.cfg.library_thumb == thumb
     assert not c.tiles[0].paused and c.tiles[1].paused
@@ -3046,3 +3046,149 @@ def test_subfolders_show_first_in_the_grid_like_a_directory(app, window, talks):
     assert _wait(app, lambda: os.path.normcase(s.location) == os.path.normcase(str(sub))
                  and [i.name for i in s.model.rows] == ["b0.mp4"])
     assert not window.canvas.tiles  # opening a folder adds nothing to the wall
+
+
+# --- 2.14 part 2: the Details panel ------------------------------------------------
+
+def test_details_panel_follows_the_hovered_tile_then_the_library(app, window, clips, media,
+                                                                 monkeypatch):
+    from PySide6.QtCore import QEvent
+    from mosaicplayer import window as window_module
+    c, dp = window.canvas, window.details_panel
+    window.resize(1400, 800)
+    pump(app, 0.2)
+    assert not dp.isVisible() and not window.footer.details_open  # closed at first
+    window.details_action.trigger()  # Ctrl+I
+    pump(app, 0.3)
+    assert dp.isVisible() and window.cfg.details_open
+    assert window.footer.details_open and window.details_tab.open
+    assert dp.width() == window.cfg.details_width == 300
+    window.load([str(clips / "c0.mp4"), str(clips / "c1.mp4")])
+    assert _wait(app, lambda: len(c._layout_tiles) == 2 and all(t.frames_drawn for t in c.tiles))
+    tile = _tile_for(c, "c1.mp4")
+    _hover(app, c, tile)
+    # Straight away (the hover signal), not on the next refresh.
+    assert dp.source.text() == "Hovered tile" and dp.name.text() == "c1.mp4"
+    assert _wait(app, lambda: dp.fact("Decoding") and dp.fact("Resolution"))
+    assert dp.fact("Location") == str(clips) and dp.fact("Duration")
+    assert dp.wall_button.text_label.text() == "Remove from wall"
+    other = _tile_for(c, "c0.mp4")
+    _hover(app, c, other)
+    assert dp.name.text() == "c0.mp4"
+    app.sendEvent(c, QEvent(QEvent.Leave))  # off the wall: the last viewed tile stays
+    pump(app, 0.1)
+    assert dp.source.text() == "Last viewed tile" and dp.name.text() == "c0.mp4"
+    # Ctrl+E shows the current file in Explorer.
+    shown = []
+    monkeypatch.setattr(window_module, "reveal_in_explorer", shown.append)
+    _run(window, "Ctrl+E").trigger()
+    assert shown == [other.entry.path]
+    # A file chosen in the library: Add to wall, then Remove from wall.
+    s = _library(app, window, media)
+    s.grid.setCurrentIndex(s.model.index(s.model.row_of_path(str(media / "still.jpg")), 0))
+    assert _wait(app, lambda: dp.source.text() == "Selected in the library")
+    assert dp.name.text() == "still.jpg" and dp.fact("Size")
+    assert dp.wall_button.text_label.text() == "Add to wall"
+    assert dp.wall_button.badge.text() == "Enter"
+    dp.wall_button.click()
+    assert _wait(app, lambda: _tile_for(c, "still.jpg") is not None)
+    assert _wait(app, lambda: dp.wall_button.text_label.text() == "Remove from wall")
+    dp.wall_button.click()
+    assert _wait(app, lambda: _tile_for(c, "still.jpg") is None)
+    # Right-click on a tile makes it the current file.
+    window.tile_ring(tile, c.mapToGlobal(c._rect_of(tile).center().toPoint()))
+    assert dp.name.text() == "c1.mp4"
+    window.radial.dismiss()
+
+
+def test_details_panel_actions_send_to_and_pin(app, window, clips, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QFileDialog
+    c, dp = window.canvas, window.details_panel
+    window.resize(1400, 800)
+    window.set_details_open(True)
+    window.load([str(clips / "c2.mp4")])
+    assert _wait(app, lambda: len(c._layout_tiles) == 1)
+    window._make_current(("tile", c.tiles[0]))
+    path = c.tiles[0].entry.path
+    # Delete: shown, but off (with the reason) until the setting is on.
+    assert dp.delete_button.isVisible() and not dp.delete_button.isEnabled()
+    assert "Settings" in dp.delete_button.toolTip()
+    window.cfg.allow_disk_delete = True
+    window._sync_disk_delete()
+    assert dp.delete_button.isEnabled()
+    # Only what the panel asks for here (the window's delete and move are tested
+    # elsewhere; the real delete would ask in a dialog).
+    dp.delete_requested.disconnect(window.delete_from_disk)
+    dp.send_requested.disconnect(window.send_paths)
+    asked = []
+    dp.delete_requested.connect(asked.append)
+    dp.delete_button.click()
+    assert asked == [[path]]
+    # Pin a folder: it becomes destination 1, with its key on the row.
+    folder = tmp_path / "Pinned"
+    folder.mkdir()
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a, **k: str(folder))
+    try:
+        dp.pin_button.click()
+        assert [d.path for d in window.destinations] == [str(folder)]
+        row = dp._dest_buttons[0]
+        assert row.badge.text() == "Ctrl+1"
+        sent = []
+        dp.send_requested.connect(lambda *a: sent.append(a))
+        row.click()
+        dp.copy_mode.click()  # Copy: the keys and the line follow
+        assert row.badge.text() == "Ctrl+Shift+1" and dp.send_line.text().startswith("Copy")
+        row.click()
+        assert sent == [([path], 0, False), ([path], 0, True)]
+        dp.advance.click()
+        assert window.cfg.advance_after_move is False
+    finally:
+        settings_file.write_section("destinations", {})
+
+
+def test_panel_widths_persist_reset_and_hide_in_full_screen(app, window):
+    from mosaicplayer.winmode import FULLSCREEN, NORMAL
+    s, c, dp, body = window.sidebar, window.canvas, window.details_panel, window.body
+    window.resize(1400, 800)
+    window.set_details_open(True)
+    pump(app, 0.3)
+    # Drag the divider: the width is kept, within 240-400 px.
+    handle = body.handle(3)
+    body.moveSplitter(handle.pos().x() - 200, 3)
+    pump(app, 0.1)
+    assert dp.width() == window.cfg.details_width == 400
+    window.set_details_open(False)
+    pump(app, 0.2)
+    assert c.width() == window.width() - s.width() - body.handleWidth()  # no gap
+    window.set_details_open(True)
+    pump(app, 0.2)
+    assert dp.width() == 400
+    # Double-click the divider: back to the first width.
+    _mouse(body.handle(3), "double", QPointF(1, 50), Qt.LeftButton, Qt.LeftButton)
+    pump(app, 0.2)
+    assert dp.width() == window.cfg.details_width == 300
+    # Chevron tabs on the wall's edges point the way the panel will move.
+    assert window.details_tab.pointing() == "right" and window.library_tab.pointing() == "left"
+    assert window.details_tab.x() + window.details_tab.width() == c.width()
+    window.details_tab.clicked.emit()
+    pump(app, 0.2)
+    assert not dp.isVisible() and window.details_tab.pointing() == "left"
+    window.details_tab.clicked.emit()
+    pump(app, 0.2)
+    # Full screen hides both panels and keeps their saved state; leaving restores them.
+    window.set_mode(FULLSCREEN)
+    assert _wait(app, lambda: window.isFullScreen())
+    assert not s.isVisible() and not dp.isVisible()
+    assert window.cfg.library_open and window.cfg.details_open
+    assert window.footer.isVisible()
+    window.set_mode(NORMAL)
+    assert _wait(app, lambda: not window.isFullScreen())
+    pump(app, 0.3)
+    assert s.isVisible() and dp.isVisible() and dp.width() == 300
+    # The setting off: full screen keeps them.
+    window.cfg.hide_panels_fullscreen = False
+    window.set_mode(FULLSCREEN)
+    assert _wait(app, lambda: window.isFullScreen())
+    assert s.isVisible() and dp.isVisible()
+    window.set_mode(NORMAL)
+    assert _wait(app, lambda: not window.isFullScreen())

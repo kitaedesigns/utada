@@ -427,6 +427,24 @@ def draw_icon(p: QPainter, name: str, box: QRectF, color: QColor) -> None:
     elif name == "focus":  # lucide maximize
         for x, y, dx, dy in ((2, 2, 1, 1), (14, 2, -1, 1), (2, 14, 1, -1), (14, 14, -1, -1)):
             p.drawPolyline([QPointF(x, y + 3.5 * dy), QPointF(x, y), QPointF(x + 3.5 * dx, y)])
+    elif name == "trash":
+        p.drawLine(QPointF(2.5, 4.0), QPointF(13.5, 4.0))
+        p.drawLine(QPointF(6.0, 4.0), QPointF(6.5, 2.25))
+        p.drawLine(QPointF(6.5, 2.25), QPointF(9.5, 2.25))
+        p.drawLine(QPointF(9.5, 2.25), QPointF(10.0, 4.0))
+        path.moveTo(3.75, 4.0)
+        path.lineTo(4.5, 13.0)
+        path.quadTo(4.6, 13.75, 5.4, 13.75)
+        path.lineTo(10.6, 13.75)
+        path.quadTo(11.4, 13.75, 11.5, 13.0)
+        path.lineTo(12.25, 4.0)
+        p.drawPath(path)
+        p.drawLine(QPointF(6.75, 6.5), QPointF(6.75, 11.25))
+        p.drawLine(QPointF(9.25, 6.5), QPointF(9.25, 11.25))
+    elif name in ("chevron-left", "chevron-right"):
+        d = -1 if name == "chevron-left" else 1
+        p.drawPolyline([QPointF(8 - 2.5 * d, 3.5), QPointF(8 + 2.5 * d, 8),
+                        QPointF(8 - 2.5 * d, 12.5)])
     elif name == "dots":
         p.setBrush(color)
         for x in (3.5, 8, 12.5):

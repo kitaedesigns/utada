@@ -44,7 +44,13 @@ or at 60 fps.
   (double-click to open one); a thumbnail's type and length show when you
   point at it. The wall starts empty each time you open the app (Settings can
   reopen the last videos instead).
-- **Browse mode** (the switch at the top, or Ctrl+E): big thumbnails on the
+- **Details panel** (Ctrl+I, the footer's right button, or the small tab on the
+  wall's right edge): the file under the mouse (or the last one you looked at,
+  or the one picked in the library) with its resolution, length, size, codec,
+  frame rate, audio and decoder; buttons to remove it, delete it, show it in
+  Explorer or send it to one of your folders; the keys; and your last moves.
+  Full screen hides both side panels (a setting).
+- **Browse mode** (the switch at the top, or Ctrl+Shift+E): big thumbnails on the
   left, the file you pick plays on the right. Hover a video's thumbnail to
   scrub through it.
 - **Random start times** so similar videos don't play in sync, or **sync
@@ -137,7 +143,8 @@ in the middle of the ring) for all options.
 | ← →, Shift+wheel | jump 5 s back or forward |
 | Drag a video's grip (the dots on its bar, or Alt+drag the video) onto another | swap them |
 | Right-click, Shift+right-click | the ring (move, tags, rotate, flip, LosslessCut, close), the full menu |
-| Ctrl+E, the switch at the top | Playback (the wall) or Browse (big thumbnails, preview on the right) |
+| Ctrl+Shift+E, the switch at the top | Playback (the wall) or Browse (big thumbnails, preview on the right) |
+| Ctrl+I, Ctrl+E | details panel on/off, show the current file in Explorer |
 | Alt++, Alt+−, Alt+0, Alt+wheel | bigger, smaller, normal size (puzzle layouts) |
 | Space, M, ↑ ↓ | pause, mute, volume of the current tile |
 | Shift+Space (or the round button in the footer), Shift+M | pause or play all, mute all |

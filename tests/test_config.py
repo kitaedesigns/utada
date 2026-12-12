@@ -195,6 +195,16 @@ def test_v8_the_wall_starts_empty(isolated_settings):
     assert Config.load().restore_session is True
 
 
+def test_details_panel_settings(isolated_settings):
+    c = Config()
+    assert (c.details_open, c.details_width, c.hide_panels_fullscreen) == (False, 300, True)
+    _store(details_open=True, details_width=900, config_version=8)
+    loaded = Config.load()
+    assert loaded.details_open is True and loaded.details_width == 400  # 240-400 px
+    _store(details_width=10, config_version=8)
+    assert Config.load().details_width == 240
+
+
 def test_decoder_policy_picks_zero_copy_only_where_opengl_takes_it(monkeypatch):
     import pytest
     import sys

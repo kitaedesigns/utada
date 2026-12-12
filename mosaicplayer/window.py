@@ -10,10 +10,10 @@ from pathlib import Path
 from PySide6.QtCore import QByteArray, QEvent, QPointF, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (QCheckBox, QDialog, QFileDialog, QInputDialog, QLabel,
-                               QMainWindow, QMenu, QMessageBox, QPushButton, QSplitter,
+                               QMainWindow, QMenu, QMessageBox, QPushButton,
                                QVBoxLayout, QWidget)
 
-from . import (APP_NAME, __version__, browse, destinations, fileops, librarydb, sendto, settings_file,
+from . import (APP_NAME, __version__, browse, destinations, details, fileops, librarydb, sendto, settings_file,
                losslesscut, quickopen, radial, tagui, theme, trash, winmode)
 from .canvas import MAX_TILES, Canvas
 from .undo import Step, UndoStack
@@ -27,7 +27,7 @@ from .playlist import (GIF, IMAGE, MEDIA_EXTENSIONS, PLAYLIST_EXTENSIONS, Entry,
                        session_to_dict, write_gpls)
 from .tile import Tile
 from .settings_dialog import RELOAD_FIELDS, SettingsDialog
-from .sidebar import PLAYLIST as LIBRARY_PLAYLIST, TAG as LIBRARY_TAG, Sidebar
+from .sidebar import PLAYLIST as LIBRARY_PLAYLIST, TAG as LIBRARY_TAG, Sidebar, reveal_in_explorer
 from .thumbs import ThumbCache, ThumbService
 from .support import log_dir
 from .options import END_ACTIONS, LOOP, NEXT, STOP
@@ -39,7 +39,8 @@ HELP = f"""<h3>{APP_NAME} keys</h3><table cellspacing=4>
 <tr><td><b>↑ ↓</b></td><td>volume of current tile</td><td><b>Shift+Space</b>, <b>Shift+M</b></td><td>pause, mute all</td></tr>
 <tr><td><b>Ctrl+↑ ↓</b></td><td>master volume</td><td><b>Ctrl+M</b></td><td>master mute</td></tr>
 <tr><td><b>Ctrl+Shift+M</b></td><td>hear only the current tile</td><td><b>Ctrl+K</b>, <b>Ctrl+F</b></td><td>search files, #tags, playlists, folders, commands</td></tr>
-<tr><td><b>Right-click</b>, <b>Shift+right-click</b></td><td>the ring (move, tags, rotate, flip, LosslessCut), the full menu</td><td><b>Ctrl+E</b></td><td>Playback or Browse mode</td></tr>
+<tr><td><b>Right-click</b>, <b>Shift+right-click</b></td><td>the ring (move, tags, rotate, flip, LosslessCut), the full menu</td><td><b>Ctrl+Shift+E</b></td><td>Playback or Browse mode</td></tr>
+<tr><td><b>Ctrl+B</b>, <b>Ctrl+I</b></td><td>library, details panel</td><td><b>Ctrl+E</b></td><td>show the current file in Explorer</td></tr>
 <tr><td><b>PgDn</b>, <b>N</b></td><td>next file in the folder</td><td><b>PgUp</b>, <b>P</b></td><td>previous file in the folder</td></tr>
 <tr><td><b>Wheel</b>, <b>Ctrl+wheel</b></td><td>tile bigger / smaller, zoom toward the mouse</td><td><b>← →</b></td><td>seek current video (GIF, image: previous / next in folder)</td></tr>
 <tr><td><b>+ / −</b></td><td>zoom in / out</td><td><b>0</b>, <b>Z</b></td><td>reset zoom (fit); <b>1</b>: 100 %</td></tr>
@@ -125,6 +126,7 @@ class MainWindow(QMainWindow):
         self.footer.maximize_clicked.connect(self.toggle_maximized)
         self.footer.fullscreen_clicked.connect(self.toggle_fullscreen)
         self.footer.library_clicked.connect(self.toggle_library)
+        self.footer.details_clicked.connect(self.toggle_details)
         # The library (plan 2.7) left of the wall. Hidden, it takes no room at all:
         # the splitter gives its width back to the wall.
         service = ThumbService(ThumbCache(cap_mb=config.thumb_cache_mb), parent=self)
@@ -136,7 +138,7 @@ class MainWindow(QMainWindow):
         self.sidebar.delete_requested.connect(self.delete_from_disk)
         self.sidebar.send_requested.connect(self.send_paths)
         self.sidebar.manage_destinations_requested.connect(self.manage_destinations)
-        self.body = QSplitter(Qt.Horizontal)
+        self.body = details.PanelSplitter(Qt.Horizontal)
         self.body.setChildrenCollapsible(False)
         self.body.setHandleWidth(3)
         self.body.setStyleSheet(f"QSplitter::handle {{ background: {theme.BORDER}; }}")
@@ -149,15 +151,48 @@ class MainWindow(QMainWindow):
         self.preview.cut_requested.connect(self.open_in_losslesscut)
         self.preview.canvas.message.connect(self.toast)
         self.body.addWidget(self.preview)
+        # The Details panel (2.14) right of the wall: the current file, its
+        # actions, Send to, hotkeys and the last moves.
+        self.details_panel = details.DetailsPanel(config, service, self)
+        dp = self.details_panel
+        dp.add_requested.connect(self.load)
+        dp.remove_requested.connect(self._remove_path_from_wall)
+        dp.delete_requested.connect(self.delete_from_disk)
+        dp.reveal_requested.connect(reveal_in_explorer)
+        dp.send_requested.connect(self.send_paths)
+        dp.pin_requested.connect(self.pin_folder)
+        dp.recent_requested.connect(self.show_recent_moves)
+        dp.advance_changed.connect(self._set_advance_after_move)
+        self.body.addWidget(dp)
         self.body.setStretchFactor(0, 0)
         self.body.setStretchFactor(1, 1)
         self.body.setStretchFactor(2, 1)
+        self.body.setStretchFactor(3, 0)
+        self.body.handle_reset.connect(self._reset_panel_width)
+        dp.setVisible(config.details_open)
+        # What the panel shows: ("tile", tile), ("library", item), ("path", path).
+        self._details_from: tuple = (None, None)
+        self._panels_hidden_fs = False  # both panels hidden for full screen
+        self.canvas.hover_changed.connect(self._on_hover_changed)
+        self.canvas.tiles_changed.connect(self._refresh_details)
+        # Resolution, codecs and the decode path arrive after a file opens.
+        self._details_timer = QTimer(self, interval=1000)
+        self._details_timer.timeout.connect(self._refresh_details)
+        self._details_timer.start()
+        # The chevron tabs on the wall's inner edges.
+        self.library_tab = details.EdgeTab("left", self.canvas)
+        self.library_tab.clicked.connect(self.toggle_library)
+        self.details_tab = details.EdgeTab("right", self.canvas)
+        self.details_tab.clicked.connect(self.toggle_details)
+        self.canvas.installEventFilter(self)
         self.app_mode = browse.PLAYBACK
         self._browse_paused: list[Tile] = []  # wall tiles paused for Browse mode
         self.sidebar.current_changed.connect(self._browse_current)
+        self.sidebar.current_changed.connect(self._on_library_current)
         self.body.splitterMoved.connect(self._library_resized)
         self.sidebar.setVisible(config.library_open)
-        self.body.setSizes([config.library_width, 10_000])
+        self.body.setSizes([config.library_width if config.library_open else 0, 10_000, 0,
+                            config.details_width if config.details_open else 0])
         central = QWidget(self)
         column = QVBoxLayout(central)
         column.setContentsMargins(0, 0, 0, 0)
@@ -166,6 +201,7 @@ class MainWindow(QMainWindow):
         column.addWidget(self.footer)
         self.setCentralWidget(central)
         self.footer.set_library_open(config.library_open)
+        self.footer.set_details_open(config.details_open)
         # The master level is saved shortly after it stops changing (a slider drag
         # would otherwise write the settings file many times a second).
         self._save_audio = QTimer(self, singleShot=True, interval=500)
@@ -252,6 +288,8 @@ class MainWindow(QMainWindow):
         QVBoxLayout(self.canvas).addWidget(self._empty)  # always fills the canvas
 
         self._build_menus()
+        self._sync_library()
+        self._sync_details()
         # Playback | Browse, in the middle of the menu bar.
         self.mode_switch = browse.ModeSwitch(self.menuBar())
         self.mode_switch.changed.connect(self.set_app_mode)
@@ -375,6 +413,7 @@ class MainWindow(QMainWindow):
                 sub, (lambda paths: lambda: paths)(self._send_paths_now()), copy))
         self._act(m, "Recent moves…", self.show_recent_moves)
         m.addSeparator()
+        self._act(m, "Show in Explorer", self.reveal_current, ["Ctrl+E"], icon="folder")
         self._act(m, "Tags…", lambda: self.tagging.edit_tags(self._send_paths_now()), ["T"],
                   icon="tag")
         self._act(m, "Add to playlist…", lambda: self.tagging.pick_playlist(
@@ -498,12 +537,15 @@ class MainWindow(QMainWindow):
                                         checkable=True, checked=self.cfg.show_menubar)
         self._act(m, "Diagnostics overlay", self.set_hud, ["F3", "H"], checkable=True)
         m.addSeparator()
-        self.browse_action = self._act(m, "Browse mode", self.toggle_app_mode, ["Ctrl+E"],
+        self.browse_action = self._act(m, "Browse mode", self.toggle_app_mode, ["Ctrl+Shift+E"],
                                        icon="image")
         self.browse_action.setCheckable(True)
         self.library_action = self._act(m, "Library", self.toggle_library, ["Ctrl+B"])
         self.library_action.setCheckable(True)
         self.library_action.setChecked(self.cfg.library_open)
+        self.details_action = self._act(m, "Details panel", self.toggle_details, ["Ctrl+I"])
+        self.details_action.setCheckable(True)
+        self.details_action.setChecked(self.cfg.details_open)
         self.tree_action = self._act(m, "Folder tree", self.toggle_folder_tree,
                                      ["Ctrl+Shift+B"], icon="folder")
         self.tree_action.setCheckable(True)
@@ -569,6 +611,7 @@ class MainWindow(QMainWindow):
     def tile_ring(self, tile: Tile, where):
         """The radial menu for ``tile`` (and the selection it belongs to)."""
         c = self.canvas
+        self._make_current(("tile", tile))
         targets = list(c.selected) if tile in c.selected else [tile]
         paths = [t.entry.path for t in targets if "://" not in t.entry.path]
         items = self._file_ring_items(paths)
@@ -592,6 +635,8 @@ class MainWindow(QMainWindow):
 
     def file_ring(self, paths: list[str], where, full_menu):
         """The radial menu for files chosen in the library."""
+        if paths:
+            self._make_current(("path", paths[0]))
         fresh = [p for p in paths if not self._tiles_showing([p])]
         items = [radial.Item("add", "Add to wall", "plus", enabled=bool(fresh),
                              run=lambda m: self.load(fresh),
@@ -1106,6 +1151,7 @@ class MainWindow(QMainWindow):
         self.disk_delete_action.setEnabled(on)  # a hidden action's key still works otherwise
         self.disk_delete_separator.setVisible(on)
         self.sidebar.set_disk_delete(on)
+        self.details_panel.set_disk_delete(on)
 
     def delete_targets_from_disk(self):
         if self.cfg.allow_disk_delete:
@@ -1197,6 +1243,8 @@ class MainWindow(QMainWindow):
         chips = self.destinations[:3] if self.cfg.send_chips else []
         self.canvas.chips = [(d.label, d.color) for d in chips]
         self.sidebar.set_destinations([(d.label, d.color) for d in self.destinations])
+        self.details_panel.set_destinations(
+            [(d.label, d.color, d.path, d.problem()) for d in self.destinations])
         self.canvas.update()
 
     def _send_paths_now(self) -> list[str]:
@@ -1638,8 +1686,10 @@ class MainWindow(QMainWindow):
             s.show()
             s.set_browse(True)
             self.preview.show()
+            self._remember_details_width()
+            self.details_panel.hide()
             total = max(2, sum(self.body.sizes()))
-            self.body.setSizes([int(total * 0.62), 0, total - int(total * 0.62)])
+            self.body.setSizes([int(total * 0.62), 0, total - int(total * 0.62), 0])
             item = s.current_item()
             if item is not None:
                 self._browse_current(item)
@@ -1650,9 +1700,10 @@ class MainWindow(QMainWindow):
             self.preview.hide()
             s.set_browse(False)
             c.show()
-            s.setVisible(self.cfg.library_open)
-            rest = max(1, sum(self.body.sizes()) - self.cfg.library_width)
-            self.body.setSizes([self.cfg.library_width, rest, 0])
+            s.setVisible(self.cfg.library_open and not self._panels_hidden_fs)
+            self.details_panel.setVisible(self.cfg.details_open and not self._panels_hidden_fs)
+            self._apply_panel_sizes()
+            self._refresh_details()
             for t in self._browse_paused:
                 if t in c.tiles:
                     t.set_paused(False)
@@ -1662,6 +1713,7 @@ class MainWindow(QMainWindow):
         self._save_audio.start()
         self._sync_mode_controls()
         self._sync_library()
+        self._sync_details()
 
     def _sync_mode_controls(self):
         browsing = self.app_mode == browse.BROWSE
@@ -1708,8 +1760,7 @@ class MainWindow(QMainWindow):
                 self.canvas.setFocus()  # keys go back to the wall
         self.sidebar.setVisible(on)
         if on:
-            rest = max(1, sum(self.body.sizes()) - self.cfg.library_width)
-            self.body.setSizes([self.cfg.library_width, rest])
+            self._apply_panel_sizes()
         self.cfg.library_open = on
         self._save_audio.start()  # the same short delay before saving
         self._sync_library()
@@ -1732,9 +1783,10 @@ class MainWindow(QMainWindow):
         self.tree_action.setChecked(on)
 
     def _sync_library(self):
-        on = self.sidebar.isVisible()
+        on = not self.sidebar.isHidden()  # also before the window is shown
         self.library_action.setChecked(on)
         self.footer.set_library_open(on)
+        self.library_tab.set_open(on)
 
     def library_view(self, view: str):
         """Ctrl+Shift+G / Ctrl+Shift+L: thumbnails or details (opens the library)."""
@@ -1743,7 +1795,139 @@ class MainWindow(QMainWindow):
 
     def _library_resized(self, *_):
         self._remember_library_width()
+        self._remember_details_width()
         self._save_audio.start()
+
+    # --- the Details panel (2.14) ----------------------------------------------------
+
+    def _apply_panel_sizes(self):
+        """The open panels at their saved widths; the wall gets the rest."""
+        total = max(2, sum(self.body.sizes()))
+        lib = self.cfg.library_width if self.sidebar.isVisible() else 0
+        det = self.cfg.details_width if self.details_panel.isVisible() else 0
+        self.body.setSizes([lib, max(1, total - lib - det), 0, det])
+
+    def _remember_details_width(self):
+        if self.app_mode == browse.BROWSE:
+            return
+        dp = self.details_panel
+        if dp.isVisible() and details.MIN_W <= dp.width() <= details.MAX_W:
+            self.cfg.details_width = dp.width()
+
+    def _reset_panel_width(self, index: int):
+        """Double-click on a divider: that panel goes back to its first width."""
+        if self.app_mode == browse.BROWSE:
+            return
+        if index == 1 and self.sidebar.isVisible():
+            self.cfg.library_width = Config().library_width
+        elif index == 3 and self.details_panel.isVisible():
+            self.cfg.details_width = details.DEFAULT_W
+        else:
+            return
+        self._apply_panel_sizes()
+        self._save_audio.start()
+
+    def toggle_details(self, *_):
+        self.set_details_open(not self.details_panel.isVisible())
+
+    def set_details_open(self, on: bool):
+        dp = self.details_panel
+        if self.app_mode == browse.BROWSE or on == dp.isVisible():
+            self._sync_details()
+            return
+        if not on:
+            self._remember_details_width()
+            if dp.isAncestorOf(self.focusWidget()):
+                self.canvas.setFocus()  # keys go back to the wall
+        dp.setVisible(on)
+        if on:
+            self._apply_panel_sizes()
+            self._refresh_details()
+        self.cfg.details_open = on
+        self._save_audio.start()
+        self._sync_details()
+
+    def _sync_details(self):
+        on = not self.details_panel.isHidden()
+        self.details_action.setChecked(on)
+        self.footer.set_details_open(on)
+        self.details_tab.set_open(on)
+
+    def _make_current(self, source: tuple):
+        self._details_from = source
+        self._refresh_details()
+
+    def _on_hover_changed(self):
+        tile = self.canvas.hovered
+        if tile is not None:
+            self._make_current(("tile", tile))
+        elif self._details_from[0] == "tile":
+            self._refresh_details()  # the same tile, now "last viewed"
+
+    def _on_library_current(self, item):
+        if item is not None and not item.missing and item.kind != "folder":
+            self._make_current(("library", item))
+
+    def details_current(self) -> details.Current | None:
+        """The panel's file: the hovered tile, else the last viewed tile, else
+        the file chosen in the library (whichever was most recent)."""
+        kind, obj = self._details_from
+        if kind == "tile":
+            tile = self.canvas.hovered or (obj if obj in self.canvas.tiles else None)
+            if tile is None or "://" in tile.entry.path:
+                return None
+            source = "hovered" if self.canvas.hovered is tile else "last"
+            return details.Current(tile.entry.path, source, True, details.tile_facts(tile))
+        if kind in ("library", "path"):
+            path = obj.path if kind == "library" else obj
+            w = h = dur = None
+            if kind == "library":
+                w, h, dur = obj.width, obj.height, obj.duration
+            return details.Current(path, "library", bool(self._tiles_showing([path])),
+                                   details.file_facts(path, w, h, dur))
+        return None
+
+    def _refresh_details(self):
+        dp = self.details_panel
+        if dp.isVisible():
+            dp.show_current(self.details_current())
+            dp.set_recent(self.recent_moves)
+
+    def reveal_current(self):
+        """Ctrl+E: the current file (the panel's, the current tile's, or the
+        library's selection) in Explorer."""
+        current = self.details_current()
+        if current is not None:
+            path = current.path
+        else:
+            tile = self.canvas.current
+            paths = ([tile.entry.path] if tile is not None and "://" not in tile.entry.path
+                     else self.sidebar.library_selection())
+            path = paths[0] if paths else ""
+        if path:
+            reveal_in_explorer(path)
+
+    def pin_folder(self):
+        """The panel's "Pin a folder": add a destination (Ctrl+N goes to it)."""
+        folder = QFileDialog.getExistingDirectory(self, "Pin a folder", self._last_dir())
+        if not folder:
+            return
+        folder = os.path.normpath(folder)
+        if any(_path_key(d.path) == _path_key(folder) for d in self.destinations):
+            self.toast("That folder is already pinned.")
+            return
+        n = len(self.destinations)
+        self.destinations.append(destinations.Destination(
+            os.path.basename(folder.rstrip("\\/")) or folder, folder,
+            destinations.PALETTE[n % len(destinations.PALETTE)]))
+        destinations.save(self.destinations)
+        self._sync_send()
+        if n < destinations.MAX_HOTKEYS:
+            self.toast(f"Pinned: Ctrl+{n + 1} moves the current file there.")
+
+    def _set_advance_after_move(self, on: bool):
+        self.cfg.advance_after_move = on
+        self.cfg.save()
 
     def _remember_library_width(self):
         if self.app_mode == browse.BROWSE:
@@ -1859,10 +2043,39 @@ class MainWindow(QMainWindow):
         self.maximize_action.setChecked(mode == MAXIMIZED)
         self.fullscreen_action.setChecked(mode == FULLSCREEN)
         self.footer.set_mode(mode)
+        self._panels_for_fullscreen(mode == FULLSCREEN)
+
+    def _panels_for_fullscreen(self, full: bool):
+        """"Hide panels in full screen": entering collapses both (their saved
+        state is kept), leaving brings back the ones that were open."""
+        if full and self.cfg.hide_panels_fullscreen and not self._panels_hidden_fs:
+            self._panels_hidden_fs = True
+            self._remember_library_width()
+            self._remember_details_width()
+            focus = self.focusWidget()
+            if self.app_mode == browse.PLAYBACK:
+                self.sidebar.hide()
+            self.details_panel.hide()
+            if focus is not None and not focus.isVisible():
+                self.canvas.setFocus()
+        elif not full and self._panels_hidden_fs:
+            self._panels_hidden_fs = False
+            if self.app_mode == browse.PLAYBACK:
+                self.sidebar.setVisible(self.cfg.library_open)
+                self.details_panel.setVisible(self.cfg.details_open)
+                self._apply_panel_sizes()
+                self._refresh_details()
+        else:
+            return
+        self._sync_library()
+        self._sync_details()
 
     def eventFilter(self, obj, event):
         if obj is self.menuBar() and event.type() in (QEvent.Resize, QEvent.Show):
             self._place_mode_switch()
+        elif obj is self.canvas and event.type() in (QEvent.Resize, QEvent.Show):
+            self.library_tab.place()
+            self.details_tab.place()
         return super().eventFilter(obj, event)
 
     def showEvent(self, event):
@@ -2202,6 +2415,7 @@ class MainWindow(QMainWindow):
             "window", fullscreen=full and not self._forced_fullscreen,
             geometry=bytes((geometry or self.saveGeometry()).toBase64()).decode("ascii"))
         self._remember_library_width()
+        self._remember_details_width()
         if self._job is not None:  # a copy in progress: stop it cleanly (the original stays)
             self._job.cancel()
             self._job.wait(10)

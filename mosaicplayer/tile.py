@@ -188,6 +188,8 @@ class Tile(QObject):
         self._video_pixels = 0
         self.size = (0, 0)  # picture size as shown (after rotation), once known
         self.has_audio: bool | None = None  # None until the file's tracks are known
+        self.video_codec: str | None = None  # for the Details panel
+        self.audio_codec: str | None = None
         self._fps: float | None = None  # container frame rate, as mpv reports it
         self._file_bytes: tuple[str, int | None] | None = None  # (path, size) cache
         # Zoom and pan (plan 2.9), in mpv's units (see zoom.py). Kept here and
@@ -333,6 +335,17 @@ class Tile(QObject):
     def _on_tracks(self, _name, tracks):
         if tracks:  # empty while a file is opening
             self.has_audio = any(t.get("type") == "audio" for t in tracks)
+            # For the Details panel (2.14): the video and audio codecs (the
+            # selected track, else the first: a muted tile may select none).
+            for kind in ("video", "audio"):
+                mine = [t for t in tracks if t.get("type") == kind]
+                t = next((t for t in mine if t.get("selected")), mine[0] if mine else None)
+                if t is None:
+                    continue
+                name = (t.get("codec-desc") or t.get("codec") or "").split(" (")[0]
+                if kind == "audio" and t.get("demux-channel-count"):
+                    name += f", {t['demux-channel-count']} ch"
+                setattr(self, f"{kind}_codec", name or None)
             # An image file with a moving picture (animated WebP or AVIF) plays
             # like a GIF; mpv marks real stills as "image".
             if (media_kind(self.entry.path) == IMAGE
@@ -704,6 +717,7 @@ class Tile(QObject):
         self.error = None
         self.aspect_known = False
         self.has_audio = None
+        self.video_codec = self.audio_codec = None
         self.created = time.monotonic()
         self.reset_zoom()  # a new file starts at fit
         self._switch_started = time.perf_counter()

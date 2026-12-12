@@ -1,6 +1,32 @@
 # Progress
 
-## Status: 2.14 part 1 (your design requests) done (2026-12-11). Next: 2.14 part 2 (Details panel, collapsible right panel, chevrons), then 2.15.
+## Status: 2.14 done (2026-12-11). Next: 2.15 (context menus and drag to wall).
+
+## Phase 2.14, part 2: the Details panel and collapsible panels, done 2026-12-11
+- **Details panel** on the right (`details.py`), top to bottom: a still preview, the file's name and facts (resolution, duration, size, date modified, format and codec, frame rate, audio, decode path, location); Remove from wall / Add to wall (`Del` / `Enter`), Delete file (`Shift+Del`), Show in Explorer (`Ctrl+E`); Send to with a Move/Copy switch, a line naming the file, your folders with their `Ctrl+N` (or `Ctrl+Shift+N`) keys, "Pin a folder…" and "After moving, show the next file"; a hotkey list; the last 5 moves.
+- **Which file is current:** the hovered tile ("Hovered tile"); when the mouse leaves the wall, that tile stays ("Last viewed tile"); a file picked in the library ("Selected in the library"). A right-click on a tile or a library file makes it current too. The panel follows the hover through a signal, so it changes on the same event, not on a timer.
+- **Collapsing:** `Ctrl+I`, the footer's last button, or the small chevron tabs on the wall's inner edges (faint until pointed at, pointing the way the panel will go). The library has the same tab (`Ctrl+B` as before). Closing gives the width back to the wall with no gap. Open state and width are saved; the right panel is 240-400 px; double-clicking a divider restores the panel's first width. A hidden panel is out of the tab order (Qt skips hidden widgets) and focus moves to the wall when its panel closes.
+- **Full screen:** "Hide panels in full screen" (Settings > Interface, on by default) hides both panels on entering full screen and brings back the open ones on leaving; the saved open state isn't changed.
+- **Keys:** `Ctrl+E` is now Show in Explorer (as the plan says); Browse mode moved to `Ctrl+Shift+E`.
+
+Decisions (say if you want them otherwise):
+- The Details panel starts **closed**, so the wall keeps its width; `Ctrl+I` or the footer button opens it, and it stays as you leave it.
+- **Delete has no undo.** It goes to the Recycle Bin after the confirmation (name, path, size; Cancel is the default). Ctrl+Z can't bring it back, and the dialog says to restore it from the Recycle Bin in Explorer. I didn't build an in-app restore.
+- **Library width** stays 180-1200 px instead of the plan's 240-480, because the library now holds the folder tree as well as the files.
+- **No slide animation** when a panel opens or closes: it is instant, which also avoids any risk of video stutter while the splitter resizes.
+- The preview in the panel is the library's still thumbnail, not a second player: a second decoder per hover would cost GPU time on a full wall.
+
+| Check | Result |
+|---|---|
+| Panel follows the hovered tile at once, then "Last viewed tile", then a library pick; right-click makes a file current | Pass (GUI test, screenshots) |
+| Facts: resolution, duration, size, modified, format + codec, frame rate, audio, decode path, location | Pass (GUI test; e.g. "MP4 · H.265 / HEVC", "AAC, 1 ch", "hardware (GPU)") |
+| Remove/Add to wall, Ctrl+E Show in Explorer, Delete off with a reason until enabled | Pass (GUI test) |
+| Send to: Move/Copy keys follow, Pin a folder becomes Ctrl+1, "show the next file" saved | Pass (GUI test) |
+| Ctrl+I, footer button, chevron tabs; no gap; width 240-400 kept; double-click resets | Pass (GUI test) |
+| Full screen hides both panels and restores them; off when the setting is off | Pass (GUI test) |
+| Browse mode on Ctrl+Shift+E | Pass (GUI test) |
+| App suite | Pass: 110 passed in 8:20, guard 0/0 |
+| Unit tests | Pass: 205 passed, 2 skipped, 1 xfailed, 1 xpassed |
 
 ## After 2.14 part 1: your follow-ups, 2026-12-11
 - **Footer:** every button in one centred group (library, All: Loop | play/pause, mute, volume, level | Close all, maximize, full screen), with faint dividers between the groups.

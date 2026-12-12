@@ -65,6 +65,7 @@ class Canvas(QOpenGLWidget):
     tiles_changed = Signal()
     selection_changed = Signal()
     message = Signal(str)
+    hover_changed = Signal()  # the tile under the mouse changed (the Details panel)
     _layout_done = Signal(int, object)
 
     def __init__(self, config: Config, parent=None):
@@ -1429,12 +1430,15 @@ class Canvas(QOpenGLWidget):
             self.hovered = tile
             self._sync_solo_audio()
             self.update()
+            self.hover_changed.emit()
         self._bar_hover(pos, event.globalPosition().toPoint())
         self._sync_overlay_timer()
 
     def leaveEvent(self, event):
         # The controls stay for the idle time, then fade (plan 2.4).
-        self.hovered = None
+        if self.hovered is not None:
+            self.hovered = None
+            self.hover_changed.emit()
         if self._bar_hot is not None:
             self._bar_hot = None
             QToolTip.hideText()
