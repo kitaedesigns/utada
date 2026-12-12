@@ -17,8 +17,8 @@
 
 | Check | Result |
 |---|---|
-| Unit tests (incl. new `test_wallbudget.py`, full-width bar) | 212 passed, 2 skipped, 1 xfailed, 1 xpassed |
-| App tests (desktop 2) | 119 passed, guard 0/0 (before Enhance; final run below) |
+| Unit tests (incl. new `test_wallbudget.py`, full-width bar) | 212 passed, 2 skipped, 1 xfailed, 1 xpassed; in the last run `test_balanced_sits_between_equal_and_fill` failed once (a puzzle search with a 5 s time budget, on a busy machine; layout code unchanged) and passed 3 of 3 alone |
+| App tests (desktop 2), final run with Enhance | 119 of 121 passed in 9:00, guard 0/0; the 2 failures were in the tests (the menu test didn't list the new Enhance item; the handle test dropped a second file before the first move had finished, which the app refuses by design). Both fixed; those tests and the Enhance tests then passed 3 runs of 3 |
 | 12 × 4K asked for | 8 stay, each 29.0–29.1 fps of 30, 10.3 GB; 4 refused with the notice |
 | 6 × 4K + 6 × 1080p | all 12 stay; 30.0 / 60.0 fps; 11.3 GB |
 | 16 × 1080p60 HEVC | 60.0 fps on every tile, 9.6 GB |
