@@ -85,6 +85,20 @@ def has_nvidia() -> bool:
     return _nvidia
 
 
+# Enhance (plan 2.16): bundled mpv shaders, see mosaicplayer/shaders/README.md.
+SHADER_DIR = Path(__file__).resolve().parent / "shaders"
+ENHANCE_PRESETS = {
+    "standard": ["ravu-lite-ar-r3.hook"],
+    "sharp": ["ravu-lite-ar-r3.hook", "CAS.glsl"],
+}
+ENHANCE_MIN_SCALE = 1.0  # drawn at or below source size: no shaders (plan 2.16)
+
+
+def enhance_shaders(preset: str | None) -> list[str]:
+    """The shader files for a preset ([] for off or unknown)."""
+    return [str(SHADER_DIR / name) for name in ENHANCE_PRESETS.get(preset or "", [])]
+
+
 class DecoderPolicy:
     """Decides which tiles decode on the GPU (NVDEC) and which on the CPU.
 
@@ -187,6 +201,9 @@ class Tile(QObject):
         self.closed = False
         self._video_pixels = 0
         self.size = (0, 0)  # picture size as shown (after rotation), once known
+        self.enhance: str | None = None  # Enhance preset on this tile (plan 2.16), or off
+        self._shaders_on: str | None = None  # the preset whose shaders mpv has now
+        self._drawn_scale = 0.0  # how much larger than its source the picture is drawn
         self.has_audio: bool | None = None  # None until the file's tracks are known
         self.video_codec: str | None = None  # for the Details panel
         self.audio_codec: str | None = None
@@ -291,12 +308,16 @@ class Tile(QObject):
             # video's rotation tag) but shows it rotated: lay out the shown shape.
             aspect = 1 / aspect
         w, h = params.get("w", 0), params.get("h", 0)
-        self.size = (h, w) if params.get("rotate", 0) % 180 == 90 else (w, h)
-        if not self.aspect_known or abs(aspect - self.aspect) > 1e-3:
+        size = (h, w) if params.get("rotate", 0) % 180 == 90 else (w, h)
+        # A new size counts too, even at the same shape (1080p -> 4K): the
+        # decoder choice and the wall's resolution budget depend on it.
+        if not self.aspect_known or abs(aspect - self.aspect) > 1e-3 or size != self.size:
+            self.size = size
             self.aspect = aspect
             self.aspect_known = True
             self._video_pixels = w * h
             self.aspect_changed.emit()
+        self.size = size
 
     def _on_start_file(self, event):
         self._started_entry = event.data.playlist_entry_id
@@ -620,6 +641,38 @@ class Tile(QObject):
         self.end_action = action
         self.entry.end_action = action if own else ""
         self.player.loop_file = self._loop_value(action)
+
+    def set_enhance(self, preset: str | None):
+        """Enhance (plan 2.16) on or off (``None``) for this tile. GIFs are left
+        alone. The shaders are only given to mpv while the picture is drawn
+        larger than its source (``set_drawn_scale``); otherwise mpv has none,
+        so an idle Enhance costs nothing."""
+        if self.entry.kind == GIF or not enhance_shaders(preset):
+            preset = None
+        self.enhance = preset
+        self._sync_shaders()
+
+    def set_drawn_scale(self, scale: float):
+        """How many screen pixels per source pixel the picture is drawn at now."""
+        if abs(scale - self._drawn_scale) > 1e-3:
+            self._drawn_scale = scale
+            self._sync_shaders()
+
+    @_while_open
+    def _sync_shaders(self):
+        want = self.enhance if self.enhance and self._drawn_scale > ENHANCE_MIN_SCALE else None
+        if want == self._shaders_on:
+            return
+        # Changed while it plays: no reload, no black frame.
+        self.player.command("change-list", "glsl-shaders", "clr", "")
+        for path in enhance_shaders(want):
+            self.player.command("change-list", "glsl-shaders", "append", path)
+        self._shaders_on = want
+
+    def enhancing(self) -> bool:
+        """Enhance is on and its shaders are working on this picture now (it is
+        drawn larger than its source); False when off or idle."""
+        return self._shaders_on is not None
 
     def seek(self, seconds: float):
         self._seek(seconds, "relative", "keyframes")

@@ -37,7 +37,7 @@ mosaicplayer = "mosaicplayer.__main__:main"
 packages = ["mosaicplayer"]
 
 [tool.setuptools.package-data]
-mosaicplayer = ["icons/*.png"]
+mosaicplayer = ["icons/*.png", "shaders/*"]
 
 [tool.setuptools.dynamic]
 version = { attr = "mosaicplayer.__version__" }

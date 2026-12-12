@@ -114,6 +114,32 @@ def subfolders(folder: str) -> list[str]:
     return sorted(found, key=lambda p: natural_key(os.path.basename(p)))
 
 
+def folder_samples(folder: str, n=3, budget=5000) -> list[FileItem]:
+    """The first ``n`` media files of ``folder`` in name order (its own, then the
+    first subfolders' if it has none), for the folder's preview in the grid."""
+    found: list[FileItem] = []
+    subs: list[str] = []
+    try:
+        with os.scandir(folder) as it:
+            for k, entry in enumerate(it):
+                if k >= budget:
+                    break
+                if _is_dir(entry):
+                    if not entry.name.startswith("."):
+                        subs.append(entry.path)
+                    continue
+                item = _item(entry)
+                if item is not None:
+                    found.append(item)
+    except OSError:
+        return []
+    if not found:
+        for sub in sorted(subs, key=lambda p: natural_key(os.path.basename(p)))[:4]:
+            found += folder_samples(sub, n, budget) if len(found) < n else []
+        return found[:n]
+    return sorted(found, key=lambda i: natural_key(i.name))[:n]
+
+
 def _is_dir(entry: os.DirEntry) -> bool:
     try:
         return entry.is_dir(follow_symlinks=False)

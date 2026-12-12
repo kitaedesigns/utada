@@ -79,3 +79,14 @@ def test_mode_button_cycles_loop_next_stop():
     assert [hoverbar.next_mode(m) for m in (LOOP, NEXT, STOP)] == [NEXT, STOP, LOOP]
     assert hoverbar.next_mode(RANDOM) == LOOP  # an older mode joins the cycle at Loop
     assert hoverbar._fmt(3725) == "1:02:05" and hoverbar._fmt(65) == "1:05"
+
+
+def test_full_width_pill_spans_the_picture():
+    from PySide6.QtCore import QRectF
+    from mosaicplayer.hoverbar import INSET, PILL_MAX, layout_bars
+    from mosaicplayer.playlist import VIDEO
+    wide = QRectF(0, 0, 1600, 900)
+    assert layout_bars(wide, VIDEO).bottom.width() == PILL_MAX
+    full = layout_bars(wide, VIDEO, full_width=True)
+    assert full.bottom.width() == wide.width() - 2 * INSET
+    assert full.controls["seek"].width() > PILL_MAX

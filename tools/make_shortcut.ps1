@@ -1,6 +1,10 @@
 <#
-Make a "Diva Video Player" shortcut on the desktop that runs the app from this
-source folder (no console window). Run once: .\tools\make_shortcut.ps1
+Make "Diva Video Player" shortcuts on the desktop and in the Start menu that
+run the app from this source folder (no console window), then try to pin it to
+Start. Run once: .\tools\make_shortcut.ps1
+
+Windows 10 lets programs add to the Start menu's app list but no longer lets
+them pin: if the pin step can't, right-click Diva in the Start menu, Pin to Start.
 
 The shortcut carries the app's icon and its taskbar ID ("Diva.VideoPlayer",
 the same one mosaicplayer/__main__.py sets), so the running window shows the
@@ -10,8 +14,10 @@ $root = Split-Path -Parent $PSScriptRoot
 $pythonw = Join-Path $root '.venv\Scripts\pythonw.exe'
 if (-not (Test-Path $pythonw)) { throw "No .venv found: run .\tools\dev.ps1 setup first." }
 $desktop = [Environment]::GetFolderPath('Desktop')
-$link = Join-Path $desktop 'Diva Video Player.lnk'
+$programs = [Environment]::GetFolderPath('Programs')  # the Start menu's app list
+$links = @((Join-Path $desktop 'Diva Video Player.lnk'), (Join-Path $programs 'Diva Video Player.lnk'))
 $shell = New-Object -ComObject WScript.Shell
+foreach ($link in $links) {
 $shortcut = $shell.CreateShortcut($link)
 $shortcut.TargetPath = $pythonw
 $shortcut.Arguments = '"' + (Join-Path $root 'tools\diva.pyw') + '"'
@@ -19,6 +25,7 @@ $shortcut.WorkingDirectory = $root
 $shortcut.IconLocation = (Join-Path $root 'packaging\windows\mosaicplayer.ico') + ',0'
 $shortcut.Description = 'Diva Video Player (from source)'
 $shortcut.Save()
+}
 
 # Put the app's AppUserModelID on the shortcut (WScript.Shell can't).
 Add-Type -TypeDefinition @'
@@ -72,5 +79,15 @@ public static class DivaShortcut {
     }
 }
 '@
-[DivaShortcut]::SetAppId($link, 'Diva.VideoPlayer')
-Write-Output "Shortcut: $link"
+foreach ($link in $links) {
+    [DivaShortcut]::SetAppId($link, 'Diva.VideoPlayer')
+    Write-Output "Shortcut: $link"
+}
+
+# Pin to Start, where Windows still offers the verb to scripts.
+$item = (New-Object -ComObject Shell.Application).Namespace($programs).ParseName('Diva Video Player.lnk')
+$pin = $item.Verbs() | Where-Object { ($_.Name -replace '&', '') -match '^Pin to Start' }
+$pinned = $false
+if ($pin) { try { $pin.DoIt(); $pinned = $true } catch { } }  # Windows 10 answers "access denied"
+if ($pinned) { Write-Output 'Pinned to Start.' }
+else { Write-Output 'In the Start menu app list. To pin it: Start, right-click Diva Video Player, Pin to Start.' }

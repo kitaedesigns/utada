@@ -17,10 +17,10 @@ from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 
 from PySide6.QtCore import (QAbstractTableModel, QEvent, QFileSystemWatcher, QMimeData,
-                            QModelIndex, QObject, QPointF, QRectF, QSize, Qt, QTimer, QUrl,
+                            QModelIndex, QObject, QPoint, QPointF, QRectF, QSize, Qt, QTimer, QUrl,
                             Signal)
 from PySide6.QtGui import (QColor, QIcon, QFont, QFontMetrics, QKeySequence, QPainter, QPainterPath,
-                           QPen, QPixmap)
+                           QLinearGradient, QPen, QPixmap)
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox,
                                QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel,
                                QLineEdit, QListView, QMenu, QSlider, QSplitter, QStackedWidget,
@@ -44,6 +44,8 @@ COLUMN_TITLES = {"name": "Name", "type": "Type", "duration": "Duration",
                  "resolution": "Resolution", "size": "Size", "modified": "Date modified",
                  "created": "Date created", "tags": "Tags"}
 PIXMAP_CACHE = 600  # thumbnails kept in memory
+PREFETCH_MS = 250  # how often the background asks for more off-screen thumbnails
+PREFETCH_BATCH = 8  # and how many at a time
 WATCH_LIMIT = 200  # folders watched for changes at once (subfolder mode)
 RECENT = "::recent"  # the tree's Recent entry
 PLAYLIST = "::playlist:"  # + id: a playlist in the tree (R22)
@@ -87,6 +89,7 @@ class FileListModel(QAbstractTableModel):
     reorder_requested = Signal(list, object)  # playlist item ids, before this item (None: end)
     files_dropped = Signal(list)  # files dragged in from outside (a manual playlist adds them)
     move_to_folder = Signal(list, str, bool)  # files dropped on a folder: paths, folder, copy
+    samples_wanted = Signal(str)  # a folder cell is shown: find a few files for its preview
 
     def __init__(self, service: ThumbService, parent=None):
         super().__init__(parent)
@@ -96,6 +99,7 @@ class FileListModel(QAbstractTableModel):
         self.keys: dict[str, str] = {}  # path -> cache key
         self._row_of: dict[str, int] = {}  # key -> row
         self._pixmaps: OrderedDict[str, QPixmap] = OrderedDict()
+        self._prefetched: set[str] = set()  # thumbnails asked for ahead of time
         self._icons: dict[str, QIcon] = {}  # List view: the thumbnail in a fixed box
         self._no_thumb: set[str] = set()
         self._asked_thumb: set[str] = set()
@@ -112,6 +116,11 @@ class FileListModel(QAbstractTableModel):
         service.info_ready.connect(self._on_info)
         service.strip_frame.connect(self._on_strip)
         self.folders: list[FileItem] = []  # the location's subfolders, shown first
+        # Folder previews: a few of each folder's files, (path, cache key, kind),
+        # and which folder a sample's thumbnail belongs to.
+        self._samples: dict[str, list[tuple[str, str, str]]] = {}
+        self._sample_owner: dict[str, str] = {}
+        self._samples_pending: set[str] = set()
         # Hover preview (2.14): the filmstrip frames of the hovered video, and
         # where the mouse is over it: (row, fraction 0..1) or None.
         self._strips: OrderedDict[str, list] = OrderedDict()
@@ -151,7 +160,9 @@ class FileListModel(QAbstractTableModel):
             self.dataChanged.emit(self.index(0, column), self.index(len(self.rows) - 1, column))
 
     def set_folders(self, paths: list[str]):
-        """The location's subfolders (that hold media), shown first like a directory."""
+        """The location's subfolders, shown first like a directory."""
+        if sorted(paths) == sorted(f.path for f in self.folders):
+            return  # listed again, unchanged: leave the views alone
         self.folders = [FileItem(p, os.path.basename(p.rstrip("\\/")) or p, FOLDER, 0, 0.0, 0.0)
                         for p in sorted(paths, key=lambda p: natural_key(os.path.basename(p)))]
         for f in self.folders:
@@ -207,7 +218,8 @@ class FileListModel(QAbstractTableModel):
             self._no_thumb.add(key)
         else:
             self._pixmaps[key] = QPixmap.fromImage(image)
-            self._pixmaps.move_to_end(key)
+            # Made ahead of time: first to go when memory is full (it stays on disk).
+            self._pixmaps.move_to_end(key, last=key not in self._prefetched)
             self._icons.pop(key, None)
             while len(self._pixmaps) > PIXMAP_CACHE:
                 self._icons.pop(self._pixmaps.popitem(last=False)[0], None)
@@ -270,16 +282,70 @@ class FileListModel(QAbstractTableModel):
             self._resort.start()  # re-sort once a batch has arrived, not per file
 
     def _changed(self, key: str):
+        owner = self._sample_owner.get(key)
+        if owner is not None and key not in self._row_of:
+            key = self.keys.get(owner, "")  # a folder's preview: repaint the folder
         row = self._row_of.get(key)
         if row is not None:
             self.dataChanged.emit(self.index(row, 0), self.index(row, len(COLUMNS) - 1))
 
     def _ask_thumb(self, item: FileItem):
+        # Asked on every paint while it's missing: the queue keeps only the newest
+        # requests, so a file scrolled past and back must be able to ask again;
+        # asking again also moves it to the front.
         key = self.keys[item.path]
-        if key in self._asked_thumb or key in self._no_thumb or item.missing:
+        if key in self._no_thumb or item.missing:
             return
         self._asked_thumb.add(key)
+        self._prefetched.discard(key)
         self.service.request_thumb(key, item.path, item.kind)
+
+    def folder_thumbs(self, folder: FileItem) -> list | None:
+        """The folder's preview: a thumbnail (or None, not ready) for each of a
+        few of its files; None until they're found, [] for an empty folder."""
+        samples = self._samples.get(folder.path)
+        if samples is None:
+            self._samples[folder.path] = []  # asked once
+            self._samples_pending.add(folder.path)
+            self.samples_wanted.emit(folder.path)
+            return None
+        if folder.path in self._samples_pending:
+            return None
+        out = []
+        for path, key, kind in samples:
+            pixmap = self._pixmaps.get(key)
+            if pixmap is None and key not in self._no_thumb:
+                self.service.request_thumb(key, path, kind)
+            out.append(pixmap if key not in self._no_thumb else False)
+        return out
+
+    def set_samples(self, folder: str, items: list):
+        """A few files of ``folder`` (library.FileItem) were found for its preview."""
+        self._samples_pending.discard(folder)
+        samples = []
+        for i in items:
+            key = file_key(i.path, i.modified, i.size)
+            samples.append((i.path, key, i.kind))
+            self._sample_owner[key] = folder
+        self._samples[folder] = samples
+        row = self._row_of.get(self.keys.get(folder, ""))
+        if row is not None:
+            self.dataChanged.emit(self.index(row, 0), self.index(row, len(COLUMNS) - 1))
+
+    def prefetch(self, item: FileItem) -> bool:
+        """Make an off-screen file's thumbnail ahead of time, behind everything
+        on screen. True if it was queued."""
+        if item.kind == FOLDER or item.missing:
+            return False
+        key = self.keys.get(item.path)
+        if (key is None or key in self._pixmaps or key in self._no_thumb
+                or key in self._asked_thumb or key in self._prefetched):
+            return False
+        self._prefetched.add(key)
+        if self.service.cache.has_thumb(key):
+            return False  # on disk already: shown in a moment when scrolled to
+        self.service.request_thumb(key, item.path, item.kind, urgent=False)
+        return True
 
     def _ask_info(self, item: FileItem, urgent=True):
         key = self.keys[item.path]
@@ -292,6 +358,10 @@ class FileListModel(QAbstractTableModel):
         """The visible files changed completely: queued requests are stale."""
         self.service.cancel_all()
         self._asked_thumb.clear()
+        self._prefetched.clear()
+        self._samples.clear()  # folders' contents may have changed too
+        self._samples_pending.clear()
+        self._sample_owner.clear()
         self._asked_info.clear()
 
     _placeholder: QIcon | None = None
@@ -470,6 +540,63 @@ def _cell(item: FileItem, column: str) -> str:
 # --- grid view painting ----------------------------------------------------------
 
 
+FOLDER_BACK = QColor(196, 140, 40)
+FOLDER_FRONT_TOP = QColor(246, 196, 82)
+FOLDER_FRONT_BOTTOM = QColor(228, 168, 52)
+
+
+def paint_folder(p: QPainter, box: QRectF, thumbs: list):
+    """A solid folder filling ``box``: back with its tab, up to three of its
+    files' thumbnails (None: not ready yet, False: none can be made) fanned
+    out of it like papers, and the front over their lower part."""
+    fw = min(box.width() * 0.8, box.height() * 1.22)
+    fh = fw * 0.76
+    x, y = box.center().x() - fw / 2, box.center().y() - fh / 2 + fh * 0.02
+    r = fw * 0.05
+    p.save()
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setRenderHint(QPainter.SmoothPixmapTransform)
+    p.setPen(Qt.NoPen)
+    back = QPainterPath()
+    back.addRoundedRect(QRectF(x, y + fh * 0.1, fw, fh * 0.9), r, r)
+    tab = QPainterPath()
+    tab.addRoundedRect(QRectF(x, y, fw * 0.4, fh * 0.2), r, r)
+    p.fillPath(back.united(tab), FOLDER_BACK)
+    # The papers: back one first, each a little turned.
+    papers = list(thumbs[:3])
+    spots = {1: [(0.0, 0.0)], 2: [(-0.1, -4), (0.1, 4)],
+             3: [(-0.15, -7), (0.0, 0), (0.15, 7)]}.get(len(papers), [])
+    pw, ph = fw * 0.6, fw * 0.42
+    for (dx, angle), pixmap in zip(spots, papers):
+        p.save()
+        p.translate(x + fw / 2 + dx * fw, y + fh * 0.04 + ph / 2 + abs(dx) * fh * 0.12)
+        p.rotate(angle)
+        paper = QRectF(-pw / 2, -ph / 2, pw, ph)
+        p.setBrush(QColor(250, 250, 250))
+        p.drawRoundedRect(paper.adjusted(-2, -2, 2, 2), 3, 3)
+        if pixmap:
+            # Fill the paper (cropped to its shape, like a photo print).
+            src = QRectF(pixmap.rect())
+            scale = max(pw / src.width(), ph / src.height())
+            cut = QRectF(0, 0, pw / scale, ph / scale)
+            cut.moveCenter(src.center())
+            p.drawPixmap(paper, pixmap, cut)
+        else:
+            p.fillRect(paper, QColor(70, 70, 74) if pixmap is False else QColor(210, 210, 214))
+        p.restore()
+    # The front, over the papers' lower part.
+    front = QPainterPath()
+    top = y + fh * (0.56 if papers else 0.26)
+    front.addRoundedRect(QRectF(x, top, fw, y + fh - top), r, r)
+    shade = QLinearGradient(0, top, 0, y + fh)
+    shade.setColorAt(0, FOLDER_FRONT_TOP)
+    shade.setColorAt(1, FOLDER_FRONT_BOTTOM)
+    p.fillPath(front, shade)
+    p.setPen(QPen(QColor(255, 236, 180, 150), 1))
+    p.drawLine(QPointF(x + r, top + 0.5), QPointF(x + fw - r, top + 0.5))  # its lit edge
+    p.restore()
+
+
 class ThumbDelegate(QStyledItemDelegate):
     """A Grid cell: thumbnail (or placeholder), type badge, duration, name below."""
 
@@ -511,11 +638,8 @@ class ThumbDelegate(QStyledItemDelegate):
         path = QPainterPath()
         path.addRoundedRect(box, 4, 4)
         p.fillPath(path, QColor(42, 42, 44))
-        if item.kind == FOLDER:  # a folder: its icon, big, on the placeholder
-            s = min(box.height() * 0.5, box.width() * 0.4)
-            theme.draw_icon(p, "folder", QRectF(box.center().x() - s / 2,
-                                                box.center().y() - s / 2, s, s),
-                            QColor(theme.MUTED))
+        if item.kind == FOLDER:  # a solid folder with a few of its files peeking out
+            paint_folder(p, box, self.model.folder_thumbs(item) or [])
             self._name(p, option, item, cell, box, selected)
             p.restore()
             return
@@ -678,11 +802,18 @@ def _pill(p: QPainter, at, text: str, top_left: bool):
 # --- background listing ------------------------------------------------------------
 
 
+def _same_files(old, new) -> bool:
+    """The same files, sizes and dates (so the shown rows would not change)."""
+    return len(old) == len(new) and {(i.path, i.size, i.modified) for i in old} == {
+        (i.path, i.size, i.modified) for i in new}
+
+
 class _Lister(QObject):
     """Lists folders and subfolders on worker threads; stale answers are dropped."""
 
     listed = Signal(int, object, bool)  # generation, items, complete
     children = Signal(str, object)  # folder, [its subfolders]
+    samples = Signal(str, object)  # folder, a few of its files (its preview in the grid)
     watched = Signal(int, object)  # generation, folders to watch
 
     def __init__(self, parent=None):
@@ -729,6 +860,10 @@ class _Lister(QObject):
                 self.watched.emit(gen, [])
         self._pool.submit(_logged(work))
         return gen
+
+    def folder_samples(self, folder: str):
+        self._pool.submit(_logged(lambda: self.samples.emit(folder,
+                                                           library.folder_samples(folder))))
 
     def subfolders(self, folder: str):
         def work():
@@ -1011,6 +1146,8 @@ class Sidebar(QWidget):
         self.lister = _Lister(self)
         self.lister.listed.connect(self._on_listed)
         self.lister.children.connect(self._on_children)
+        self.lister.samples.connect(self.model.set_samples)
+        self.model.samples_wanted.connect(self.lister.folder_samples)
         self.lister.watched.connect(self._on_watched)
         self.location: str | None = None  # a folder, RECENT, or None
         self.complete = True
@@ -1026,10 +1163,16 @@ class Sidebar(QWidget):
         self._tag_keys: set[str] | None = None
         self._pills: list[QToolButton] = []
         self._listing_gen = 0
+        self._relisting = False
+        self._scroll_kept: list[int] = []
         self._watcher = QFileSystemWatcher(self)
         self._watcher.directoryChanged.connect(lambda _d: self._relist.start())
         self._relist = QTimer(self, singleShot=True, interval=300)  # changes come in bursts
         self._relist.timeout.connect(lambda: self._list(keep=True))
+        # Thumbnails of files out of sight are made in the background too, a few
+        # at a time and only while nothing on screen is waiting.
+        self._prefetch = QTimer(self, interval=PREFETCH_MS)
+        self._prefetch.timeout.connect(self._prefetch_step)
         self._save = QTimer(self, singleShot=True, interval=400)
         self._save.timeout.connect(self.cfg.save)
         self._keys = _Keys(self)
@@ -1180,12 +1323,16 @@ class Sidebar(QWidget):
         self.grid.setResizeMode(QListView.Adjust)
         self.grid.setMovement(QListView.Static)
         self.grid.setUniformItemSizes(True)  # only visible items are measured and painted
-        self.grid.setLayoutMode(QListView.Batched)
-        self.grid.setBatchSize(300)
+        # One pass (fast with uniform sizes): a batched layout shrank the scroll
+        # range for a moment on every refresh, so the list jumped back up.
+        self.grid.setLayoutMode(QListView.SinglePass)
         self.grid.setSpacing(0)
         self.grid.setMouseTracking(True)
         self.delegate = ThumbDelegate(self.model, self.grid)
         self.grid.setItemDelegate(self.delegate)
+        # Re-sorts and refreshes keep the place you scrolled to.
+        self.model.layoutAboutToBeChanged.connect(self._keep_scroll)
+        self.model.layoutChanged.connect(self._restore_scroll)
         self.table = QTableView()
         self.table.verticalHeader().hide()
         self.table.verticalHeader().setDefaultSectionSize(30)
@@ -1678,6 +1825,7 @@ class Sidebar(QWidget):
 
     def _list(self, keep=False):
         """List the location again (``keep``: the same folder changed, keep the selection)."""
+        self._relisting = keep and _ref(self.location) is None  # (playlists can reorder)
         if self.location is None:
             self.model.set_items([])
             return
@@ -1709,11 +1857,51 @@ class Sidebar(QWidget):
         if self.location != RECENT:
             self.lister.subfolders(self.location)  # shown first in the grid
 
+    def _prefetch_step(self):
+        """Queue the next few off-screen thumbnails, going on from what's in view
+        (then wrapping round); stops once every file has one."""
+        m = self.model
+        if not self.isVisible() or not m.rows:
+            return
+        if self.service.pending() > PREFETCH_BATCH // 2:
+            return  # busy with what's on screen (or the last batch)
+        view = self._view()
+        start = max(0, view.indexAt(QPoint(4, 4)).row())
+        n, queued = len(m.rows), 0
+        for k in range(n):
+            if m.prefetch(m.rows[(start + k) % n]):
+                queued += 1
+                if queued >= PREFETCH_BATCH:
+                    return
+        if not queued:
+            self._prefetch.stop()  # all done (until the list changes)
+
+    def _keep_scroll(self, *_):
+        self._scroll_kept = [v.verticalScrollBar().value() for v in (self.grid, self.table)]
+
+    def _restore_scroll(self, *_):
+        kept = self._scroll_kept
+        self._scroll_kept = []
+        for view, value in zip((self.grid, self.table), kept):
+            view.verticalScrollBar().setValue(value)
+            # the view lays out after this; put it back once it has, too
+            QTimer.singleShot(0, lambda v=view, x=value: v.verticalScrollBar().setValue(
+                min(x, v.verticalScrollBar().maximum())))
+
     def _on_listed(self, gen: int, items, complete: bool):
         if gen != self._listing_gen:
             return
         self.complete = complete
+        if self._relisting and _same_files(self.model.items, items):
+            # The folder was listed again and nothing that we show changed
+            # (another program touched it): keep the rows, the thumbnails and
+            # the place you scrolled to.
+            self._relisting = False
+            self._update_status()
+            return
+        self._relisting = False
         self.model.set_items(items)
+        self._prefetch.start()
         if self.db is not None:
             self.model.set_tag_text(self.db.tags_for([i.path for i in items]))
         if getattr(self, "_keep_selection", None):
@@ -2042,12 +2230,16 @@ class Sidebar(QWidget):
                     self.remove_from_wall_requested.emit(p) for p in on_wall])
             self._send_menu(menu, paths, copy=False)
             self._send_menu(menu, paths, copy=True)
-            if self.disk_delete:
-                menu.addAction("Delete file…\tShift+Del", lambda: self.delete_requested.emit(paths))
+            # Always offered (plan 2.15); with deleting off it asks to turn it on.
+            menu.addAction(theme.icon("trash", theme.DANGER), "Delete file…\tShift+Del",
+                           lambda: self.delete_requested.emit(paths))
             menu.addSeparator()
         menu.addAction(self.play_button.text(), self.play_folder).setEnabled(bool(self.model.rows))
         menu.addAction("Add all to wall", self.add_all).setEnabled(bool(self.model.rows))
-        menu.exec(where)
+        self._show_menu(menu, where)
+
+    def _show_menu(self, menu: QMenu, where):
+        menu.exec(where)  # (one place, so tests can look at a menu without showing it)
 
     def _tree_menu(self, pos):
         item = self.tree.itemAt(pos)

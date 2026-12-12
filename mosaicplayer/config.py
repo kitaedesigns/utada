@@ -30,6 +30,7 @@ CHOICES = {
     "transparency": {"dark", "checker"},
     "library_view": {"grid", "list"},
     "app_mode": {"playback", "browse"},
+    "enhance_preset": {"off", "standard", "sharp"},
     "library_kind": {"all", "video", "gif", "image"},
     "library_sort": {"name", "modified", "created", "size", "type", "duration", "resolution"},
     "library_recent": {"today", "7d", "30d", "all"},
@@ -55,6 +56,7 @@ RANGES = {
     "library_width": (180, 1200),
     "library_tree_width": (150, 600),
     "details_width": (240, 400),
+    "enhance_max_tiles": (1, 16),
     "library_thumb": (72, 360),
     "browse_thumb": (72, 360),
     "thumb_cache_mb": (64, 20000),
@@ -217,6 +219,11 @@ class Config:
     details_open: bool = False
     details_width: int = 300
     hide_panels_fullscreen: bool = True  # full screen collapses both panels
+    # Enhance (plan 2.16): GPU upscaling (RAVU-lite) on the tiles you turn it on
+    # for (E); "sharp" adds a light sharpen (CAS). At most this many at once.
+    enhance_preset: str = "off"  # E on a tile while off switches to standard
+    enhance_auto_focus: bool = False  # the focused tile is enhanced by itself
+    enhance_max_tiles: int = 2
     library_roots: list = field(default_factory=list)
     library_pinned: list = field(default_factory=list)
     library_folder: str = ""

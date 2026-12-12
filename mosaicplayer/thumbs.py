@@ -198,6 +198,15 @@ class ThumbCache:
             pass
 
 
+def _put_first(jobs: dict, key, value):
+    """Put a job at the back of the line (taken last), changing ``jobs`` in place:
+    the workers wait on this very dict, so it must not be replaced."""
+    rest = list(jobs.items())
+    jobs.clear()
+    jobs[key] = value
+    jobs.update(rest)
+
+
 def _qt_can_read(path: str) -> bool:
     return bytes(QImageReader.imageFormat(path)).decode() != ""
 
@@ -349,9 +358,17 @@ class ThumbService(QObject):
 
     # --- requests (UI thread) ----------------------------------------------
 
-    def request_thumb(self, key: str, path: str, kind: str):
+    def request_thumb(self, key: str, path: str, kind: str, urgent=True):
+        """``urgent``: a file on screen, made next. Otherwise (files scrolled out
+        of sight, made ahead of time) it waits behind everything else."""
         with self._lock:
             if key in self._busy:
+                return
+            if not urgent:
+                if key in self._thumb_jobs or len(self._thumb_jobs) >= MAX_PENDING:
+                    return
+                _put_first(self._thumb_jobs, key, (path, kind))
+                self._lock.notify_all()
                 return
             self._thumb_jobs.pop(key, None)
             self._thumb_jobs[key] = (path, kind)  # newest last: taken first
@@ -367,7 +384,7 @@ class ThumbService(QObject):
             if urgent:
                 self._info_jobs[key] = path
             else:  # behind everything else (a whole folder for sorting)
-                self._info_jobs = {key: path, **self._info_jobs}
+                _put_first(self._info_jobs, key, path)
             self._lock.notify_all()
 
     def request_strip(self, key: str, path: str):

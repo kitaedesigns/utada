@@ -625,16 +625,17 @@ def test_corrupt_file_gets_an_error_tile(app, window, clips, tmp_path):
     assert errors["corrupt"] and errors["junk"] and errors["c1"] is None
 
 
-def test_wall_holds_twelve_and_full_wall_replaces(app, window, clips, media, tmp_path):
+def test_wall_holds_sixteen_and_full_wall_replaces(app, window, clips, media, tmp_path):
     c = window.canvas
     many = tmp_path / "twenty"
     many.mkdir()
-    for i in range(20):
+    for i in range(24):
         shutil.copy(clips / f"c{i % 6}.mp4", many / f"talk {i + 1}.mp4")
     _drop(window, [many])
-    assert _names(c) == [f"talk {i}.mp4" for i in range(1, 13)]
-    assert "The wall holds 12 tiles. Not added: talk 13.mp4, talk 14.mp4, talk 15.mp4 and 5 more" \
+    assert _names(c) == [f"talk {i}.mp4" for i in range(1, 17)]
+    assert "The wall holds 16 tiles. Not added: talk 17.mp4, talk 18.mp4, talk 19.mp4 and 5 more" \
         in window._toast.text()
+    assert _wait(app, lambda: len(c._layout_tiles) == 16, timeout=15)
     pump(app, 2.0)
 
     # Full: one file dropped on a tile replaces that tile, reusing its player.
@@ -643,11 +644,11 @@ def test_wall_holds_twelve_and_full_wall_replaces(app, window, clips, media, tmp
     hint = _drop(window, [media / "still.jpg"], at=_tile_center(window, third))
     assert hint == ("Replace “talk 3”", third)
     assert c.tiles[2] is third and third.player is player
-    assert _names(c)[2] == "still.jpg" and len(c.tiles) == 12
+    assert _names(c)[2] == "still.jpg" and len(c.tiles) == 16
 
     # Opened another way (or dropped on no tile): click the tile to replace.
     window.load([media / "anim.gif"])
-    assert c.pick is not None and len(c.tiles) == 12
+    assert c.pick is not None and len(c.tiles) == 16
     from PySide6.QtTest import QTest
     first = c.tiles[0]
     QTest.mouseClick(c, Qt.LeftButton, Qt.NoModifier, c._rect_of(first).center().toPoint())
@@ -671,7 +672,7 @@ def test_wall_holds_twelve_and_full_wall_replaces(app, window, clips, media, tmp
     # Closing a tile makes room again.
     c.remove_tile(c.tiles[-1])
     _drop(window, [media / "clip 2.mp4"])
-    assert len(c.tiles) == 12 and _names(c)[-1] == "clip 2.mp4"
+    assert len(c.tiles) == 16 and _names(c)[-1] == "clip 2.mp4"
 
 
 def test_drag_leave_clears_the_overlay(app, window, media):
@@ -688,13 +689,13 @@ def test_drag_leave_clears_the_overlay(app, window, media):
 
 def test_trimmed_playlist_is_not_a_save_target(app, window, clips, tmp_path):
     from mosaicplayer.playlist import Entry, Playlist, write_gpls
-    big = tmp_path / "fifteen.gpls"
-    paths = [str(clips / f"c{i % 6}.mp4") for i in range(15)]
+    big = tmp_path / "twenty.gpls"
+    paths = [str(clips / f"c{i % 6}.mp4") for i in range(20)]
     write_gpls(big, Playlist([Entry(p) for p in paths]))
     window.cfg.allow_duplicates = True
     window.load([str(big)])
-    assert len(window.canvas.tiles) == 12
-    assert window._playlist_path is None  # Ctrl+S must not overwrite it with 12 of 15
+    assert len(window.canvas.tiles) == 16
+    assert window._playlist_path is None  # Ctrl+S must not overwrite it with 16 of 20
     window.close_all()
     small = tmp_path / "three.gpls"
     write_gpls(small, Playlist([Entry(p) for p in paths[:3]]))
@@ -2784,7 +2785,7 @@ def test_ring_rotates_flips_and_more_opens_the_full_menu(app, window, clips, mon
         [x.text() for x in menu.actions()]))
     window.tile_ring(tile, c.mapToGlobal(c._rect_of(tile).center().toPoint()))
     window.radial.activate(-1)
-    assert opened and "Rotate / flip" in opened[0] and not window.radial.isVisible()
+    assert opened and "Copy path" in opened[0] and not window.radial.isVisible()
     # Esc closes it.
     from PySide6.QtTest import QTest
     window.tile_ring(tile, c.mapToGlobal(c._rect_of(tile).center().toPoint()))
@@ -2821,7 +2822,7 @@ def test_favourite_folders_icons_and_menus(app, window, talks):
     s.set_pinned(str(talks), False)  # what "Remove from Favorites" calls
     assert window.cfg.library_pinned == []
     assert theme.icon("folder") is theme.icon("folder")  # drawn once, then cached
-    # Drag a folder from the tree onto the wall: its media is added (up to 12).
+    # Drag a folder from the tree onto the wall: its media is added (up to 16).
     folders = s.tree.topLevelItem(s.tree.topLevelItemCount() - 1)  # the tree was rebuilt
     row = next(folders.child(i) for i in range(folders.childCount())
                if folders.child(i).data(0, Qt.UserRole + 1) == str(talks))
@@ -3012,11 +3013,13 @@ def test_browse_mode_previews_the_chosen_file_and_pauses_the_wall(app, window, t
     window.dropEvent(QDropEvent(at, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))
     assert _wait(app, lambda: pv.path == str(talks / "t6.mp4"))
     assert len(c.tiles) == 3  # not added to the wall
-    # Ctrl+Shift+E: back to the wall, which plays on as it was.
+    # Ctrl+Shift+E: back to the wall, which stays paused until you play it.
     _run(window, "Ctrl+Shift+E").trigger()
     assert window.app_mode == browse.PLAYBACK and c.isVisible() and not pv.isVisible()
     assert not pv.canvas.tiles and window.cfg.library_thumb == thumb
-    assert not c.tiles[0].paused and c.tiles[1].paused
+    assert all(t.paused for t in c.tiles)
+    window.toggle_play_all()
+    assert not any(t.paused for t in c.tiles)
 
 
 def test_hovering_a_video_thumbnail_previews_its_content(app, window, talks):
@@ -3140,16 +3143,32 @@ def test_tile_handle_drags_the_file_to_a_folder_or_swaps_tiles(app, window, talk
             return Qt.IgnoreAction
 
     monkeypatch.setattr(canvas_module, "QDrag", FakeDrag)
+    # Inside the wall the handle rearranges: dropped on the other tile, they swap
+    # (no system drag, so it follows the mouse exactly).
+    before = list(c.tiles)
+    other = c._rect_of(second).center()
     _mouse(c, "move", handle.center())
     _mouse(c, "press", handle.center(), Qt.LeftButton, Qt.LeftButton)
     _mouse(c, "move", handle.center() + QPointF(40, 30), Qt.LeftButton)
-    _mouse(c, "release", handle.center() + QPointF(40, 30), Qt.NoButton, Qt.LeftButton)
+    _mouse(c, "move", other, Qt.LeftButton)
+    assert c._press_mode == "handle" and c._dragging and not started
+    _mouse(c, "release", other, Qt.NoButton, Qt.LeftButton)
+    assert c.tiles == before[::-1] and not started and not first.paused
+    assert _wait(app, lambda: c._rect_of(first) is not None
+                 and abs(c._rect_of(first).center().x() - other.x()) < 2)
+    # Dragged out of the wall, it becomes a file drag (library folders, Explorer).
+    bars = _hover(app, c, first)
+    handle = bars.controls["handle"]
+    _mouse(c, "move", handle.center())
+    _mouse(c, "press", handle.center(), Qt.LeftButton, Qt.LeftButton)
+    _mouse(c, "move", handle.center() + QPointF(40, 30), Qt.LeftButton)
+    _mouse(c, "move", QPointF(-30, handle.center().y()), Qt.LeftButton)
     assert len(started) == 1
     data, dragged = started[0]
     assert dragged is first and [os.path.normcase(os.path.normpath(u.toLocalFile()))
                                  for u in data.urls()] == [os.path.normcase(first.entry.path)]
     assert data.hasFormat(canvas_module.TILE_MIME) and not first.paused  # no click-pause
-    # Back on the wall, onto the other tile: they swap.
+    # A file drag that comes back onto the other tile swaps them too.
     before = list(c.tiles)
     c.dragging_tile = first
     at = c.mapTo(window, c._rect_of(second).center().toPoint())
@@ -3161,6 +3180,7 @@ def test_tile_handle_drags_the_file_to_a_folder_or_swaps_tiles(app, window, talk
     assert _wait(app, lambda: s.model.rows and s.model.rows[0].name == "Keep")
     s.model.dropMimeData(data, Qt.CopyAction, -1, -1, s.model.index(0, 0))
     assert _wait(app, lambda: (keep / "t1.mp4").exists() and not (talks / "t1.mp4").exists())
+    assert _wait(app, lambda: window._job is None)  # one move at a time
     # Onto a folder in Places: the same.
     s._tree_drop(str(talks), [str(keep / "t1.mp4")])
     assert _wait(app, lambda: (talks / "t1.mp4").exists() and not (keep / "t1.mp4").exists())
@@ -3317,3 +3337,334 @@ def test_panel_widths_persist_reset_and_hide_in_full_screen(app, window):
     assert s.isVisible() and dp.isVisible()
     window.set_mode(NORMAL)
     assert _wait(app, lambda: not window.isFullScreen())
+
+
+def _menu_texts(menu):
+    return [a.text() if not a.isSeparator() or a.text() else "-" for a in menu.actions()]
+
+
+def test_full_menus_for_a_tile_and_a_library_file(app, window, talks, media, monkeypatch):
+    """Plan 2.15: the tile menu's items in order, each doing what it says; the
+    library file menu; right-click makes that file the current one."""
+    from PySide6.QtCore import QPoint
+    c, s = window.canvas, window.sidebar
+    window.resize(1400, 800)
+    window.load([str(talks / "t0.mp4"), str(media / "still.jpg")])
+    assert _wait(app, lambda: len(c._layout_tiles) == 2 and all(t.aspect_known for t in c.tiles))
+    video, still = c.tiles
+    menus = []
+    monkeypatch.setattr(window, "_show_menu", lambda menu, where: menus.append(menu))
+    window.classic_menu(video, QPoint(5, 5))
+    menu = menus.pop()
+    texts = _menu_texts(menu)
+    assert texts[0] == "t0"  # the caption
+    tile_part = texts[1:texts.index("Delete file…\tShift+Del") + 1]
+    assert tile_part == ["Pause\tSpace", "Previous file\tP", "Next file\tN", "Unmute\tM",
+                         "When it ends", "Reset zoom\t0", "Enhance\tE", "Move to", "Copy to",
+                         "Show in Explorer\tCtrl+E", "Copy path", "More", "-",
+                         "Close tile\tDel", "Delete file…\tShift+Del"]
+    acts = {a.text(): a for a in menu.actions()}
+    assert not acts["Reset zoom\t0"].isEnabled()  # at fit
+    assert window.details_current().path == video.entry.path  # right-click made it current
+    # When it ends: the tile's own choice is marked, and choosing one sets it.
+    ends = {a.text(): a for a in acts["When it ends"].menu().actions()}
+    assert list(ends) == ["Loop", "Next file", "Stop"]
+    assert sum(a.isChecked() for a in ends.values()) <= 1
+    ends["Stop"].trigger()
+    assert video.end_action == "stop"
+    # Move to / Copy to list the destinations with their hotkeys.
+    from mosaicplayer import destinations
+    monkeypatch.setattr(window, "destinations", [destinations.Destination("Keep", str(talks))])
+    window.classic_menu(video, QPoint(5, 5))
+    acts = {a.text(): a for a in menus.pop().actions()}
+    assert acts["Move to"].menu().actions()[0].text() == "Keep\tCtrl+1"
+    assert acts["Copy to"].menu().actions()[0].text() == "Keep\tCtrl+Shift+1"
+    # Each action does its job.
+    acts["Pause\tSpace"].trigger()
+    assert _wait(app, lambda: video.paused)
+    revealed, deleted = [], []
+    from mosaicplayer import window as window_module
+    monkeypatch.setattr(window_module, "reveal_in_explorer", revealed.append)
+    monkeypatch.setattr(window, "delete_files", deleted.append)
+    acts["Show in Explorer\tCtrl+E"].trigger()
+    acts["Copy path"].trigger()
+    acts["Delete file…\tShift+Del"].trigger()
+    assert revealed == [video.entry.path] and deleted == [[video.entry.path]]
+    assert app.clipboard().text() == video.entry.path
+    acts["Next file\tN"].trigger()
+    assert _wait(app, lambda: os.path.basename(video.entry.path) == "t1.mp4")
+    acts["Previous file\tP"].trigger()
+    assert _wait(app, lambda: os.path.basename(video.entry.path) == "t0.mp4")
+    # An image: no play/pause, mute or "when it ends".
+    window.classic_menu(still, QPoint(5, 5))
+    texts = _menu_texts(menus.pop())
+    assert texts[0] == "still" and texts[1] == "Previous file\tP"
+    assert not any(t.startswith(("Pause", "Play", "Mute", "Unmute", "When it ends")) for t in texts)
+    acts = None
+    # Close tile (undoable).
+    window.classic_menu(still, QPoint(5, 5))
+    {a.text(): a for a in menus.pop().actions()}["Close tile\tDel"].trigger()
+    assert c.tiles == [video]
+    window.undo()
+    assert len(c.tiles) == 2
+    # The library file menu: Add to wall (off when open), Move/Copy to, Explorer,
+    # Copy path, Delete file last of the file's items.
+    s.add_root(str(talks))
+    s.show_location(str(talks))
+    assert _wait(app, lambda: len([i for i in s.model.rows if i.path.endswith(".mp4")]) == 10)
+    rows = {os.path.basename(i.path): i for i in s.model.rows}
+    lib = []
+    monkeypatch.setattr(s, "_show_menu", lambda menu, where: lib.append(menu))
+    s._full_file_menu([rows["t0.mp4"]], QPoint(5, 5))
+    texts = _menu_texts(lib[-1])
+    acts = {a.text(): a for a in lib[-1].actions()}
+    assert not acts["Add to wall\tEnter"].isEnabled()  # already on the wall
+    for name in ("Move to", "Copy to", "Show in Explorer", "Copy path"):
+        assert any(t.startswith(name) for t in texts), name
+    file_part = texts[:texts.index("Delete file…\tShift+Del") + 1]
+    assert file_part[-1] == "Delete file…\tShift+Del" and texts[len(file_part)] == "-"
+    s._full_file_menu([rows["t7.mp4"]], QPoint(5, 5))
+    acts = {a.text(): a for a in lib[-1].actions()}
+    assert acts["Add to wall\tEnter"].isEnabled()
+    # Delete asks first (deleting is off: "turn it on?" is answered No here).
+    asked, lib_deleted = [], []
+    s.delete_requested.connect(lib_deleted.append)
+    monkeypatch.setattr(window_module.QMessageBox, "question",
+                        lambda *a, **k: asked.append(a) or window_module.QMessageBox.No)
+    acts["Delete file…\tShift+Del"].trigger()
+    assert lib_deleted == [[rows["t7.mp4"].path]] and (asked or deleted[-1] == lib_deleted[0])
+    assert os.path.exists(rows["t7.mp4"].path)
+    acts["Add to wall\tEnter"].trigger()
+    assert _wait(app, lambda: len(c.tiles) == 3)
+    c.remove_tiles(list(c.tiles))
+
+
+def test_favorite_in_the_ring_tags_the_file(app, window, talks):
+    path = str(talks / "t3.mp4")
+
+    def item():
+        return next(i for i in window._file_ring_items([path]) if i.key == "favorite")
+
+    assert item().label == "Favorite" and not window.is_favorite([path])
+    item().run(Qt.NoModifier)
+    assert window.is_favorite([path]) and window.library_db.tags_of(path) == ["Favorite"]
+    assert item().label == "Unfavorite" and item().icon == "star-filled"
+    item().run(Qt.NoModifier)
+    assert not window.is_favorite([path]) and window.library_db.tags_of(path) == []
+
+
+def test_library_keeps_its_scroll_position_when_the_list_refreshes(app, window, tmp_path):
+    """Refreshes (a changed folder, its subfolders listed again, a re-sort) must
+    not jump the library back to the top or leave it half laid out."""
+    s = window.sidebar
+    window.resize(1400, 800)
+    big = tmp_path / "big"
+    big.mkdir()
+    (big / "Sub").mkdir()
+    for i in range(600):
+        (big / f"v{i:03}.mp4").write_bytes(b"")
+    s.add_root(str(big))
+    s.show_location(str(big))
+    assert _wait(app, lambda: len(s.model.rows) == 601, timeout=10)
+    pump(app, 0.5)
+    for view in (s.grid, s.table):
+        if not view.isVisible():
+            continue
+        bar = view.verticalScrollBar()
+        assert bar.maximum() > 0
+        bar.setValue(bar.maximum() // 2)
+        pump(app, 0.2)
+        mark = bar.value()
+        s.model.set_folders([str(big / "Sub")])  # the subfolders listed again
+        pump(app, 0.3)
+        assert abs(bar.value() - mark) <= 2, ("subfolders", bar.value(), mark)
+        items = s.model.items
+        s._list(keep=True)  # the folder changed on disk (another program touched it)
+        assert _wait(app, lambda: s.status.text() != "Listing…", timeout=10)
+        pump(app, 0.5)
+        assert abs(bar.value() - mark) <= 2, ("relist", bar.value(), mark)
+        assert s.model.items is items  # nothing changed: the rows were left alone
+        (big / "v999.mp4").write_bytes(b"")  # a real change is picked up
+        s._list(keep=True)
+        assert _wait(app, lambda: len(s.model.rows) == 602, timeout=10)
+        pump(app, 0.3)
+        assert abs(bar.value() - mark) <= 2, ("changed", bar.value(), mark)
+        (big / "v999.mp4").unlink()
+        s._list(keep=True)
+        assert _wait(app, lambda: len(s.model.rows) == 601, timeout=10)
+        s.model.apply()  # a re-sort once details arrive
+        pump(app, 0.3)
+        assert abs(bar.value() - mark) <= 2, ("apply", bar.value(), mark)
+
+
+def _wheel_scroll(app, view, notches, seconds=2.0):
+    """Wheel down ``notches`` times over ``seconds``; returns the scroll values seen."""
+    from PySide6.QtCore import QPoint
+    from PySide6.QtGui import QWheelEvent
+    vp = view.viewport()
+    at = QPointF(vp.width() / 2, vp.height() / 2)
+    seen = []
+    for _ in range(notches):
+        event = QWheelEvent(at, QPointF(vp.mapToGlobal(at.toPoint())), QPoint(0, 0),
+                            QPoint(0, -120), Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase,
+                            False)
+        app.sendEvent(vp, event)
+        pump(app, seconds / notches)
+        seen.append(view.verticalScrollBar().value())
+    return seen
+
+
+@pytest.mark.parametrize("mode", ["playback", "browse"])
+def test_wheel_scrolling_the_library_only_goes_down(app, window, tmp_path, clips, mode):
+    """Thumbnails and details arrive while you scroll: the list must not jump back."""
+    from mosaicplayer import browse
+    s = window.sidebar
+    window.resize(1400, 800)
+    lots = tmp_path / "lots"
+    lots.mkdir()
+    for i in range(240):
+        shutil.copy(clips / f"c{i % 6}.mp4", lots / f"clip {i:03}.mp4")
+    s.add_root(str(lots))
+    s.show_location(str(lots))
+    if mode == "browse":
+        window.set_app_mode(browse.BROWSE)
+    assert _wait(app, lambda: len(s.model.rows) == 240, timeout=10)
+    pump(app, 0.5)
+    seen = _wheel_scroll(app, s.grid, 25, seconds=5.0)
+    drops = [(a, b) for a, b in zip(seen, seen[1:]) if b < a]
+    assert seen[-1] > 0 and not drops, seen
+    if mode == "browse":
+        window.set_app_mode(browse.PLAYBACK)
+
+
+def test_off_screen_thumbnails_are_made_in_the_background(app, window, tmp_path, clips):
+    """Files you haven't scrolled to get their thumbnails too, behind the ones
+    on screen, so scrolling down finds them ready."""
+    s = window.sidebar
+    window.resize(1400, 800)
+    lots = tmp_path / "ahead"
+    lots.mkdir()
+    for i in range(120):
+        shutil.copy(clips / f"c{i % 6}.mp4", lots / f"clip {i:03}.mp4")
+    s.add_root(str(lots))
+    s.show_location(str(lots))
+    assert _wait(app, lambda: len(s.model.rows) == 120, timeout=10)
+    m = s.model
+    last = m.rows[-1]
+    vp = s.grid.viewport()
+    assert not vp.rect().intersects(s.grid.visualRect(m.index(len(m.rows) - 1, 0)))  # off screen
+    cache = s.service.cache
+    assert _wait(app, lambda: cache.has_thumb(m.keys[last.path]), timeout=60)
+    assert _wait(app, lambda: all(cache.has_thumb(m.keys[i.path]) for i in m.rows), timeout=60)
+    assert _wait(app, lambda: not s._prefetch.isActive(), timeout=5)  # stops when all are made
+    assert s.grid.verticalScrollBar().value() == 0  # nothing scrolled
+
+
+def test_folders_in_the_grid_preview_a_few_of_their_files(app, window, tmp_path, clips):
+    s = window.sidebar
+    window.resize(1400, 800)
+    root = tmp_path / "shelf"
+    (root / "Talks").mkdir(parents=True)
+    (root / "Empty").mkdir()
+    (root / "Deep" / "inner").mkdir(parents=True)
+    for i in range(5):
+        shutil.copy(clips / f"c{i}.mp4", root / "Talks" / f"t{i}.mp4")
+    shutil.copy(clips / "c5.mp4", root / "Deep" / "inner" / "d.mp4")
+    s.add_root(str(root))
+    s.show_location(str(root))
+    m = s.model
+    assert _wait(app, lambda: len(m.rows) == 3, timeout=10)
+    folders = {r.name: r for r in m.rows}
+
+    def thumbs(name):
+        return m.folder_thumbs(folders[name])
+
+    # Three of its files, in name order; then their thumbnails, made as usual.
+    assert _wait(app, lambda: thumbs("Talks") is not None, timeout=10)
+    assert [os.path.basename(p) for p, _, _ in m._samples[folders["Talks"].path]] == [
+        "t0.mp4", "t1.mp4", "t2.mp4"]
+    assert _wait(app, lambda: all(thumbs("Talks")), timeout=30)
+    assert _wait(app, lambda: thumbs("Empty") == [], timeout=10)  # a plain folder
+    # A folder holding only folders shows what's in the first of them.
+    assert _wait(app, lambda: thumbs("Deep") is not None and len(thumbs("Deep")) == 1,
+                 timeout=10)
+    shot = s.grid.viewport().grab()
+    assert not shot.isNull()
+
+
+def test_enhance_toggles_per_tile_within_the_limit(app, window, clips, media, monkeypatch):
+    """Plan 2.16: E sharpens one tile's upscaling and shows ENHANCED; at most
+    "Enhance at most" tiles; off clears the shaders; GIFs are left alone; a
+    tile drawn no larger than its source keeps Enhance on but runs nothing."""
+    from PySide6.QtCore import QPoint
+    c = window.canvas
+    said = []
+    monkeypatch.setattr(window, "toast", lambda text, *a, **k: said.append(text))
+    window.resize(1200, 800)
+    window.load([clips / "c0.mp4", clips / "c2.mp4", clips / "c5.mp4", media / "anim.gif"])
+    assert _wait(app, lambda: len(c._layout_tiles) == 4 and all(t.size[0] for t in c.tiles),
+                 timeout=10)
+    a, b, d, gif = c.tiles
+    assert window.cfg.enhance_preset == "off" and not any(t.enhance for t in c.tiles)
+
+    window.toggle_enhance(a)  # Off in Settings: E turns on the lighter preset
+    assert a.enhance == "standard" and window.cfg.enhance_preset == "standard"
+    assert said[-1].startswith("Enhance on (Standard)") and "Settings > Decoding" in said[-1]
+    assert _wait(app, a.enhancing)  # 320x180 drawn larger: the shaders run
+    assert c.enhance_badge_rect(a) is not None and c.enhance_badge_rect(b) is None
+
+    window.toggle_enhance(b)
+    assert b.enhance == "standard" and said[-1] == "Enhance on (Standard)"
+    window.toggle_enhance(d)  # the default limit is 2
+    assert d.enhance is None and "the most at once" in said[-1]
+
+    window.toggle_enhance(gif)
+    assert gif.enhance is None and said[-1] == "Enhance isn't used on GIFs"
+
+    window.toggle_enhance(b)
+    assert b.enhance is None and said[-1] == "Enhance off"
+    assert _wait(app, lambda: not b.enhancing())
+
+    # The menu item shows and changes the state.
+    menus = []
+    monkeypatch.setattr(window, "_show_menu", lambda menu, where: menus.append(menu))
+    window.classic_menu(a, QPoint(5, 5))
+    item = next(x for x in menus[-1].actions() if x.text().startswith("Enhance"))
+    assert item.isCheckable() and item.isChecked()
+    window.classic_menu(gif, QPoint(5, 5))
+    assert not any(x.text().startswith("Enhance") for x in menus[-1].actions())
+
+    # Small: Enhance stays on, but nothing is upscaled, so nothing runs.
+    window.resize(420, 300)
+    assert _wait(app, lambda: not a.enhancing(), timeout=5)
+    assert a.enhance == "standard"
+    window.resize(1200, 800)
+    assert _wait(app, a.enhancing, timeout=5)
+
+    # Settings to Off turns it off everywhere.
+    window.cfg.enhance_preset = "off"
+    window._apply_enhance_settings()
+    assert not any(t.enhance for t in c.tiles)
+    assert _wait(app, lambda: not a.enhancing())
+
+
+def test_enhance_follows_the_focused_tile_when_asked(app, window, clips):
+    c = window.canvas
+    window.cfg.enhance_preset = "sharp"
+    window.cfg.enhance_auto_focus = True
+    window.load([clips / "c0.mp4", clips / "c2.mp4"])
+    assert _wait(app, lambda: len(c._layout_tiles) == 2 and all(t.size[0] for t in c.tiles),
+                 timeout=10)
+    a, b = c.tiles
+    c.set_solo(a)
+    assert a.enhance == "sharp" and b.enhance is None
+    assert _wait(app, a.enhancing)
+    c.set_solo(b)
+    assert a.enhance is None and b.enhance == "sharp"
+    c.set_solo(None)
+    assert not any(t.enhance for t in c.tiles)
+    # One turned on by hand stays on after focus moves away.
+    window.toggle_enhance(a)
+    c.set_solo(b)
+    c.set_solo(None)
+    assert a.enhance == "sharp" and b.enhance is None

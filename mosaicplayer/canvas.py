@@ -59,7 +59,13 @@ class TileState:
 
 ZOOM_MEMORY_LIMIT = 2000  # files whose zoom is remembered (oldest forgotten first)
 ZOOM_BADGE_S = 1.5  # the "250%" badge stays this long after a change
-MAX_TILES = 12  # the wall never holds more (6 decided 2026-11-20; 8, then 12, asked for 2026-12-11)
+MAX_TILES = 16  # the wall never holds more (6 decided 2026-11-20; 8, 12, then 16 asked for 2026-12-11)
+# Beyond FREE_TILES, a tile joins only while the wall's pictures add up to no
+# more than MAX_WALL_PIXELS (decided 2026-12-11): 8 x 4K30 played at ~29 fps,
+# 12 x 4K30 at 6-10 fps with the graphics memory full; 12 x 1080p60 at 60 fps.
+FREE_TILES = 8
+MAX_WALL_PIXELS = 8 * 3840 * 2160
+WALL_FULL_TEXT = "The wall can't play more at this resolution (about 8 4K videos at once)"
 ACCENT = QColor(76, 141, 255)  # the plan's single blue accent (#4C8DFF)
 
 
@@ -68,6 +74,7 @@ class Canvas(QOpenGLWidget):
     selection_changed = Signal()
     message = Signal(str)
     hover_changed = Signal()  # the tile under the mouse changed (the Details panel)
+    solo_changed = Signal()  # a tile was focused, or the wall came back
     _layout_done = Signal(int, object)
 
     def __init__(self, config: Config, parent=None):
@@ -75,12 +82,14 @@ class Canvas(QOpenGLWidget):
         self.cfg = config
         self.policy = self._make_policy()
         self.tiles: list[Tile] = []
+        self._unchecked: set[Tile] = set()  # joined past FREE_TILES, size not known yet
         self.rects: list[Rect] = []
         self._layout_tiles: list[Tile] = []
         self.layout_info: LayoutResult | None = None
         self.solo: Tile | None = None
         self.hovered: Tile | None = None
         self.dragging_tile: Tile | None = None  # its file is being dragged (the handle)
+        self.full_width_bars = False  # Browse mode's preview: the timeline spans the video
         self.last_hovered: Tile | None = None  # stays when the mouse leaves the wall
         self.show_hud = False
         self._seed = 0
@@ -193,6 +202,32 @@ class Canvas(QOpenGLWidget):
         self.schedule_relayout()
         self.tiles_changed.emit()
 
+    def wall_pixels(self) -> int:
+        """Picture pixels of every tile whose size is known."""
+        return sum(t.size[0] * t.size[1] for t in self.tiles)
+
+    def admit(self, sizes: list) -> int:
+        """How many of these new files (picture pixels each, None if not known
+        yet) fit on the wall, in order: the count and the resolution budget."""
+        n, total = len(self.tiles), self.wall_pixels()
+        for i, px in enumerate(sizes):
+            if n >= MAX_TILES or (n >= FREE_TILES and total + (px or 0) > MAX_WALL_PIXELS):
+                return i
+            n, total = n + 1, total + (px or 0)
+        return len(sizes)
+
+    def _check_budget(self, tile: Tile):
+        """A file whose size wasn't known when it joined turned out too big for
+        the wall: take it off again (it never played for long) and say why."""
+        if (tile not in self._unchecked or tile not in self.tiles
+                or len(self.tiles) <= FREE_TILES or self.wall_pixels() <= MAX_WALL_PIXELS):
+            self._unchecked.discard(tile)
+            return
+        self._unchecked.discard(tile)
+        name = tile.title
+        self.remove_tiles([tile])
+        self.message.emit(f"{WALL_FULL_TEXT}. Not added: {name}")
+
     def _add_tile(self, entry: Entry) -> Tile:
         # A "Play folder in a tile" tile goes through its queue (plan 2.7); a tile
         # restored from the session keeps its own mode (plan 2.13).
@@ -210,6 +245,8 @@ class Canvas(QOpenGLWidget):
         else:
             self._unassigned.append(tile)
         self.tiles.append(tile)
+        if len(self.tiles) > FREE_TILES:
+            self._unchecked.add(tile)
         return tile
 
     # --- removing and restoring (plan 2.10) ----------------------------------------
@@ -241,6 +278,7 @@ class Canvas(QOpenGLWidget):
         if self.solo in tiles:
             self.set_solo(None)
         for tile in tiles:
+            self._unchecked.discard(tile)
             self._destroy_tile(tile)
         gone = {id(t) for t in tiles}
         self.tiles = [t for t in self.tiles if id(t) not in gone]
@@ -335,6 +373,8 @@ class Canvas(QOpenGLWidget):
         if tile not in self.tiles:
             return
         tile.replace(path)
+        if len(self.tiles) > FREE_TILES:
+            self._unchecked.add(tile)
         self.schedule_relayout()
         self.tiles_changed.emit()
 
@@ -428,6 +468,7 @@ class Canvas(QOpenGLWidget):
         """Recreate every player (needed after decoder or scaling changes)."""
         self.snapshot_positions()
         entries = [t.entry for t in self.tiles]
+        enhanced = {id(t.entry): t.enhance for t in self.tiles if t.enhance}
         self.clear()
         self.policy = self._make_policy()
         if self.pool is not None and len(self.pool.workers) != self.cfg.render_threads:
@@ -435,6 +476,9 @@ class Canvas(QOpenGLWidget):
             self.pool = RenderPool(self.context(), self.cfg.render_threads)
             self.pool.frames_ready.connect(self._on_frames_ready)
         self.add_entries(entries)
+        for t in self.tiles:  # Enhance stays on where it was
+            if id(t.entry) in enhanced:
+                t.set_enhance(enhanced[id(t.entry)])
 
     def entries(self) -> list[Entry]:
         return [t.entry for t in self.tiles]
@@ -446,6 +490,10 @@ class Canvas(QOpenGLWidget):
     def _on_aspect(self, tile: Tile):
         if tile not in self.tiles:
             return  # closed while the notification was queued
+        if tile in self._unchecked:
+            self._check_budget(tile)
+            if tile not in self.tiles:
+                return
         tile.apply_decoder_policy()
         self.schedule_relayout()
         self._restore_zoom(tile)
@@ -721,7 +769,25 @@ class Canvas(QOpenGLWidget):
             self.pool.add(tile)
         self._unassigned.clear()
 
+    def _sync_enhance(self):
+        """Enhanced tiles get their shaders only while drawn larger than their
+        source (zoom included); the others have none (plan 2.16)."""
+        dpr = self.devicePixelRatioF()
+        for tile in self.tiles:
+            if not tile.enhance and not tile.enhancing():
+                continue
+            r = self.video_rect(tile) if tile.size[0] else None
+            scale = 0.0
+            if r is not None and tile.size[0] and tile.size[1]:
+                scale = min(r.width() * dpr / tile.size[0], r.height() * dpr / tile.size[1])
+                scale *= 2.0 ** tile.zoom  # mpv's video-zoom is a power of two
+            tile.set_drawn_scale(scale)
+
     def paintGL(self):
+        if any(t.enhance or t.enhancing() for t in self.tiles):
+            # Just after this paint: a shader change asks mpv for a new frame,
+            # which must not land in the middle of drawing this one.
+            QTimer.singleShot(0, self._sync_enhance)
         p = QPainter(self)
         # Raw GL (clear + texture blits) must be bracketed so QPainter's own
         # GL state is saved and restored around it.
@@ -836,10 +902,11 @@ class Canvas(QOpenGLWidget):
                                     self.solo is bar_tile, self._overlay_font(),
                                     overridden=self._overridden(bar_tile))
         self._paint_zoom_badges(p, bar_tile)
+        self._paint_enhance_badges(p)
         self._paint_selection(p)
         if self._scrub is not None:
             self._paint_scrub(p)
-        if (self._dragging and self._press_mode == "swap" and self._press and self.hovered
+        if (self._dragging and self._press_mode in ("swap", "handle") and self._press and self.hovered
                 and self.hovered is not self._press[1]):
             target = self._rect_of(self.hovered)
             if target:
@@ -935,6 +1002,32 @@ class Canvas(QOpenGLWidget):
             p.restore()
         if not self._badge_live():
             self._sync_overlay_timer()
+
+    def enhance_badge_rect(self, tile: Tile) -> QRectF | None:
+        """Where a tile's "ENHANCED" badge is (top right), if it has one."""
+        r = self._rect_of(tile)
+        if r is None or not tile.enhance or r.width() < 120 or r.height() < 60:
+            return None
+        return QRectF(r.right() - 10 - 78, r.top() + 10, 78, 20)
+
+    def _paint_enhance_badges(self, p: QPainter):
+        """A small "ENHANCED" on each tile with Enhance on (plan 2.16)."""
+        for tile in self.tiles:
+            box = self.enhance_badge_rect(tile)
+            if box is None:
+                continue
+            p.save()
+            font = QFont(self.font())
+            font.setPixelSize(10)
+            font.setBold(True)
+            font.setLetterSpacing(QFont.AbsoluteSpacing, 0.6)
+            p.setFont(font)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(16, 16, 18, 190))
+            p.drawRoundedRect(box, 5, 5)
+            p.setPen(QColor(120, 200, 255))
+            p.drawText(box, Qt.AlignCenter, "ENHANCED")
+            p.restore()
 
     def scrub_marks(self) -> tuple[QRectF, QRectF, str] | None:
         """While drag-scrubbing: (progress line, time chip, chip text). Both sit on
@@ -1095,8 +1188,12 @@ class Canvas(QOpenGLWidget):
             switch = (f"{'open' if t.last_switch_cold else 'switch'} {t.last_switch_ms:.0f} ms"
                       if t.last_switch_ms is not None else "opening…")
             dec = "—" if t.entry.kind != VIDEO else (t._hwdec_current if t.on_gpu else "CPU")
+            active = t.enhancing()
+            enhance = ("" if not t.enhance else f"   enhance {t.enhance}: " + (
+                "upscaling" if active else "idle (not drawn larger than its source)"
+                if active is False else "?"))
             lines.append(f"{i}. {t.title[:28]:28}  {dec:12} dropped {t.dropped_frames:<5} "
-                         f"{switch}")
+                         f"{switch}{enhance}")
         p.save()
         p.setFont(QFont("Consolas", 9))  # columns line up
         width = max(p.fontMetrics().horizontalAdvance(line) for line in lines) + 20
@@ -1229,7 +1326,8 @@ class Canvas(QOpenGLWidget):
         if r is None or tile.error:
             return None
         return hoverbar.layout_bars(self._bars_frame(tile, r), tile.entry.kind,
-                                    self._time_width(), zoomed=tile.zoomed)
+                                    self._time_width(), zoomed=tile.zoomed,
+                                    full_width=self.full_width_bars)
 
     def _bars_frame(self, tile: Tile, r: QRectF) -> QRectF:
         """The pill sits over the bottom centre of the picture (not the letterbox)."""
@@ -1337,10 +1435,13 @@ class Canvas(QOpenGLWidget):
             self.setCursor(Qt.ClosedHandCursor)
             return
         if name == "handle":
-            # Drag the file out (a folder in the library, Explorer, another tile).
+            # Drag the tile: onto another tile swaps them, right here in the wall
+            # (no system drag, so it follows the mouse exactly); out of the wall
+            # it becomes a file drag (a folder in the library, Explorer).
             self._press = (pos, tile)
             self._dragging = False
-            self._press_mode = "file"
+            self._press_mode = "handle"
+            self._press_on_title = True  # a click on the handle doesn't pause
             self.setCursor(Qt.OpenHandCursor)
             return
         if name == "play":
@@ -1386,6 +1487,7 @@ class Canvas(QOpenGLWidget):
         _, tile = self._press
         self._press = None
         self._press_mode = "none"
+        self._press_on_title = False  # the system drag takes the mouse release
         self._dragging = False
         self.unsetCursor()
         path = tile.entry.path
@@ -1455,18 +1557,19 @@ class Canvas(QOpenGLWidget):
             self.update()
             return
         if self._press and not self._dragging:
-            limit = (DRAG_THRESHOLD_PX if self._press_mode in ("swap", "file")
+            limit = (DRAG_THRESHOLD_PX if self._press_mode in ("swap", "handle")
                      else zoommath.CLICK_SLOP_PX)
             if (pos - self._press[0]).manhattanLength() > limit:
                 self._dragging = True
                 QToolTip.hideText()
                 if self._press_mode == "scrub":
                     self._start_scrub(self._press[1], self._press[0].x())
-        if self._dragging and self._press_mode == "file":
-            self._start_file_drag()
+        if (self._dragging and self._press_mode == "handle"
+                and not QRectF(self.rect()).contains(pos)):
+            self._start_file_drag()  # left the wall: now it's the file being dragged
             return
         if self._dragging:
-            if self._press_mode == "swap":
+            if self._press_mode in ("swap", "handle"):
                 self.setCursor(Qt.ClosedHandCursor)
             elif self._press_mode == "scrub":
                 self._scrub_to(pos.x())
@@ -1579,7 +1682,7 @@ class Canvas(QOpenGLWidget):
         _, source = self._press
         target = self.tile_at(event.position())
         if self._dragging:
-            if self._press_mode == "swap":
+            if self._press_mode in ("swap", "handle"):
                 if target is not None and target is not source:
                     self.swap(source, target)
             elif self._press_mode == "scrub":
@@ -1779,6 +1882,7 @@ class Canvas(QOpenGLWidget):
         if tile is self.solo:
             return
         self.solo = tile
+        self.solo_changed.emit()
         self._sync_solo_audio()
         # Hidden tiles stop decoding while one video is focused.
         self.resume_after_minimize()

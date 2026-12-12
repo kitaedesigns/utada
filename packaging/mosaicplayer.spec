@@ -20,6 +20,8 @@ a = Analysis(
     pathex=[root],
     binaries=[(libmpv, ".")],
     datas=[(os.path.join(root, "mosaicplayer", "icons"), os.path.join("mosaicplayer", "icons")),
+           # Enhance's mpv shaders (plan 2.16), with their licenses.
+           (os.path.join(root, "mosaicplayer", "shaders"), os.path.join("mosaicplayer", "shaders")),
            # The licenses travel with every download.
            (os.path.join(root, "LICENSE"), "."),
            (os.path.join(root, "THIRD-PARTY-NOTICES.md"), ".")],

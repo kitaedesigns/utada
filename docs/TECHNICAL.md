@@ -19,8 +19,10 @@ time you start it. `--uninstall` removes the entry; your settings stay. Or
 `pip install .` for a `mosaicplayer` command.
 
 On Windows: `.\tools\dev.ps1 setup` once, then `.\tools\dev.ps1 run`, or
-`.\tools\make_shortcut.ps1` for a "Diva Video Player" desktop shortcut that
-runs the checkout without a console window (`tools\diva.pyw`).
+`.\tools\make_shortcut.ps1` for "Diva Video Player" shortcuts on the desktop
+and in the Start menu that run the checkout without a console window
+(`tools\diva.pyw`). Windows 10 doesn't let scripts pin to Start: right-click
+Diva in the Start menu, Pin to Start.
 
 Command-line options apply to that run only (your saved settings stay as they
 were, unless you change the same setting in the app):

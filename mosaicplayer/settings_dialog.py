@@ -141,6 +141,19 @@ class SettingsDialog(QDialog):
         form.addRow("Render threads", self.render_threads)
         form.addRow(_note("More threads keep many tiles smooth; 4 suits ~60 videos."))
         form.addRow(_note("Changing decoder or scaling settings reloads all videos."))
+        self.enhance = _combo({"off": "Off (default)",
+                               "standard": "Standard — sharper upscaling (RAVU-lite)",
+                               "sharp": "Sharp — upscaling plus a light sharpen (CAS)"},
+                              c.enhance_preset)
+        form.addRow("Enhance (E on a tile)", self.enhance)
+        self.enhance_max = QSpinBox(minimum=1, maximum=16, value=c.enhance_max_tiles)
+        form.addRow("Enhance at most", self.enhance_max)
+        self.enhance_focus = QCheckBox("Enhance the focused tile automatically",
+                                       checked=c.enhance_auto_focus)
+        form.addRow(self.enhance_focus)
+        form.addRow(_note("Enhance works only where a video is shown larger than it was "
+                          "recorded (a 720p or 1080p video full screen on a 4K display); "
+                          "smaller tiles skip it at no cost."))
         tabs.addTab(_page(form), "Decoding")
 
         # Interface
@@ -271,7 +284,7 @@ class SettingsDialog(QDialog):
                            (self.titles, d.titles), (self.transparency, d.transparency),
                            (self.after_move, d.after_move),
                            (self.autoplay_audio, d.autoplay_audio),
-                           (self.queue_end, d.queue_end)):
+                           (self.queue_end, d.queue_end), (self.enhance, d.enhance_preset)):
             box.setCurrentIndex(max(0, box.findData(value)))
         for spin, value in ((self.gap, d.gap), (self.max_crop, round(d.max_crop * 100)),
                             (self.fixed_cols, d.fixed_cols), (self.fixed_rows, d.fixed_rows),
@@ -279,6 +292,7 @@ class SettingsDialog(QDialog):
                             (self.max_gpu, d.max_gpu_tiles),
                             (self.threshold, int(d.auto_threshold_mpx)),
                             (self.render_threads, d.render_threads),
+                            (self.enhance_max, d.enhance_max_tiles),
                             (self.hide_cursor, d.hide_cursor_ms),
                             (self.recent_limit, d.recent_limit),
                             (self.cache_cap, d.thumb_cache_mb),
@@ -295,6 +309,7 @@ class SettingsDialog(QDialog):
                              (self.on_top, d.stay_on_top),
                              (self.menubar, d.show_menubar), (self.start_fs, d.start_fullscreen),
                              (self.hide_panels_fs, d.hide_panels_fullscreen),
+                             (self.enhance_focus, d.enhance_auto_focus),
                              (self.remember_zoom, d.remember_zoom),
                              (self.disk_delete, d.allow_disk_delete),
                              (self.send_chips, d.send_chips),
@@ -343,6 +358,9 @@ class SettingsDialog(QDialog):
             show_menubar=self.menubar.isChecked(),
             start_fullscreen=self.start_fs.isChecked(),
             hide_panels_fullscreen=self.hide_panels_fs.isChecked(),
+            enhance_preset=self.enhance.currentData(),
+            enhance_max_tiles=self.enhance_max.value(),
+            enhance_auto_focus=self.enhance_focus.isChecked(),
             remember_zoom=self.remember_zoom.isChecked(),
             allow_disk_delete=self.disk_delete.isChecked(),
             send_chips=self.send_chips.isChecked(),

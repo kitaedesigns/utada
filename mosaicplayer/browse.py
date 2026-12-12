@@ -120,6 +120,7 @@ class PreviewPane(QWidget):
         self.path = ""
         self.config = config
         self.canvas = Canvas(config, self)
+        self.canvas.full_width_bars = True  # the timeline spans the whole video
         self.canvas.setMinimumSize(QSize(200, 150))
         self.name = QLabel("Pick a file to preview it here")
         self.name.setWordWrap(True)

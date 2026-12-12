@@ -1,6 +1,47 @@
 # Progress
 
-## Status: 2.14 done (2026-12-11). Next: 2.15 (context menus and drag to wall).
+## Status: 2.16 done (2026-12-11). Next: Phase 3 (performance and robustness).
+
+## Phase 2.15 and your requests during it, 2026-12-11
+- **Up to 16 videos, within a resolution budget** (your option 2, then 16): the first 8 always fit; past 8 a file joins only while the wall's pictures add up to at most 8 × 4K (`FREE_TILES`, `MAX_WALL_PIXELS` in `canvas.py`). Sizes the library already knows are checked before adding; a file whose size isn't known yet is checked as soon as it starts and taken off again if the wall is over, with a notice ("The wall can't play more at this resolution (about 8 4K videos at once). Not added: …"). A tile now also reports a new size at the same shape (1080p to 4K), which the decoder choice needed too.
+- **Full right-click menu** ("More" in the ring, or Shift+right-click), plan 2.15 order: the file's name; Play/Pause (not for images), Previous file, Next file, Mute (videos), When it ends (Loop / Next file / Stop, the tile's own choice marked), Reset zoom (off at fit), Move to and Copy to (your folders with Ctrl+N / Ctrl+Shift+N), Show in Explorer, Copy path, More (the rest: speed, volume, size, rotate, tags, …), Close tile, Delete file (red icon, last). The library file menu has Delete file always (asks to turn deleting on when it's off). Right-clicking makes that file the current one for Details and Send to.
+- **Favorite in the ring:** tags the file "Favorite" (R22 tags, so favourites gather under Tags in the library; Ctrl+Z undoes). The star fills, and the item reads Unfavorite, when every chosen file is one.
+- **The tile handle rearranges in the wall:** dragging the handle onto another tile swaps them right there (no system drag, so it follows the mouse exactly and the target lights up); only when the mouse leaves the wall does it become a file drag (a library folder moves the file, Explorer copies it). Before, every handle drag was a Windows drag, which the test replaced, so the in-wall swap was never really exercised.
+- **Switching Playback / Browse pauses** what you leave; the wall now stays paused when you come back (Shift+Space or the footer plays it all again).
+- **The library keeps its place:** the grid lays out in one pass (the batched layout shrank the scroll range on every refresh, so the list could jump up); the scroll position is kept across re-sorts and refreshes; a folder listed again with nothing changed leaves the rows alone; subfolders listed again unchanged do nothing. I couldn't make the jump happen in tests (wheel scrolling over 240 real videos, in Playback and Browse, with thumbnails arriving), so these fix the likely causes; please tell me if it still happens and what the folder is like (size, subfolders, a cloud-synced drive?).
+- **Off-screen thumbnails load in the background:** a few at a time, only while nothing on screen is waiting, going on from what's in view; stops once every file has one. Visible thumbnails now ask again when scrolled back to (before, a request dropped from the full queue left that thumbnail blank). Fixed on the way: low-priority requests (these, and the details used for sorting by length or resolution) replaced the queue the worker thread was waiting on, so they could stall until something urgent arrived.
+- **Start menu:** `tools/make_shortcut.ps1` now also puts "Diva Video Player" in the Start menu (done on this PC). Windows 10 refuses to let scripts pin to Start ("access denied", checked): right-click Diva in the Start menu, Pin to Start.
+
+- **Folders preview what's in them:** library folders are now solid amber folders with up to three of their first files (natural order; for a folder of folders, from its first subfolders) fanned out of the top, like papers. A folder with no media stays a plain folder.
+- **Full-width timeline in Browse:** the preview's control bar now spans the whole picture, so the seek bar is as long as the video is wide.
+
+| Check | Result |
+|---|---|
+| Unit tests (incl. new `test_wallbudget.py`, full-width bar) | 212 passed, 2 skipped, 1 xfailed, 1 xpassed |
+| App tests (desktop 2) | 119 passed, guard 0/0 (before Enhance; final run below) |
+| 12 × 4K asked for | 8 stay, each 29.0–29.1 fps of 30, 10.3 GB; 4 refused with the notice |
+| 6 × 4K + 6 × 1080p | all 12 stay; 30.0 / 60.0 fps; 11.3 GB |
+| 16 × 1080p60 HEVC | 60.0 fps on every tile, 9.6 GB |
+| Folder previews | looked at on desktop 2: Keynotes and Loops fanned, an empty folder plain |
+| Start menu shortcut | created; pinning by script refused by Windows 10 |
+| Library jump | not reproduced; likely causes fixed (see above) |
+
+## Phase 2.16: Enhance, done 2026-12-11
+- **E** (Playback menu, the tile menu, or a ring's More) turns Enhance on or off for the current tile. An "ENHANCED" badge sits at its top right; F3 shows per tile whether it is upscaling or idle.
+- **What it does:** GPU upscaling shaders from the mpv community, run only while the tile is drawn larger than its source (zoom counts). At or below source size Enhance stays on but runs nothing. Standard = RAVU-lite (sharper, cleaner edges when enlarging); Sharp = RAVU-lite plus a light AMD CAS sharpen. Files and licenses: `mosaicplayer/shaders/README.md`, THIRD-PARTY-NOTICES.
+- **Settings > Decoding:** Enhance Off (default) / Standard / Sharp; "Enhance at most" N tiles (default 2); "Enhance the focused tile automatically". Pressing E while it is Off turns on Standard. GIFs are left alone.
+- Not used: mpv's newer shader syntax (`gpu-next` only; the embedded renderer is `gpu`), and the newest CAS for that reason.
+
+| Check | Result |
+|---|---|
+| Shaders apply (720p paused, drawn 1.88×, picture diff vs off) | Standard 0.44, Sharp 0.52; off again exactly 0 |
+| Drawn smaller than source (0.70×) | nothing runs, picture identical |
+| Cost, 720p30 zoomed to ≥1.6×, 1 / 4 / 9 tiles, Off / Standard / Sharp | 30 fps, 0 dropped frames in every case |
+| Cost, 1080p60 HEVC zoomed to ≥1.6×, 1 / 4 / 9 tiles, Off / Standard / Sharp | 59.9–60.0 fps, 0 dropped frames in every case |
+| App tests: E, badge, limit of 2, GIF refused, menu item, idle when small, Off clears, focus auto-enhance | 2 new tests pass |
+
+Not verified: GPU time per pass (libmpv's render API doesn't report `vo-passes`, so I measured frame rate and drops instead); 4K sources (Enhance only runs when a picture is enlarged, which a 4K source on a 4K display rarely is); how it looks on your real footage on your display.
+
 
 ## After 2.14 part 2: your follow-ups, 2026-12-11
 - **Delete button** in the right-click ring (tiles and library files, last of the file actions, in red), in Browse mode's preview and in the Details panel. While "Enable delete-from-disk commands" is off, the button asks to turn it on first instead of being greyed out; then the usual confirmation (Recycle Bin only, Cancel by default). The ring now widens when it holds more than 10 items, so the bubbles never overlap.

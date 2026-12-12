@@ -129,11 +129,12 @@ def _bottom_width(items: set[str], time_w: float) -> float:
 
 
 def layout_bars(picture: QRectF, kind: str, time_w: float = 34.0,
-                zoomed: bool = False, **_ignored) -> Bars | None:
+                zoomed: bool = False, full_width: bool = False, **_ignored) -> Bars | None:
     """The pill for a tile whose picture is at ``picture``; None if too small.
 
     ``time_w`` is the width of one time label ("12:34"), measured by the caller.
-    ``zoomed``: a reset-zoom button (plan 2.9).
+    ``zoomed``: a reset-zoom button (plan 2.9). ``full_width``: a video's pill
+    spans the whole picture (Browse mode's preview: one big timeline).
     """
     r = picture
     avail = r.width() - 2 * INSET
@@ -153,7 +154,7 @@ def layout_bars(picture: QRectF, kind: str, time_w: float = 34.0,
         return None
     width = _bottom_width(items, time_w)
     if "seek" in items:
-        width = max(width, min(PILL_MAX, avail))  # room for a useful seek bar
+        width = max(width, avail if full_width else min(PILL_MAX, avail))  # a useful seek bar
     pill = QRectF(r.center().x() - width / 2, r.bottom() - INSET - BAR_H, width, BAR_H)
     controls: dict[str, QRectF] = {}
     y = pill.top() + (BAR_H - BTN) / 2

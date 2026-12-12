@@ -27,7 +27,9 @@ or at 60 fps.
 
 ## Features
 
-- **Up to 12 videos at once, smooth.** Every video decodes on the graphics card.
+- **Up to 16 videos at once, smooth.** Every video decodes on the graphics card.
+  Past 8 videos the wall also watches the total resolution (about 8 4K
+  videos' worth), so it never takes on more than the graphics card can play.
   New videos start playing with sound; one button in the footer pauses or plays
   them all, next to the master volume.
 - **Automatic puzzle layout.** Vertical (phone) and horizontal videos fit
@@ -35,17 +37,24 @@ or at 60 fps.
   pixel, or switch to rows, columns or a classic grid.
 - **Zoom into any video** with the mouse wheel, toward where you point; the
   wall stays put. Alt+wheel makes a video bigger or smaller on the wall.
-- **Drag a video out by the handle in its top-left corner:** onto a folder in
-  the library to move the file there, into Explorer to copy it, or onto
-  another tile to swap.
+- **Drag a video by the handle in its top-left corner:** onto another tile
+  to swap them (right there on the wall), or out of the wall: onto a folder
+  in the library to move the file there, into Explorer to copy it.
 - **Drag a video by its grip to swap it with another, double-click to focus** one
   video full screen, then come back to the exact same arrangement. The
   controls are one small bar at the bottom of the picture.
-- **Right-click ring:** move the file to one of your folders, tag it, rotate or
+- **Right-click ring:** move the file to one of your folders, favorite it (a
+  "Favorite" tag, so your favorites gather under Tags), tag it, rotate or
   flip it, open it in LosslessCut, or delete it (to the Recycle Bin, always
-  asking first). "More" in the middle has every option.
+  asking first). "More" in the middle opens the full menu: play/pause,
+  previous/next file, mute, when it ends, reset zoom, Move to / Copy to,
+  Show in Explorer, Copy path, Close and Delete, with their keys.
+- **Enhance** (E on a video): sharper upscaling on the graphics card for a
+  video shown larger than it was made (an old 720p clip on a big screen),
+  marked "ENHANCED". Standard or Sharp in Settings > Decoding, up to 2 videos
+  at once by default, or automatically on the video you focus.
 - **A library like a file browser:** every subfolder shows first in the grid
-  and the list (double-click to open one; drag files onto a folder to move
+  (as a folder with a few of its files peeking out) and the list (double-click to open one; drag files onto a folder to move
   them there, Ctrl+drag to copy, Ctrl+Z to undo); a thumbnail's type and length show when you
   point at it. The wall starts empty each time you open the app (Settings can
   reopen the last videos instead).
@@ -57,7 +66,8 @@ or at 60 fps.
   Full screen hides both side panels (a setting).
 - **Browse mode** (the switch at the top, or Ctrl+Shift+E): big thumbnails on the
   left, the file you pick plays on the right. Hover a video's thumbnail to
-  scrub through it.
+  scrub through it; the preview's timeline spans the whole video. Switching
+  between Playback and Browse pauses what you leave.
 - **Random start times** so similar videos don't play in sync, or **sync
   them all** to one video.
 - **Loop, Next or Stop** when a file ends: Next plays through the folder in the
@@ -151,6 +161,7 @@ in the middle of the ring) for all options.
 | Ctrl+I, Ctrl+E | details panel on/off, show the current file in Explorer |
 | Alt++, Alt+−, Alt+0, Alt+wheel | make the video bigger, smaller, normal size on the wall (the others move around it) |
 | Space, M, ↑ ↓ | pause, mute, volume of the current tile |
+| E | Enhance on or off for the current tile (sharper upscaling) |
 | Shift+Space (or the round button in the footer), Shift+M | pause or play all, mute all |
 | Ctrl+↑ ↓, Ctrl+M, Ctrl+Shift+M | master volume, master mute, hear only the current tile |
 | S, Y, Home | random times, sync all to this video, restart all |

@@ -15,20 +15,20 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QFileDialog, QInputDialog, QL
 
 from . import (APP_NAME, __version__, browse, destinations, details, fileops, librarydb, sendto, settings_file,
                losslesscut, quickopen, radial, tagui, theme, trash, winmode)
-from .canvas import MAX_TILES, TILE_MIME, Canvas
+from .canvas import FREE_TILES, MAX_TILES, TILE_MIME, WALL_FULL_TEXT, Canvas
 from .undo import Step, UndoStack
 from .zoom import KEY_STEP as ZOOM_KEY_STEP
 from .audio import MASTER_STEP
 from .config import PLAYLIST_FIELDS, Config
 from .footer import Footer
 from .layout import BALANCE_MODES, LAYOUT_MODES
-from .playlist import (GIF, IMAGE, MEDIA_EXTENSIONS, PLAYLIST_EXTENSIONS, Entry, Playlist,
+from .playlist import (GIF, IMAGE, MEDIA_EXTENSIONS, VIDEO, PLAYLIST_EXTENSIONS, Entry, Playlist,
                        expand_inputs, is_media, local_path, natural_key, session_from_dict,
                        session_to_dict, write_gpls)
 from .tile import Tile
 from .settings_dialog import RELOAD_FIELDS, SettingsDialog
 from .sidebar import PLAYLIST as LIBRARY_PLAYLIST, TAG as LIBRARY_TAG, Sidebar, reveal_in_explorer
-from .thumbs import ThumbCache, ThumbService
+from .thumbs import ThumbCache, ThumbService, file_key
 from .support import log_dir
 from .options import END_ACTIONS, LOOP, NEXT, STOP
 from .winmode import FULLSCREEN, MAXIMIZED, NORMAL
@@ -46,14 +46,14 @@ HELP = f"""<h3>{APP_NAME} keys</h3><table cellspacing=4>
 <tr><td><b>+ / −</b></td><td>zoom in / out</td><td><b>0</b>, <b>Z</b></td><td>reset zoom (fit); <b>1</b>: 100 %</td></tr>
 <tr><td><b>Middle-drag</b>, <b>Shift+arrows</b></td><td>pan a zoomed tile</td><td><b>Shift+wheel</b></td><td>seek ±5 s</td></tr>
 <tr><td><b>Double-click</b>, <b>Enter</b></td><td>focus one video</td><td><b>Esc</b></td><td>show all / leave fullscreen</td></tr>
-<tr><td><b>Drag the grip</b>, <b>Alt+drag</b> a tile</td><td>swap it with another</td><td><b>Del</b>, <b>Backspace</b></td><td>close the current (or selected) tiles</td></tr>
+<tr><td><b>Drag the handle</b>, <b>Alt+drag</b> a tile</td><td>swap it with another</td><td><b>Del</b>, <b>Backspace</b></td><td>close the current (or selected) tiles</td></tr>
 <tr><td><b>Ctrl+Z</b>, <b>Ctrl+Shift+Z</b></td><td>undo, redo closing tiles</td><td><b>Ctrl+Shift+Del</b></td><td>clear all (asks above 3)</td></tr>
 <tr><td><b>Ctrl+click</b>, <b>Shift+click</b></td><td>select tiles</td><td><b>Ctrl+A</b>, <b>Esc</b></td><td>select all, clear selection</td></tr>
 <tr><td><b>Ctrl+1</b>–<b>Ctrl+9</b></td><td>move the file to destination 1–9</td><td><b>Ctrl+Shift+1</b>–<b>9</b></td><td>copy it there</td></tr>
 <tr><td><b>T</b></td><td>tags of the file (or the selected files)</td><td><b>Ctrl+P</b></td><td>add to a playlist</td></tr>
 <tr><td><b>Alt+1</b>–<b>Alt+5</b></td><td>puzzle, rows, columns, grid, fixed grid</td><td><b>R</b></td><td>reshuffle puzzle</td></tr>
 <tr><td><b>C</b></td><td>allow cropping on / off</td><td><b>[ ]</b></td><td>gap smaller / bigger</td></tr>
-<tr><td><b>B</b></td><td>puzzle tile sizes: equal / balanced / fill</td><td></td><td></td></tr>
+<tr><td><b>B</b></td><td>puzzle tile sizes: equal / balanced / fill</td><td><b>E</b></td><td>Enhance: sharper upscaling on the current tile</td></tr>
 <tr><td><b>Alt++ / Alt+−</b>, <b>Alt+wheel</b></td><td>make current tile bigger / smaller</td><td><b>Alt+0</b></td><td>normal size</td></tr>
 <tr><td><b>S</b></td><td>random positions for all</td><td></td><td></td></tr>
 <tr><td><b>Y</b></td><td>sync all to current video's time</td><td><b>Home</b></td><td>restart all</td></tr>
@@ -70,6 +70,7 @@ HELP = f"""<h3>{APP_NAME} keys</h3><table cellspacing=4>
 PLAYLIST_SETTINGS_KEY = "mosaicplayer"  # in the playlist's #P: line (GridPlayer ignores it)
 SPEEDS = (0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0)
 PLAYLIST_FILTER = "Playlists (*.gpls *.m3u *.m3u8)"
+FAVORITE_TAG = "Favorite"  # the radial menu's Favorite is this tag
 VIDEO_FILTER = ("Videos, GIFs, images and playlists ("
                 + " ".join(f"*{x}" for x in sorted(MEDIA_EXTENSIONS | PLAYLIST_EXTENSIONS))
                 + ");;All files (*)")
@@ -135,7 +136,7 @@ class MainWindow(QMainWindow):
         self.sidebar.add_requested.connect(self.load)
         self.sidebar.play_folder_requested.connect(self.play_queue)
         self.sidebar.remove_from_wall_requested.connect(self._remove_path_from_wall)
-        self.sidebar.delete_requested.connect(self.delete_from_disk)
+        self.sidebar.delete_requested.connect(self.delete_files)
         self.sidebar.send_requested.connect(self.send_paths)
         self.sidebar.move_to_folder_requested.connect(self.move_into_folder)
         self.sidebar.manage_destinations_requested.connect(self.manage_destinations)
@@ -176,6 +177,7 @@ class MainWindow(QMainWindow):
         self._details_from: tuple = (None, None)
         self._panels_hidden_fs = False  # both panels hidden for full screen
         self.canvas.hover_changed.connect(self._on_hover_changed)
+        self.canvas.solo_changed.connect(self._on_solo_changed)
         self.canvas.tiles_changed.connect(self._refresh_details)
         # Resolution, codecs and the decode path arrive after a file opens.
         self._details_timer = QTimer(self, interval=1000)
@@ -189,6 +191,7 @@ class MainWindow(QMainWindow):
         self.canvas.installEventFilter(self)
         self.app_mode = browse.PLAYBACK
         self._browse_paused: list[Tile] = []  # wall tiles paused for Browse mode
+        self._auto_enhanced: Tile | None = None  # enhanced because it was focused
         self.sidebar.current_changed.connect(self._browse_current)
         self.sidebar.current_changed.connect(self._on_library_current)
         self.body.splitterMoved.connect(self._library_resized)
@@ -475,6 +478,8 @@ class MainWindow(QMainWindow):
                   self._current(lambda t: c.step_file(t, -1)), ["PgUp", "P"])
         self._act(m, "Replace current with random from its folder",
                   self._current(c.replace_with_random))
+        self._act(m, "Enhance current tile (sharper upscaling)",
+                  self._current(self.toggle_enhance), ["E"])
         # Zoom and pan the current tile (plan 2.9); the wheel and middle-drag do too.
         zoom = m.addMenu("Zoom")
         self._act(zoom, "Zoom in", self._current(lambda t: c.zoom_step(t, ZOOM_KEY_STEP)),
@@ -660,6 +665,12 @@ class MainWindow(QMainWindow):
                 run=lambda m, i=i: self.send_paths(paths, i, bool(m & Qt.ShiftModifier)),
                 tip=f"Move to {dest.path} (Shift+click: copy)" if not problem
                 else f"{dest.path} ({problem})"))
+        fav = self.is_favorite(paths)
+        items.append(radial.Item("favorite", "Unfavorite" if fav else "Favorite",
+                                 "star-filled" if fav else "star",
+                                 run=lambda m: self.set_favorite(paths, not fav),
+                                 tip="Take off the Favorite tag" if fav else
+                                 "Tag as Favorite (find them under Tags in the library)"))
         items.append(radial.Item("move", "Move to…", "move",
                                  run=lambda m: self._move_paths_menu(paths),
                                  tip="Move or copy to any folder"))
@@ -672,6 +683,23 @@ class MainWindow(QMainWindow):
                                  run=lambda m: self.delete_files(paths),
                                  tip="Send the file to the Recycle Bin (asks first)"))
         return items
+
+    def is_favorite(self, paths: list[str]) -> bool:
+        """Every one of these files has the Favorite tag."""
+        key = librarydb.tag_key(FAVORITE_TAG)
+        found = self.library_db.tags_for(paths)
+        return bool(paths) and all(
+            any(librarydb.tag_key(n) == key for n in found.get(librarydb.path_key(p), []))
+            for p in paths)
+
+    def set_favorite(self, paths: list[str], on: bool):
+        """Favorite a file: the "Favorite" tag (R22), so favourites gather under
+        Tags in the library and Ctrl+Z takes it back."""
+        if on:
+            self.tagging.add_tags(paths, [FAVORITE_TAG])
+        else:
+            self.tagging.remove_tag(paths, FAVORITE_TAG)
+        self._refresh_details()
 
     def _move_paths_menu(self, paths: list[str]):
         from PySide6.QtGui import QCursor
@@ -718,58 +746,83 @@ class MainWindow(QMainWindow):
         self.toast(f"Opened {os.path.basename(path)} in LosslessCut.", 2500)
 
     def classic_menu(self, tile: Tile | None, where):
+        """The full menu (More in the ring, Shift+right-click). For a tile it
+        follows plan 2.15: name, playback, when it ends, zoom, Move/Copy to,
+        Explorer, path, Close, then Delete file (red, last of the tile's)."""
         c = self.canvas
         menu = QMenu(self)
+        menu.setToolTipsVisible(True)
         if tile:
-            menu.addAction("Unmute" if tile.entry.muted else "Mute",
-                           lambda: (tile.set_muted(not tile.entry.muted), c.update()))
-            menu.addAction("Play" if tile.paused else "Pause", tile.toggle_pause)
-            menu.addAction("Restart", lambda: tile.seek_to(0))
-            menu.addAction("Jump to random position", tile.seek_random)
-            zoom = menu.addMenu("Zoom")
-            zoom.addAction("Reset zoom and pan (fit)\t0", lambda: c.reset_zoom(tile)).setEnabled(
-                tile.zoomed)
-            zoom.addAction("100 % (native size)\t1", lambda: c.zoom_native(tile))
-            size = menu.addMenu(f"Size (×{tile.entry.size_weight:g})")
+            self._make_current(("tile", tile))
+            targets = c.selected if tile in c.selected else [tile]
+            paths = [t.entry.path for t in targets if "://" not in t.entry.path]
+            menu.addSection(tile.title)
+            kind = tile.entry.kind
+            if kind != IMAGE:
+                menu.addAction(("Play" if tile.paused else "Pause") + "\tSpace", tile.toggle_pause)
+            menu.addAction("Previous file\tP", lambda: c.step_file(tile, -1))
+            menu.addAction("Next file\tN", lambda: c.step_file(tile, 1))
+            if kind == VIDEO:
+                menu.addAction(("Unmute" if tile.entry.muted else "Mute") + "\tM",
+                               lambda: (tile.set_muted(not tile.entry.muted), c.update()))
+            if kind != IMAGE:
+                ends = menu.addMenu("When it ends")
+                group = QActionGroup(ends)
+                for key, label in ((LOOP, "Loop"), (NEXT, "Next file"), (STOP, "Stop")):
+                    act = ends.addAction(label, lambda k=key: (tile.set_end_action(k), c.update()))
+                    act.setCheckable(True)
+                    act.setChecked(tile.end_action == key)
+                    group.addAction(act)
+            menu.addAction("Reset zoom\t0", lambda: c.reset_zoom(tile)).setEnabled(tile.zoomed)
+            if kind != GIF:
+                enhance = menu.addAction("Enhance\tE", lambda: self.toggle_enhance(tile))
+                enhance.setCheckable(True)
+                enhance.setChecked(bool(tile.enhance))
+            if paths:
+                for copy in (False, True):
+                    self._fill_send_menu(menu.addMenu("Copy to" if copy else "Move to"),
+                                         lambda paths=paths: paths, copy)
+                menu.addAction("Show in Explorer\tCtrl+E", lambda: reveal_in_explorer(paths[0]))
+            menu.addAction("Copy path", lambda: _copy(tile.entry.path))
+            more = menu.addMenu("More")
+            more.addAction("Restart", lambda: tile.seek_to(0))
+            more.addAction("Jump to random position", tile.seek_random)
+            more.addAction("100 % (native size)\t1", lambda: c.zoom_native(tile))
+            size = more.addMenu(f"Size (×{tile.entry.size_weight:g})")
             size.addAction("Bigger\tAlt++", lambda: c.resize_tile(tile, 1))
             size.addAction("Smaller\tAlt+−", lambda: c.resize_tile(tile, -1))
             size.addAction("Normal\tAlt+0", lambda: c.reset_tile_size(tile))
-            menu.addAction("Sync all to this video", lambda: c.sync_to(tile))
-            menu.addAction("Replace with random from folder", lambda: c.replace_with_random(tile))
-            speed = menu.addMenu("Speed")
+            more.addAction("Sync all to this video", lambda: c.sync_to(tile))
+            more.addAction("Replace with random from folder", lambda: c.replace_with_random(tile))
+            speed = more.addMenu("Speed")
             for rate in SPEEDS:
                 a = speed.addAction(f"{rate:g}×", lambda r=rate: tile.set_speed(r))
                 a.setCheckable(True)
                 a.setChecked(abs(tile.entry.rate - rate) < 1e-6)
-            volume = menu.addMenu("Volume")
+            volume = more.addMenu("Volume")
             for v in (0.25, 0.5, 0.75, 1.0, 1.25):
                 volume.addAction(f"{int(v * 100)}%", lambda v=v: tile.set_volume(v))
-            menu.addAction("Focus" if c.solo is None else "Show all",
+            more.addAction("Focus" if c.solo is None else "Show all",
                            lambda: c.set_solo(None if c.solo else tile))
-            menu.addAction("Copy file path", lambda: _copy(tile.entry.path))
-            turn = menu.addMenu("Rotate / flip")
+            turn = more.addMenu("Rotate / flip")
             turn.addAction("Rotate clockwise", lambda: tile.rotate_by(90))
             turn.addAction("Rotate anticlockwise", lambda: tile.rotate_by(-90))
             flip = turn.addAction("Flip horizontally", lambda: (tile.toggle_flip(), c.update()))
             flip.setCheckable(True)
             flip.setChecked(tile.entry.flip)
+            if paths:
+                more.addAction("Tags…\tT", lambda: self.tagging.edit_tags(paths))
+                self.tagging.playlist_menu(more.addMenu("Add to playlist"), paths)
+            more.addAction("Remove all others", lambda: self.remove_others(tile)).setEnabled(
+                len(c.tiles) > 1)
             menu.addSeparator()
-            targets = c.selected if tile in c.selected else [tile]
             menu.addAction("Close tile\tDel" if len(targets) == 1 else
                            f"Close {len(targets)} selected tiles\tDel",
                            lambda: self.remove_tiles(targets))
-            menu.addAction("Remove all others", lambda: self.remove_others(tile)).setEnabled(
-                len(c.tiles) > 1)
-            paths = [t.entry.path for t in targets if "://" not in t.entry.path]
             if paths:
-                for copy in (False, True):
-                    self._fill_send_menu(menu.addMenu("Copy to" if copy else "Move to"),
-                                         lambda paths=paths: paths, copy)
-                menu.addAction("Tags…\tT", lambda: self.tagging.edit_tags(paths))
-                self.tagging.playlist_menu(menu.addMenu("Add to playlist"), paths)
-            if self.cfg.allow_disk_delete:
-                menu.addAction("Delete file…\tShift+Del",
-                               lambda: self.delete_from_disk([t.entry.path for t in targets]))
+                delete = menu.addAction(theme.icon("trash", theme.DANGER), "Delete file…\tShift+Del",
+                                        lambda: self.delete_files(paths))
+                delete.setToolTip("Send to the Recycle Bin (asks first)")
             menu.addSeparator()
         if c.tiles:
             menu.addAction("Clear all…\tCtrl+Shift+Del", self.clear_all)
@@ -785,6 +838,17 @@ class MainWindow(QMainWindow):
         menu.exec(where)  # (one place, so tests can look at a menu without showing it)
 
     # --- open / save --------------------------------------------------------
+
+    def _known_pixels(self, path: str) -> int | None:
+        """Picture pixels of a file the library has already looked at, else None."""
+        try:
+            st = os.stat(path)
+            row = self.sidebar.service.cache.lookup(file_key(path, st.st_mtime, st.st_size))
+        except (OSError, AttributeError):
+            return None
+        if row and row[1] and row[2]:
+            return int(row[1]) * int(row[2])
+        return None
 
     def load(self, inputs, recursive: bool | None = None, target: Tile | None = None):
         """Add files, folders and playlists as tiles; the wall holds at most MAX_TILES.
@@ -878,6 +942,16 @@ class MainWindow(QMainWindow):
             entries = entries[:1]
         replacement = None
         room = c.room
+        if 0 < room and len(c.tiles) + len(entries) > FREE_TILES:
+            # Past FREE_TILES the wall also has a resolution budget; sizes come
+            # from the library's cache (unknown ones are checked once they load).
+            fit = c.admit([self._known_pixels(e.path) for e in entries[:room]])
+            if fit < min(room, len(entries)):
+                complete = False
+                for e in entries[fit:]:
+                    skipped.add(f"{WALL_FULL_TEXT}. Not added", Path(e.path).name)
+                entries = entries[:fit]
+                room = fit
         if len(entries) > room:
             complete = False
             if room == 0 and len(entries) == 1:
@@ -1732,9 +1806,69 @@ class MainWindow(QMainWindow):
         self._replace_config(new)
         self.cfg.save_as_default(changed)
         self.sidebar.service.cache.cap_bytes = self.cfg.thumb_cache_mb * 1024 * 1024
+        self._apply_enhance_settings()
         if reload and self.canvas.tiles:
             self.toast("Reloading videos with the new decoder settings…")
             self.canvas.reload_all()
+
+    # --- Enhance (plan 2.16) --------------------------------------------------
+
+    def toggle_enhance(self, tile: Tile):
+        """E: sharper GPU upscaling on this tile, or off again. At most
+        "Enhance at most" tiles at once; GIFs are left alone."""
+        if tile not in self.canvas.tiles:
+            return
+        if tile.entry.kind == GIF:
+            self.toast("Enhance isn't used on GIFs")
+            return
+        if tile.enhance:
+            tile.set_enhance(None)
+            self._auto_enhanced = None if self._auto_enhanced is tile else self._auto_enhanced
+            self.toast("Enhance off")
+        else:
+            c = self.cfg
+            if not self._room_to_enhance():
+                return
+            first = c.enhance_preset == "off"
+            if first:  # Settings had it off: E turns it on, with the lighter preset
+                c.enhance_preset = "standard"
+                c.save()
+            tile.set_enhance(c.enhance_preset)
+            self.toast(f"Enhance on ({c.enhance_preset.title()})"
+                       + ("; Settings > Decoding chooses Standard or Sharp" if first else ""))
+        self.canvas.update()
+
+    def _room_to_enhance(self) -> bool:
+        n = sum(1 for t in self.canvas.tiles if t.enhance)
+        if n >= self.cfg.enhance_max_tiles:
+            self.toast(f"Enhance is on for {n} tile{'s' * (n > 1)} already, the most at once "
+                       "(Settings > Decoding). Turn it off on one first.", NOTICE_MS)
+            return False
+        return True
+
+    def _on_solo_changed(self):
+        """"Enhance the focused tile automatically": on while focused, off after."""
+        c = self.canvas
+        auto = self._auto_enhanced
+        if auto is not None and auto is not c.solo:
+            if auto in c.tiles and auto.enhance:
+                auto.set_enhance(None)
+            self._auto_enhanced = None
+        tile = c.solo
+        if (tile is not None and self.cfg.enhance_auto_focus and self.cfg.enhance_preset != "off"
+                and not tile.enhance and tile.entry.kind != GIF and self._room_to_enhance()):
+            tile.set_enhance(self.cfg.enhance_preset)
+            self._auto_enhanced = tile
+        c.update()
+
+    def _apply_enhance_settings(self):
+        """After Settings: the new preset on every enhanced tile; Off turns all off;
+        a lower limit turns off the newest beyond it."""
+        preset = self.cfg.enhance_preset
+        on = [t for t in self.canvas.tiles if t.enhance]
+        for i, t in enumerate(on):
+            t.set_enhance(None if preset == "off" or i >= self.cfg.enhance_max_tiles else preset)
+        self.canvas.update()
 
     # --- library (plan 2.7) ---------------------------------------------------
 
@@ -1754,8 +1888,9 @@ class MainWindow(QMainWindow):
 
     def set_app_mode(self, mode: str):
         """Playback: the wall (and the library if open). Browse: the library's
-        big thumbnails on the left, the chosen file playing on the right; the
-        wall waits, paused, and plays on where it was when you come back."""
+        big thumbnails on the left, the chosen file playing on the right.
+        Switching either way pauses what you leave (asked for 2026-12-11): the
+        wall waits, paused where it was, until you play it again."""
         if mode == self.app_mode or mode not in browse.MODES:
             self._sync_mode_controls()
             return
@@ -1788,10 +1923,10 @@ class MainWindow(QMainWindow):
             self.details_panel.setVisible(self.cfg.details_open and not self._panels_hidden_fs)
             self._apply_panel_sizes()
             self._refresh_details()
-            for t in self._browse_paused:
-                if t in c.tiles:
-                    t.set_paused(False)
+            for t in c.tiles:  # also any added from Browse meanwhile
+                t.set_paused(True)
             self._browse_paused = []
+            self._sync_play_button()
             c.setFocus()
         self.cfg.app_mode = mode
         self._save_audio.start()
