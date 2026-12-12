@@ -3386,11 +3386,13 @@ def test_full_menus_for_a_tile_and_a_library_file(app, window, talks, media, mon
     from mosaicplayer import window as window_module
     monkeypatch.setattr(window_module, "reveal_in_explorer", revealed.append)
     monkeypatch.setattr(window, "delete_files", deleted.append)
+    copied = []
+    monkeypatch.setattr(window_module, "_copy", copied.append)  # not your real clipboard
     acts["Show in Explorer\tCtrl+E"].trigger()
     acts["Copy path"].trigger()
     acts["Delete file…\tShift+Del"].trigger()
     assert revealed == [video.entry.path] and deleted == [[video.entry.path]]
-    assert app.clipboard().text() == video.entry.path
+    assert copied == [video.entry.path]
     acts["Next file\tN"].trigger()
     assert _wait(app, lambda: os.path.basename(video.entry.path) == "t1.mp4")
     acts["Previous file\tP"].trigger()
@@ -3668,3 +3670,109 @@ def test_enhance_follows_the_focused_tile_when_asked(app, window, clips):
     c.set_solo(b)
     c.set_solo(None)
     assert a.enhance == "sharp" and b.enhance is None
+
+
+# --- Phase 3: performance and robustness ----------------------------------------
+
+def test_videos_playing_at_once_limit(app, window, talks):
+    """Over "Videos playing at once", new videos wait paused with "Paused (limit)";
+    playing one more is refused with a notice until another is paused."""
+    c = window.canvas
+    said = []
+    c.message.connect(said.append)
+    window.cfg.max_playing = 2
+    window.load([str(talks / f"t{i}.mp4") for i in range(4)])
+    assert _wait(app, lambda: len(c._layout_tiles) == 4)
+    pump(app, 0.3)
+    a, b, d, e = c.tiles
+    assert not a.paused and not b.paused
+    assert d.paused and d.limited and e.paused and e.limited
+    assert len([s for s in said if "At most 2 videos" in s]) == 1  # one notice for the batch
+    d.set_paused(False)
+    assert d.paused and d.limited
+    a.set_paused(True)
+    assert not a.limited
+    d.set_paused(False)
+    assert not d.paused and not d.limited
+    c.set_all_paused(True)
+    assert not any(t.limited for t in c.tiles)
+    c.set_all_paused(False)  # play all: the first two, the rest wait
+    assert [t.paused for t in c.tiles] == [False, False, True, True]
+    window.cfg.max_playing = 0  # Auto: no count
+    e.set_paused(False)
+    assert not e.paused
+
+
+def test_failed_tile_offers_retry_and_remove(app, window, tmp_path, clips):
+    from PySide6.QtTest import QTest
+    c = window.canvas
+    window.resize(1000, 700)
+    bad = tmp_path / "broken.mp4"
+    bad.write_bytes(b"not a video at all" * 100)
+    window.load([str(bad), str(clips / "c0.mp4")])
+    assert _wait(app, lambda: len(c.tiles) == 2 and c.tiles[0].error, timeout=10)
+    tile = c.tiles[0]
+    assert _wait(app, lambda: c.error_buttons(tile))
+    (_, retry), (_, remove) = c.error_buttons(tile)
+    QTest.mouseClick(c, Qt.LeftButton, Qt.NoModifier, retry.center().toPoint())
+    assert _wait(app, lambda: tile.error == "cannot play this file", timeout=10)
+    shutil.copy(clips / "c2.mp4", bad)  # the file is fine now: Retry plays it
+    QTest.mouseClick(c, Qt.LeftButton, Qt.NoModifier, retry.center().toPoint())
+    assert _wait(app, lambda: tile.error is None and tile.frames_drawn > 0, timeout=10)
+    assert c.error_buttons(tile) == []
+    bad.unlink()  # gone: Retry says so
+    tile.error = "cannot play this file"
+    c.retry_tile(tile)
+    assert tile.error == "file not found"
+    c._layout_tiles and pump(app, 0.2)
+    (_, retry), (_, remove) = c.error_buttons(tile)
+    QTest.mouseClick(c, Qt.LeftButton, Qt.NoModifier, remove.center().toPoint())
+    assert tile not in c.tiles and len(c.tiles) == 1
+    window.undo()
+    assert len(c.tiles) == 2  # Remove is undoable like any close
+
+
+def test_hidden_tiles_decode_no_video(app, window, clips):
+    """With "pause the others while focused" off, the hidden tiles keep playing
+    (and are heard) but decode no video; shown again, they do."""
+    c = window.canvas
+    window.cfg.pause_others_when_focused = False
+    window.load([clips / "c0.mp4", clips / "c2.mp4"])
+    assert _wait(app, lambda: len(c._layout_tiles) == 2 and all(t.frames_drawn for t in c.tiles))
+    a, b = c.tiles
+    c.set_solo(a)
+    assert b._video_hidden and not b.paused and not a._video_hidden
+    pump(app, 0.5)
+    frames = b.frames_drawn
+    pump(app, 0.8)
+    assert b.frames_drawn == frames  # nothing rendered while hidden
+    assert b.player["vid"] in (False, "no")
+    c.set_solo(None)
+    assert not b._video_hidden
+    assert _wait(app, lambda: b.frames_drawn > frames + 3)
+    # Minimised (pausing turned off): every playing tile stops decoding video.
+    window.cfg.pause_when_minimized = False
+    window.showMinimized()
+    assert _wait(app, lambda: a._video_hidden and b._video_hidden, timeout=3)
+    window.showNormal()
+    assert _wait(app, lambda: not a._video_hidden and not b._video_hidden, timeout=3)
+
+
+def test_copy_diagnostics(app, window, clips, monkeypatch):
+    import logging
+    from pathlib import Path
+    from mosaicplayer import APP_NAME
+    from mosaicplayer import window as window_module
+    from mosaicplayer.support import log_dir
+    assert log_dir().parts[-2:] == (APP_NAME, "logs")
+    window.load([clips / "c0.mp4"])
+    assert _wait(app, lambda: window.canvas.tiles and window.canvas.tiles[0].frames_drawn)
+    logging.getLogger("mosaicplayer.test").warning("problem with %s", Path.home() / "x.mp4")
+    copied = []
+    monkeypatch.setattr(window_module, "_copy", copied.append)  # not your real clipboard
+    window.copy_diagnostics()
+    text = copied[0]
+    for part in (APP_NAME, "GPU: ", "mpv: ", "c0.mp4: video", "Recent warnings and errors:",
+                 "problem with ~"):
+        assert part in text, part
+    assert str(Path.home()) not in text

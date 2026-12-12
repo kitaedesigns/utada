@@ -83,6 +83,7 @@ class Canvas(QOpenGLWidget):
         self.policy = self._make_policy()
         self.tiles: list[Tile] = []
         self._unchecked: set[Tile] = set()  # joined past FREE_TILES, size not known yet
+        self._limit_note = False  # a "too many playing" notice is on its way
         self.rects: list[Rect] = []
         self._layout_tiles: list[Tile] = []
         self.layout_info: LayoutResult | None = None
@@ -240,14 +241,75 @@ class Canvas(QOpenGLWidget):
         tile.aspect_changed.connect(lambda t=tile: self._on_aspect(t))
         tile.failed.connect(self.update)
         tile.reached_end.connect(lambda t=tile: self._on_reached_end(t))
+        tile.play_gate = self._may_play
+        if not entry.paused and not self._may_play(tile):
+            tile.set_paused(True)  # over the limit of videos playing at once
+            tile.limited = True
         if self.pool is not None:
             self.pool.add(tile)
         else:
             self._unassigned.append(tile)
+            self._make_pool()  # GL is ready but the pool was still to come
         self.tiles.append(tile)
         if len(self.tiles) > FREE_TILES:
             self._unchecked.add(tile)
         return tile
+
+    # --- limits and failures (Phase 3) -------------------------------------------
+
+    def _may_play(self, tile: Tile) -> bool:
+        """May ``tile`` start playing? "Videos playing at once" (0 = Auto: no count;
+        the wall's resolution budget keeps it smooth). Only videos count."""
+        limit = self.cfg.max_playing
+        if not limit or tile.entry.kind != VIDEO:
+            return True
+        playing = sum(1 for t in self.tiles if t is not tile and t.entry.kind == VIDEO
+                      and not t.paused and not t.error)
+        if playing < limit:
+            return True
+        if not self._limit_note:  # one notice for a whole batch
+            self._limit_note = True
+            QTimer.singleShot(0, self._say_limit)
+        return False
+
+    def _say_limit(self):
+        self._limit_note = False
+        n = self.cfg.max_playing
+        self.message.emit(f"At most {n} video{'s' * (n != 1)} play at once (Settings > "
+                          "Playback); the others wait, paused. Pause one to play another.")
+
+    def error_buttons(self, tile: Tile) -> list[tuple[str, QRectF]]:
+        """Retry and Remove on a tile that failed, if it has room for them."""
+        r = self._rect_of(tile)
+        if r is None or not tile.error or r.width() < 190 or r.height() < 100:
+            return []
+        w, h, gap = 80, 28, 10
+        top = r.center().y() + 12
+        left = r.center().x() - w - gap / 2
+        return [("retry", QRectF(left, top, w, h)), ("remove", QRectF(left + w + gap, top, w, h))]
+
+    def retry_tile(self, tile: Tile):
+        """Open a failed tile's file again (it may be back, or readable now)."""
+        if tile not in self.tiles:
+            return
+        if not os.path.isfile(tile.entry.path):
+            tile.error = "file not found"
+            self.message.emit(f"Still not found: {os.path.basename(tile.entry.path)}")
+            self.update()
+            return
+        tile.replace(tile.entry.path)
+        tile.set_paused(False)
+        self.schedule_relayout()
+        self.update()
+
+    def sync_hidden_video(self):
+        """Tiles nobody can see (another one focused, the window minimised or the
+        wall hidden) decode no video while they play; shown again, they do."""
+        win = self.window()
+        gone = not self.isVisible() or (win is not None and win.isMinimized())
+        for t in self.tiles:
+            unseen = gone or (self.solo is not None and t is not self.solo)
+            t.set_video_hidden(unseen and (not t.paused or t._video_hidden))
 
     # --- removing and restoring (plan 2.10) ----------------------------------------
 
@@ -763,6 +825,18 @@ class Canvas(QOpenGLWidget):
                  self.gl_info["version"])
         self._blitter = QOpenGLTextureBlitter()
         self._blitter.create()
+        # Phase 3 startup: the render threads' OpenGL contexts (~0.4 s with the
+        # NVIDIA driver) are made a second after the window is up, or at once
+        # when a tile needs them, so the empty window shows and responds sooner.
+        self._pool_allowed = True
+        if self._unassigned:
+            self._make_pool()
+        else:
+            QTimer.singleShot(1000, self._make_pool)
+
+    def _make_pool(self):
+        if self.pool is not None or not getattr(self, "_pool_allowed", False):
+            return
         self.pool = RenderPool(self.context(), self.cfg.render_threads)
         self.pool.frames_ready.connect(self._on_frames_ready)
         for tile in self._unassigned:
@@ -880,7 +954,7 @@ class Canvas(QOpenGLWidget):
             dpr = self.devicePixelRatioF()
             key = (self.width(), self.height(), dpr, self.cfg.titles, id(hovered),
                    tuple((id(t), r, t.paused, t.audible, t.error, t.title, t.entry.kind,
-                          t.has_audio, t.frames_drawn == 0)
+                          t.has_audio, t.frames_drawn == 0, t.limited)
                          for t, r in zip(self._layout_tiles, self.rects)))
             if key != self._overlay_key:
                 image = QImage(int(self.width() * dpr), int(self.height() * dpr),
@@ -1128,8 +1202,27 @@ class Canvas(QOpenGLWidget):
             if tile.error:
                 p.fillRect(r, QColor(40, 10, 10))
                 p.setPen(QColor(255, 140, 140))
-                p.drawText(r, Qt.AlignCenter | Qt.TextWordWrap, f"{tile.title}\n{tile.error}")
+                buttons = self.error_buttons(tile)
+                text = r if not buttons else QRectF(r.left() + 8, r.top(), r.width() - 16,
+                                                    buttons[0][1].top() - 10 - r.top())
+                p.drawText(text, (Qt.AlignHCenter | Qt.AlignBottom if buttons else Qt.AlignCenter)
+                           | Qt.TextWordWrap, f"{tile.title}\n{tile.error}")
+                for key, box in buttons:
+                    p.setPen(QPen(QColor(255, 140, 140, 160), 1))
+                    p.setBrush(QColor(255, 255, 255, 18) if key == "remove" else QColor(ACCENT))
+                    p.drawRoundedRect(box, 14, 14)
+                    p.setPen(QColor(245, 245, 245))
+                    p.drawText(box, Qt.AlignCenter, "Retry" if key == "retry" else "Remove")
                 continue
+            if tile.limited and tile.paused:
+                label = "Paused (limit)"
+                w = p.fontMetrics().horizontalAdvance(label) + 20
+                box = QRectF(r.center().x() - w / 2, r.center().y() - 13, w, 26)
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(16, 16, 18, 210))
+                p.drawRoundedRect(box, 13, 13)
+                p.setPen(QColor(235, 235, 235))
+                p.drawText(box, Qt.AlignCenter, label)
             if tile.frames_drawn == 0:
                 # Opening (a large GIF can take a moment): say so instead of black.
                 p.setPen(QColor(150, 150, 150))
@@ -1641,6 +1734,14 @@ class Canvas(QOpenGLWidget):
             return
         if tile is None:
             return
+        if event.button() == Qt.LeftButton and tile.error:
+            for key, box in self.error_buttons(tile):
+                if box.contains(pos):
+                    if key == "retry":
+                        self.retry_tile(tile)
+                    else:
+                        self.request_remove([tile])
+                    return
         mods = event.modifiers()
         if event.button() == Qt.LeftButton and mods & (Qt.ControlModifier | Qt.ShiftModifier):
             # Multi-select (plan 2.10): Ctrl+click toggles, Shift+click takes a range.
@@ -1886,6 +1987,7 @@ class Canvas(QOpenGLWidget):
         self._sync_solo_audio()
         # Hidden tiles stop decoding while one video is focused.
         self.resume_after_minimize()
+        self.sync_hidden_video()
         self._relayout_timer.stop()
         self._relayout_now()
 
@@ -2006,6 +2108,7 @@ class Canvas(QOpenGLWidget):
             self._destroy_tile(tile)
         self._forget_from_layout({id(t) for t in self.tiles})
         self.tiles.clear()
+        self._pool_allowed = False
         if self.pool is not None:
             self.pool.stop()
             self.pool = None

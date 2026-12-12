@@ -187,6 +187,8 @@ class Tile(QObject):
         self.created = time.monotonic()
         # A file that is gone (a restored session) shows as an error tile.
         self.error: str | None = None if os.path.isfile(entry.path) else "file not found"
+        if self.error:
+            log.warning("%s: file not found", entry.path)
         self.uses_gpu = False
         self.load_mpx = 0.0
         self._ctx: mpv.MpvRenderContext | None = None
@@ -204,6 +206,11 @@ class Tile(QObject):
         self.enhance: str | None = None  # Enhance preset on this tile (plan 2.16), or off
         self._shaders_on: str | None = None  # the preset whose shaders mpv has now
         self._drawn_scale = 0.0  # how much larger than its source the picture is drawn
+        # Phase 3: the wall's limit on videos playing at once. ``play_gate(tile)``
+        # says whether this one may start; ``limited`` marks one it held back.
+        self.play_gate = None
+        self.limited = False
+        self._video_hidden = False  # not on screen: mpv decodes no video (vid=no)
         self.has_audio: bool | None = None  # None until the file's tracks are known
         self.video_codec: str | None = None  # for the Details panel
         self.audio_codec: str | None = None
@@ -397,6 +404,8 @@ class Tile(QObject):
         reason = getattr(event.data, "reason", None)
         if reason == mpv.MpvEventEndFile.ERROR:
             self.error = "cannot play this file"
+            log.warning("%s: cannot play this file (%s)", self.title,
+                        getattr(event.data, "error", None) or "unknown error")
             self.failed.emit()
 
     # --- decoder assignment (UI thread) -------------------------------------
@@ -490,8 +499,8 @@ class Tile(QObject):
         True if something was drawn, None if the window is drawing from this
         tile right now (try again shortly), False if there was nothing to do.
         """
-        if self._ctx is None:
-            return False
+        if self._ctx is None or self._video_hidden:
+            return False  # hidden: keep the last frame, don't render "no video"
         width, height = self.target.size
         if width < 1 or height < 1:
             return False
@@ -563,6 +572,11 @@ class Tile(QObject):
     def set_paused(self, paused: bool):
         if self.entry.kind == IMAGE:
             return  # a still has nothing to play or pause
+        if not paused and self.play_gate is not None and not self.play_gate(self):
+            paused = True  # over the limit of videos playing at once
+            self.limited = True
+        else:
+            self.limited = False
         if not paused and self._at_end:
             self.seek_to(0)  # stopped at the end ("stop" mode): play again from the start
         self._paused = paused
@@ -571,6 +585,17 @@ class Tile(QObject):
 
     def toggle_pause(self):
         self.set_paused(not self.paused)
+
+    @_while_open
+    def set_video_hidden(self, hidden: bool):
+        """Phase 3: a tile that can't be seen (another one focused, the window
+        minimised) but keeps playing decodes no video; its sound goes on."""
+        if hidden == self._video_hidden or self.entry.kind != VIDEO or self.error:
+            return
+        self._video_hidden = hidden
+        self.player["vid"] = "no" if hidden else "auto"
+        if not hidden:
+            self._on_render_update()
 
     def _effective_volume(self) -> float:
         master = self.master.volume if self.master is not None else 1.0

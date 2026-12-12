@@ -57,6 +57,7 @@ RANGES = {
     "library_tree_width": (150, 600),
     "details_width": (240, 400),
     "enhance_max_tiles": (1, 16),
+    "max_playing": (0, 16),
     "library_thumb": (72, 360),
     "browse_thumb": (72, 360),
     "thumb_cache_mb": (64, 20000),
@@ -224,6 +225,9 @@ class Config:
     enhance_preset: str = "off"  # E on a tile while off switches to standard
     enhance_auto_focus: bool = False  # the focused tile is enhanced by itself
     enhance_max_tiles: int = 2
+    # Phase 3: videos playing at once; 0 = Auto (no count: the wall's
+    # resolution budget, measured on an RTX 5070 Ti, already keeps it smooth).
+    max_playing: int = 0
     library_roots: list = field(default_factory=list)
     library_pinned: list = field(default_factory=list)
     library_folder: str = ""

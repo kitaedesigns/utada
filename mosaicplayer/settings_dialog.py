@@ -88,6 +88,11 @@ class SettingsDialog(QDialog):
                                    checked=c.recursive_folders)
         self.one_at_a_time = QCheckBox("Open one file at a time (a new file replaces the "
                                        "current one)", checked=c.one_at_a_time)
+        self.max_playing = QSpinBox(minimum=0, maximum=16, value=c.max_playing)
+        self.max_playing.setSpecialValueText("Auto")
+        self.max_playing.setToolTip("Auto: every video on the wall plays (the wall only takes "
+                                    "as many as the graphics card can play). A number: the "
+                                    "rest wait, paused, with \"Paused (limit)\".")
         self.pause_others = QCheckBox("Pause the other videos while one is focused",
                                       checked=c.pause_others_when_focused)
         self.solo_audio = QCheckBox("Solo audio: only the tile under the mouse (or the "
@@ -111,6 +116,7 @@ class SettingsDialog(QDialog):
         form.addRow(self.recursive)
         form.addRow(self.one_at_a_time)
         form.addRow(self.pause_others)
+        form.addRow("Videos playing at once", self.max_playing)
         form.addRow(self.solo_audio)
         tabs.addTab(_page(form), "Playback")
 
@@ -293,6 +299,7 @@ class SettingsDialog(QDialog):
                             (self.threshold, int(d.auto_threshold_mpx)),
                             (self.render_threads, d.render_threads),
                             (self.enhance_max, d.enhance_max_tiles),
+                            (self.max_playing, d.max_playing),
                             (self.hide_cursor, d.hide_cursor_ms),
                             (self.recent_limit, d.recent_limit),
                             (self.cache_cap, d.thumb_cache_mb),
@@ -344,6 +351,7 @@ class SettingsDialog(QDialog):
             recursive_folders=self.recursive.isChecked(),
             one_at_a_time=self.one_at_a_time.isChecked(),
             pause_others_when_focused=self.pause_others.isChecked(),
+            max_playing=self.max_playing.value(),
             solo_audio=self.solo_audio.isChecked(),
             decoder_mode=self.decoder_mode.currentData(),
             hwdec_api=self.hwdec_api.currentData(),

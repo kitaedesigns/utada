@@ -581,6 +581,7 @@ class MainWindow(QMainWindow):
         m = self.help_menu = bar.addMenu("&Help")
         self._act(m, "Keyboard and mouse", self.show_help, ["F1", "?", "Shift+?"])
         self._act(m, "Open log folder", self.open_log_folder)
+        self._act(m, "Copy diagnostics", self.copy_diagnostics)
         self._act(m, f"About {APP_NAME}", self.show_about)
 
     def _fill_recent(self):
@@ -2492,6 +2493,7 @@ class MainWindow(QMainWindow):
 
     def _sync_play_button(self):
         c = self.canvas
+        c.sync_hidden_video()  # every 250 ms: cheap, and catches every way a tile plays
         self.footer.set_playing(bool(c.tiles) and not c.all_paused())
 
     def _master_step(self, step: float):
@@ -2562,6 +2564,13 @@ class MainWindow(QMainWindow):
         folder = log_dir()
         folder.mkdir(parents=True, exist_ok=True)
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+
+    def copy_diagnostics(self):
+        """Help > Copy diagnostics: GPU, driver, versions, the wall and recent
+        errors, for a bug report (your home folder shows as ~)."""
+        from .support import diagnostics
+        _copy(diagnostics(self.canvas, self.cfg))
+        self.toast("Diagnostics copied to the clipboard")
 
     def show_about(self):
         QMessageBox.about(
