@@ -66,6 +66,8 @@ TIPS = {
     "close": "Close this tile (Del)",
     "zoom": "Reset zoom and pan (0)",
     "grip": "Drag to move this tile (right-click for more)",
+    "handle": "Drag the file: onto a folder in the library to move it there "
+              "(Ctrl: copy), into Explorer to copy it, or onto another tile to swap",
     "move": "Move or copy the file to a folder",
 }
 CHIP_PAD = 9.0  # text padding inside a destination chip (plan 2.11)
@@ -81,9 +83,10 @@ _DROP_ORDER = ("times", "zoom", "grip", "mute", "prevnext")
 @dataclass
 class Bars:
     """Where everything is, in the canvas's logical pixels. Since 2.14 there is
-    one small pill over the bottom centre of the picture (``bottom``); ``top``,
-    ``title`` and ``chips`` stay empty (close, focus, the end mode and moving
-    the file live in the right-click menu)."""
+    one small pill over the bottom centre of the picture (``bottom``) and a round
+    drag handle in its top-left corner (``top``, control "handle": drag the file
+    out); ``title`` and ``chips`` stay empty (close, focus, the end mode and
+    moving the file live in the right-click menu)."""
     top: QRectF | None
     bottom: QRectF | None
     controls: dict  # name -> QRectF (grip, play, prev, next, seek, mute, zoom)
@@ -182,7 +185,11 @@ def layout_bars(picture: QRectF, kind: str, time_w: float = 34.0,
             right -= time_w + GAP
             times = (elapsed, total)
         controls["seek"] = QRectF(x, y, max(right - x, SEEK_MIN), BTN)
-    return Bars(None, pill, controls, None, times)
+    top = None
+    if r.height() >= 2 * BAR_H + 3 * INSET and r.width() >= BAR_H + 2 * INSET:
+        top = QRectF(r.left() + INSET, r.top() + INSET, BAR_H, BAR_H)
+        controls["handle"] = top
+    return Bars(top, pill, controls, None, times)
 
 
 def seek_fraction(bars: Bars, x: float) -> float:
@@ -234,6 +241,8 @@ def paint_bars(p: QPainter, bars: Bars, tile, opacity: float, hot: str | None,
         for dx in (-2.5, 2.5):
             for dy in (-5.0, 0.0, 5.0):
                 p.drawEllipse(QPointF(g.x() + dx, g.y() + dy), 1.3, 1.3)
+    if "handle" in c:
+        _drag_icon(p, c["handle"], TEXT if hot == "handle" else MUTED)
     if "play" in c:
         _icon(p, "play" if tile.paused else "pause", c["play"])
     if "prev" in c:
@@ -321,6 +330,22 @@ def _slider(p: QPainter, r: QRectF, fraction: float, fill: QColor, thick=False):
     p.drawRoundedRect(track, h / 2, h / 2)
     p.setBrush(fill)
     p.drawRoundedRect(QRectF(track.left(), track.top(), track.width() * fraction, h), h / 2, h / 2)
+
+
+def _drag_icon(p: QPainter, box: QRectF, color: QColor):
+    """Four arrows out from the middle: "pick this up"."""
+    p.save()
+    p.setPen(QPen(color, 1.5, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    p.setBrush(Qt.NoBrush)
+    c = box.center()
+    a, h = 7.0, 2.6  # arm length, arrowhead size
+    for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+        tip = QPointF(c.x() + dx * a, c.y() + dy * a)
+        p.drawLine(c, tip)
+        back = QPointF(tip.x() - dx * h, tip.y() - dy * h)
+        side = QPointF(dy * h, dx * h)
+        p.drawPolyline([back + side, tip, back - side])
+    p.restore()
 
 
 def _icon(p: QPainter, name: str, box: QRectF):

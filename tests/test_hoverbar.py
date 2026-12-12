@@ -14,12 +14,18 @@ def names(bars):
 
 def test_controls_per_kind():
     video = hoverbar.layout_bars(BIG, "video")
-    assert names(video) == {"grip", "play", "seek", "mute"}
-    assert video.times is not None and video.top is None and video.title is None
+    assert names(video) == {"handle", "grip", "play", "seek", "mute"}
+    assert video.times is not None and video.title is None
+    # The drag handle: a round button in the picture's top-left corner.
+    h = video.controls["handle"]
+    assert video.top == h and h.topLeft() == QPointF(hoverbar.INSET, hoverbar.INSET)
     gif = hoverbar.layout_bars(BIG, "gif")
-    assert names(gif) == {"grip", "play", "prev", "next"}
+    assert names(gif) == {"handle", "grip", "play", "prev", "next"}
     image = hoverbar.layout_bars(BIG, "image")
-    assert names(image) == {"grip", "prev", "next"}
+    assert names(image) == {"handle", "grip", "prev", "next"}
+    # Too short for both: the pill stays, the handle goes.
+    low = hoverbar.layout_bars(QRectF(0, 0, 640, 80), "video")
+    assert "handle" not in names(low) and low.top is None
     assert "zoom" in names(hoverbar.layout_bars(BIG, "video", zoomed=True))
 
 
@@ -32,7 +38,8 @@ def test_one_small_pill_at_the_bottom_centre():
             assert rect.contains(pill) and abs(pill.center().x() - rect.center().x()) < 1e-6
             assert pill.bottom() == rect.bottom() - hoverbar.INSET
             assert pill.width() <= hoverbar.PILL_MAX + 1e-6
-            rects = list(bars.controls.items())
+            rects = [(n, r) for n, r in bars.controls.items() if n != "handle"]
+            assert rect.contains(bars.controls["handle"])
             for i, (a, ra) in enumerate(rects):
                 assert pill.contains(ra), (kind, width, a)
                 for b, rb in rects[i + 1:]:

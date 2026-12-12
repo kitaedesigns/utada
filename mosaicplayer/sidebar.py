@@ -86,6 +86,7 @@ class FileListModel(QAbstractTableModel):
     sort_requested = Signal(str, bool)  # field, descending (a header was clicked)
     reorder_requested = Signal(list, object)  # playlist item ids, before this item (None: end)
     files_dropped = Signal(list)  # files dragged in from outside (a manual playlist adds them)
+    move_to_folder = Signal(list, str, bool)  # files dropped on a folder: paths, folder, copy
 
     def __init__(self, service: ThumbService, parent=None):
         super().__init__(parent)
@@ -366,7 +367,10 @@ class FileListModel(QAbstractTableModel):
         if not index.isValid():
             return Qt.ItemIsDropEnabled if self.accepts_drops else Qt.NoItemFlags
         flags = Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsDragEnabled
-        return flags | Qt.ItemIsDropEnabled if self.accepts_drops else flags
+        item = self.item(index.row())
+        if self.accepts_drops or (item is not None and item.kind == FOLDER):
+            flags |= Qt.ItemIsDropEnabled  # files dropped on a folder move into it
+        return flags
 
     def mimeTypes(self):
         return ["text/uri-list", ITEMS_MIME]
@@ -391,7 +395,25 @@ class FileListModel(QAbstractTableModel):
     def supportedDropActions(self):
         return Qt.CopyAction | Qt.MoveAction
 
+    def _drop_folder(self, data, row, parent) -> str | None:
+        """The folder a drop lands on, if it is one and the drop holds files."""
+        target = parent.row() if parent.isValid() else row
+        item = self.item(target) if target >= 0 else None
+        if item is None or item.kind != FOLDER or not data.hasUrls():
+            return None
+        return item.path
+
+    def _files_for(self, data, folder: str) -> list[str]:
+        """The dropped files that can move into ``folder`` (not already there)."""
+        key = os.path.normcase(os.path.abspath(folder))
+        return [p for p in (u.toLocalFile() for u in data.urls() if u.isLocalFile())
+                if os.path.isfile(p)
+                and os.path.normcase(os.path.dirname(os.path.abspath(p))) != key]
+
     def canDropMimeData(self, data, action, row, column, parent):
+        folder = self._drop_folder(data, row, parent)
+        if folder is not None:
+            return bool(self._files_for(data, folder))
         if not self.accepts_drops:
             return False
         if data.hasFormat(ITEMS_MIME):
@@ -403,6 +425,12 @@ class FileListModel(QAbstractTableModel):
         Returns False: the playlist changes in the database, then the view lists it."""
         if not self.canDropMimeData(data, action, row, column, parent):
             return False
+        folder = self._drop_folder(data, row, parent)
+        if folder is not None:
+            # Ctrl held while dropping: copy instead of move (as in Explorer).
+            copy = bool(QApplication.keyboardModifiers() & Qt.ControlModifier)
+            self.move_to_folder.emit(self._files_for(data, folder), folder, copy)
+            return False  # the files move on disk; the library relists by itself
         if data.hasFormat(ITEMS_MIME):
             ids = [int(x) for x in bytes(data.data(ITEMS_MIME)).decode().split(",") if x]
             target = parent.row() if parent.isValid() else row
@@ -654,7 +682,7 @@ class _Lister(QObject):
     """Lists folders and subfolders on worker threads; stale answers are dropped."""
 
     listed = Signal(int, object, bool)  # generation, items, complete
-    children = Signal(str, object)  # folder, [subfolders that hold media]
+    children = Signal(str, object)  # folder, [its subfolders]
     watched = Signal(int, object)  # generation, folders to watch
 
     def __init__(self, parent=None):
@@ -704,8 +732,9 @@ class _Lister(QObject):
 
     def subfolders(self, folder: str):
         def work():
-            shown = [d for d in library.subfolders(folder) if library.has_media(d)]
-            self.children.emit(folder, shown)
+            # Every subfolder, like a directory (also empty ones: files can be
+            # dragged into them).
+            self.children.emit(folder, library.subfolders(folder))
         self._pool.submit(_logged(work))
 
     def shutdown(self):
@@ -850,8 +879,11 @@ class _Tree(QTreeWidget):
     def _target(self, event):
         item = self.itemAt(event.position().toPoint())
         location = item.data(0, ROLE_PATH) if item is not None else None
-        if _ref(location) is None:
+        if not location:
             return None
+        if _ref(location) is None:
+            # A folder: dropped files move into it (Ctrl: copy).
+            return location if location != RECENT and os.path.isdir(location) else None
         if location.startswith(PLAYLIST) and item.data(0, ROLE_KIND) != MANUAL:
             return None  # a smart playlist follows its rule
         return location
@@ -960,6 +992,7 @@ class Sidebar(QWidget):
     remove_from_wall_requested = Signal(str)  # the dot on a file that is in a tile
     delete_requested = Signal(list)  # send to the Recycle Bin (only if turned on)
     send_requested = Signal(list, int, bool)  # paths, destination index, copy (plan 2.11)
+    move_to_folder_requested = Signal(list, str, bool)  # files dropped on a folder
     manage_destinations_requested = Signal()
     current_changed = Signal(object)  # the FileItem now current (None: none), for Browse
 
@@ -974,6 +1007,7 @@ class Sidebar(QWidget):
         self.model.sort_requested.connect(self._header_sort)
         self.model.reorder_requested.connect(self._reorder)
         self.model.files_dropped.connect(self._files_into_playlist)
+        self.model.move_to_folder.connect(self.move_to_folder_requested)
         self.lister = _Lister(self)
         self.lister.listed.connect(self._on_listed)
         self.lister.children.connect(self._on_children)
@@ -1318,9 +1352,9 @@ class Sidebar(QWidget):
                                       and not self.search.text().strip()
                                       and self._tag_keys is None)
         for view in (self.grid, self.table):
-            view.setDragDropMode(QAbstractItemView.DragDrop if manual
-                                 else QAbstractItemView.DragOnly)
-            view.setDropIndicatorShown(manual)
+            # Drops land on folders (move the files there) or in a manual playlist.
+            view.setDragDropMode(QAbstractItemView.DragDrop)
+            view.setDropIndicatorShown(True)
         self.model.configure(field, desc, self.cfg.library_kind, self.search.text(), since,
                              self._tag_keys)
 
@@ -1603,7 +1637,7 @@ class Sidebar(QWidget):
         self.lister.subfolders(path)
 
     def _on_children(self, folder: str, children: list[str]):
-        if folder == self.location and not self.cfg.library_subfolders:
+        if folder == self.location:
             self.model.set_folders(children)
         for item in self._items_for(folder):
             item.takeChildren()
@@ -1672,7 +1706,7 @@ class Sidebar(QWidget):
         if not keep:
             self.model.folders = []
         self._listing_gen = self.lister.list(folders, recursive)
-        if self.location != RECENT and not recursive:
+        if self.location != RECENT:
             self.lister.subfolders(self.location)  # shown first in the grid
 
     def _on_listed(self, gen: int, items, complete: bool):
@@ -1832,6 +1866,14 @@ class Sidebar(QWidget):
         menu.exec(self.tag_button.mapToGlobal(self.tag_button.rect().bottomLeft()))
 
     def _tree_drop(self, location: str, paths: list[str]):
+        if _ref(location) is None:  # a folder
+            key = os.path.normcase(os.path.abspath(location))
+            paths = [p for p in paths if os.path.isfile(p)
+                     and os.path.normcase(os.path.dirname(os.path.abspath(p))) != key]
+            if paths:
+                copy = bool(QApplication.keyboardModifiers() & Qt.ControlModifier)
+                self.move_to_folder_requested.emit(paths, location, copy)
+            return
         if self.tagging is None:
             return
         kind, ident = _ref(location)

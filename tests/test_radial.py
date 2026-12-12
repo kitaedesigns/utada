@@ -67,3 +67,14 @@ def test_losslesscut_is_found_where_it_was_chosen_or_installed(tmp_path, monkeyp
     assert losslesscut.find(str(tmp_path / "gone.exe")) == str(exe)
     monkeypatch.setattr(losslesscut, "candidates", lambda: [])
     assert losslesscut.find("") == ""
+
+
+def test_many_items_widen_the_ring_so_bubbles_never_touch(ring):
+    six = ring.items
+    ring.items = [radial.Item(f"k{i}", f"Item {i}") for i in range(11)]
+    assert ring.ring > radial.RING and ring.outer > radial.OUTER
+    a, b = ring.item_center(0), ring.item_center(1)
+    assert math.hypot(a.x() - b.x(), a.y() - b.y()) >= 2 * radial.BUBBLE
+    assert ring.index_at(ring.item_center(10)) == 10
+    ring.items = six
+    assert ring.ring == radial.RING  # six fit at the usual size

@@ -2,6 +2,30 @@
 
 ## Status: 2.14 done (2026-12-11). Next: 2.15 (context menus and drag to wall).
 
+## After 2.14 part 2: your follow-ups, 2026-12-11
+- **Delete button** in the right-click ring (tiles and library files, last of the file actions, in red), in Browse mode's preview and in the Details panel. While "Enable delete-from-disk commands" is off, the button asks to turn it on first instead of being greyed out; then the usual confirmation (Recycle Bin only, Cancel by default). The ring now widens when it holds more than 10 items, so the bubbles never overlap.
+- **Every subfolder shows in the library** (grid and list), empty ones too, and also with "Include subfolders" on. Before, only folders holding media showed.
+- **Drag files onto a folder in the library to move them there** (Ctrl while dropping: copy). It uses the same safe move as Send to: nothing is overwritten, tiles let go of the file first, and Ctrl+Z puts it back. Dropping a file on the folder it is already in does nothing.
+- **Drag a video out by its handle:** pointing at a tile shows a round handle in the picture's top-left corner. Dragging it picks up the file: onto a folder in the library (grid, list or Places) it moves there (Ctrl: copy; undoable); into Explorer it is copied (the app offers only Copy to other programs, so Explorer can never take a file away from a playing tile); onto another tile it swaps them. Places folders now take dropped files too.
+- **The wall holds 12 tiles** (was 8). Measured on this PC (RTX 5070 Ti, NVIDIA decoding, 60 s each): 12 × 1080p60 HEVC plays at 60.0 fps on every tile (7.3 GB); **12 × 4K30 HEVC does not keep up: 6.5-10.2 fps per tile** (15.1 GB, against 28.5-28.8 fps and 10.3 GB for 8 × 4K). Twelve 4K videos seem to fill the graphics memory. Not measured yet: mixed walls (a few 4K among 1080p).
+- **The mouse wheel zooms** the video under the mouse, toward the cursor, and the wall stays put (Ctrl+wheel and a touchpad pinch do the same). Making a video bigger or smaller on the wall moved to Alt+wheel (and Alt+ / Alt−, as before).
+- **Library to player:** dragging a library file onto the wall adds it (as before; checked again with the new folder drops); in Browse mode, dropping it on the preview plays it there.
+
+| Check | Result |
+|---|---|
+| Delete in the ring, Details panel and Browse; asks to turn deleting on when it is off | Pass (GUI test, screenshot) |
+| Ring widens past 10 items (bubbles never touch) | Pass (unit test, screenshot) |
+| Every subfolder shows (empty ones too, also with "Include subfolders") | Pass (GUI test, screenshot) |
+| Files dropped on a library folder or a Places folder move there; Ctrl+Z puts them back | Pass (GUI test) |
+| Tile handle: starts a file drag; onto a tile swaps; onto a folder moves | Pass (GUI test; the OS drag loop itself is replaced in the test, it follows the real mouse) |
+| Wall holds 12 | Pass (GUI test) |
+| Wheel zooms in place, wall unchanged; Alt+wheel resizes | Pass (GUI test) |
+| Library file dropped on Browse's preview plays there; on the wall it is added | Pass (GUI test) |
+| 12 × 1080p60 HEVC | 60.0 fps every tile, 7.3 GB |
+| 12 × 4K30 HEVC | **Fail: 6.5-10.2 fps per tile**, 15.1 GB |
+| App suite | Pass: 112 passed in 8:18, guard 0/0 |
+| Unit tests | Pass: 206 passed, 2 skipped, 1 xfailed, 1 xpassed |
+
 ## Phase 2.14, part 2: the Details panel and collapsible panels, done 2026-12-11
 - **Details panel** on the right (`details.py`), top to bottom: a still preview, the file's name and facts (resolution, duration, size, date modified, format and codec, frame rate, audio, decode path, location); Remove from wall / Add to wall (`Del` / `Enter`), Delete file (`Shift+Del`), Show in Explorer (`Ctrl+E`); Send to with a Move/Copy switch, a line naming the file, your folders with their `Ctrl+N` (or `Ctrl+Shift+N`) keys, "Pin a folder…" and "After moving, show the next file"; a hotkey list; the last 5 moves.
 - **Which file is current:** the hovered tile ("Hovered tile"); when the mouse leaves the wall, that tile stays ("Last viewed tile"); a file picked in the library ("Selected in the library"). A right-click on a tile or a library file makes it current too. The panel follows the hover through a signal, so it changes on the same event, not on a timer.
@@ -11,7 +35,7 @@
 
 Decisions (say if you want them otherwise):
 - The Details panel starts **closed**, so the wall keeps its width; `Ctrl+I` or the footer button opens it, and it stays as you leave it.
-- **Delete has no undo.** It goes to the Recycle Bin after the confirmation (name, path, size; Cancel is the default). Ctrl+Z can't bring it back, and the dialog says to restore it from the Recycle Bin in Explorer. I didn't build an in-app restore.
+- **Delete has no undo** (still true after the follow-up below). It goes to the Recycle Bin after the confirmation (name, path, size; Cancel is the default). Ctrl+Z can't bring it back, and the dialog says to restore it from the Recycle Bin in Explorer. I didn't build an in-app restore.
 - **Library width** stays 180-1200 px instead of the plan's 240-480, because the library now holds the folder tree as well as the files.
 - **No slide animation** when a panel opens or closes: it is instant, which also avoids any risk of video stutter while the splitter resizes.
 - The preview in the panel is the library's still thumbnail, not a second player: a second decoder per hover would cost GPU time on a full wall.

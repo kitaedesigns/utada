@@ -14,9 +14,10 @@ import threading
 import time
 from dataclasses import dataclass, replace
 
-from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import (QColor, QCursor, QFont, QFontMetricsF, QImage, QOpenGLContext,
-                           QPainter, QPen)
+from PySide6.QtCore import (QEvent, QMimeData, QPoint, QPointF, QRect, QRectF, Qt, QTimer,
+                            QUrl, Signal)
+from PySide6.QtGui import (QColor, QCursor, QDrag, QFont, QFontMetricsF, QImage,
+                           QOpenGLContext, QPainter, QPen, QPixmap)
 from PySide6.QtOpenGL import QOpenGLTextureBlitter
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import QApplication, QToolTip
@@ -43,6 +44,7 @@ LAYOUT_CACHE_SIZE = 32
 SIZE_STEPS = (0.35, 0.5, 0.71, 1.0, 1.41, 2.0, 2.83, 4.0)  # tile area multipliers (√2 apart)
 SIZE_WAIT_S = 2.0  # how long new videos may hold the layout while reporting their size
 DRAG_THRESHOLD_PX = 12  # Alt+drag to swap tiles
+TILE_MIME = "application/x-diva-tile"  # a tile's file dragged by its handle
 @dataclass
 class TileState:
     """A closed tile, enough to bring it back (plan 2.10 undo)."""
@@ -57,7 +59,7 @@ class TileState:
 
 ZOOM_MEMORY_LIMIT = 2000  # files whose zoom is remembered (oldest forgotten first)
 ZOOM_BADGE_S = 1.5  # the "250%" badge stays this long after a change
-MAX_TILES = 8  # the wall never holds more (6 decided 2026-11-20; 8 asked for 2026-12-11)
+MAX_TILES = 12  # the wall never holds more (6 decided 2026-11-20; 8, then 12, asked for 2026-12-11)
 ACCENT = QColor(76, 141, 255)  # the plan's single blue accent (#4C8DFF)
 
 
@@ -78,6 +80,7 @@ class Canvas(QOpenGLWidget):
         self.layout_info: LayoutResult | None = None
         self.solo: Tile | None = None
         self.hovered: Tile | None = None
+        self.dragging_tile: Tile | None = None  # its file is being dragged (the handle)
         self.last_hovered: Tile | None = None  # stays when the mouse leaves the wall
         self.show_hud = False
         self._seed = 0
@@ -1333,6 +1336,13 @@ class Canvas(QOpenGLWidget):
             self._press_on_title = True
             self.setCursor(Qt.ClosedHandCursor)
             return
+        if name == "handle":
+            # Drag the file out (a folder in the library, Explorer, another tile).
+            self._press = (pos, tile)
+            self._dragging = False
+            self._press_mode = "file"
+            self.setCursor(Qt.OpenHandCursor)
+            return
         if name == "play":
             tile.toggle_pause()
         elif name in ("prev", "next"):
@@ -1367,6 +1377,42 @@ class Canvas(QOpenGLWidget):
             self.send_handler(self._send_targets(tile), int(name[4:]), copy)
             return
         self.show_bar(tile)
+        self.update()
+
+    def _start_file_drag(self):
+        """The handle was dragged: a real file drag (as from Explorer). The
+        library moves it into the folder it lands on; Explorer copies it; the
+        wall swaps it with the tile it lands on (TILE_MIME)."""
+        _, tile = self._press
+        self._press = None
+        self._press_mode = "none"
+        self._dragging = False
+        self.unsetCursor()
+        path = tile.entry.path
+        if "://" in path or not os.path.isfile(path):
+            return
+        data = QMimeData()
+        data.setUrls([QUrl.fromLocalFile(path)])
+        data.setData(TILE_MIME, str(id(tile)).encode())
+        drag = QDrag(self)
+        drag.setMimeData(data)
+        r = self._rect_of(tile)
+        if r is not None:
+            shot = self.grabFramebuffer().copy(QRect(
+                int(r.left() * self.devicePixelRatioF()), int(r.top() * self.devicePixelRatioF()),
+                int(r.width() * self.devicePixelRatioF()),
+                int(r.height() * self.devicePixelRatioF())))
+            if not shot.isNull():
+                pix = QPixmap.fromImage(shot.scaledToWidth(160, Qt.SmoothTransformation))
+                drag.setPixmap(pix)
+                drag.setHotSpot(QPoint(pix.width() // 2, pix.height() // 2))
+        self.dragging_tile = tile
+        try:
+            # Copy only: Explorer must never take the file away from a playing
+            # tile; the library decides to move by itself (safely, undoably).
+            drag.exec(Qt.CopyAction, Qt.CopyAction)
+        finally:
+            self.dragging_tile = None
         self.update()
 
     def _send_targets(self, tile: Tile) -> list[Tile]:
@@ -1409,13 +1455,16 @@ class Canvas(QOpenGLWidget):
             self.update()
             return
         if self._press and not self._dragging:
-            limit = (DRAG_THRESHOLD_PX if self._press_mode == "swap"
+            limit = (DRAG_THRESHOLD_PX if self._press_mode in ("swap", "file")
                      else zoommath.CLICK_SLOP_PX)
             if (pos - self._press[0]).manhattanLength() > limit:
                 self._dragging = True
                 QToolTip.hideText()
                 if self._press_mode == "scrub":
                     self._start_scrub(self._press[1], self._press[0].x())
+        if self._dragging and self._press_mode == "file":
+            self._start_file_drag()
+            return
         if self._dragging:
             if self._press_mode == "swap":
                 self.setCursor(Qt.ClosedHandCursor)
@@ -1593,11 +1642,11 @@ class Canvas(QOpenGLWidget):
             self.set_solo(None if self.solo else tile)
 
     def wheelEvent(self, event):
-        """The wheel makes the tile under the mouse bigger or smaller on the wall
-        (the others move around it; the whole picture always shows). Ctrl+wheel
-        magnifies inside the tile toward the cursor (plan 2.9); a sideways swipe
-        scrubs. Over the hover bars the wheel works the control under it (volume,
-        seek). Shift+wheel seeks.
+        """The wheel (or Ctrl+wheel, a touchpad pinch) zooms the tile under the
+        mouse toward the cursor (plan 2.9); the wall itself never moves. Alt+wheel
+        makes the tile bigger or smaller on the wall. A sideways swipe scrubs.
+        Over the hover bars the wheel works the control under it (volume, seek).
+        Shift+wheel seeks.
         """
         pos = event.position()
         tile = self._tile_under(pos)
@@ -1616,14 +1665,14 @@ class Canvas(QOpenGLWidget):
         elif dx and abs(dx) > abs(dy) and not mods & Qt.AltModifier:
             self._wheel_scrub(tile, event)
             return
-        elif mods & Qt.ControlModifier:
+        elif not mods & Qt.AltModifier:
             # Smooth: touchpads and fine wheels magnify a little per event.
             if dy:
                 tile.zoom_at(dy / 120 * zoommath.WHEEL_STEP, *self._fractions(tile, pos))
                 self._zoom_changed(tile)
             return
         else:
-            action = "size"  # plain wheel (and Alt+wheel, as before)
+            action = "size"  # Alt+wheel: the tile's size on the wall
         self.show_bar(tile)
         # Touchpads and high-resolution wheels send many small deltas per notch
         # (often 15 of the usual 120); act once per full notch, not per event.

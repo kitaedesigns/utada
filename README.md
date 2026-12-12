@@ -27,21 +27,26 @@ or at 60 fps.
 
 ## Features
 
-- **Up to 8 videos at once, smooth.** Every video decodes on the graphics card.
+- **Up to 12 videos at once, smooth.** Every video decodes on the graphics card.
   New videos start playing with sound; one button in the footer pauses or plays
   them all, next to the master volume.
 - **Automatic puzzle layout.** Vertical (phone) and horizontal videos fit
   together with almost no gaps. Choose equal sizes, balanced, or fill every
   pixel, or switch to rows, columns or a classic grid.
-- **Make any video bigger or smaller** with the mouse wheel. The others move
-  around it.
+- **Zoom into any video** with the mouse wheel, toward where you point; the
+  wall stays put. Alt+wheel makes a video bigger or smaller on the wall.
+- **Drag a video out by the handle in its top-left corner:** onto a folder in
+  the library to move the file there, into Explorer to copy it, or onto
+  another tile to swap.
 - **Drag a video by its grip to swap it with another, double-click to focus** one
   video full screen, then come back to the exact same arrangement. The
   controls are one small bar at the bottom of the picture.
 - **Right-click ring:** move the file to one of your folders, tag it, rotate or
-  flip it, or open it in LosslessCut. "More" in the middle has every option.
-- **A library like a file browser:** folders show first in the grid
-  (double-click to open one); a thumbnail's type and length show when you
+  flip it, open it in LosslessCut, or delete it (to the Recycle Bin, always
+  asking first). "More" in the middle has every option.
+- **A library like a file browser:** every subfolder shows first in the grid
+  and the list (double-click to open one; drag files onto a folder to move
+  them there, Ctrl+drag to copy, Ctrl+Z to undo); a thumbnail's type and length show when you
   point at it. The wall starts empty each time you open the app (Settings can
   reopen the last videos instead).
 - **Details panel** (Ctrl+I, the footer's right button, or the small tab on the
@@ -112,8 +117,8 @@ Prefer to run it from source? See the [technical notes](docs/TECHNICAL.md).
 ## How to use
 
 1. Drag videos or a whole folder onto the window (or press **Ctrl+O**).
-2. Point at a video and turn the mouse wheel to make it bigger or smaller;
-   Ctrl+wheel zooms in where you point, and the middle button moves around.
+2. Point at a video and turn the mouse wheel to zoom in where you point; the
+   middle button moves around. Alt+wheel makes the video bigger or smaller.
    Drag left or right to scrub.
 3. Press **Alt+1–5** to switch layouts. Alt+drag a video onto another to swap them.
 4. Sort files into folders: set up destinations in **Edit > Move to > Manage
@@ -135,8 +140,7 @@ in the middle of the ring) for all options.
 | | |
 |---|---|
 | Click / double-click | pause one video / show it full screen |
-| Mouse wheel | make the video bigger or smaller (the others move around it) |
-| Ctrl+wheel, +, − | zoom in or out where the mouse points |
+| Mouse wheel, Ctrl+wheel, +, − | zoom in or out where the mouse points (the wall stays put) |
 | Middle-drag, Shift+arrows | move around a zoomed video |
 | 0 or Z, 1 | back to fit, 100 % (one video pixel per screen pixel) |
 | Drag a video left or right | scrub forward or back (a sideways touchpad swipe too) |
@@ -145,7 +149,7 @@ in the middle of the ring) for all options.
 | Right-click, Shift+right-click | the ring (move, tags, rotate, flip, LosslessCut, close), the full menu |
 | Ctrl+Shift+E, the switch at the top | Playback (the wall) or Browse (big thumbnails, preview on the right) |
 | Ctrl+I, Ctrl+E | details panel on/off, show the current file in Explorer |
-| Alt++, Alt+−, Alt+0, Alt+wheel | bigger, smaller, normal size (puzzle layouts) |
+| Alt++, Alt+−, Alt+0, Alt+wheel | make the video bigger, smaller, normal size on the wall (the others move around it) |
 | Space, M, ↑ ↓ | pause, mute, volume of the current tile |
 | Shift+Space (or the round button in the footer), Shift+M | pause or play all, mute all |
 | Ctrl+↑ ↓, Ctrl+M, Ctrl+Shift+M | master volume, master mute, hear only the current tile |

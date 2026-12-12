@@ -110,6 +110,7 @@ class PreviewPane(QWidget):
 
     add_requested = Signal(list)
     cut_requested = Signal(str)
+    delete_requested = Signal(list)
 
     def __init__(self, config, parent=None):
         super().__init__(parent)
@@ -135,10 +136,15 @@ class PreviewPane(QWidget):
         self.cut_button = QPushButton(theme.icon("scissors", theme.TEXT), "LosslessCut")
         self.cut_button.setToolTip("Open this file in LosslessCut")
         self.cut_button.clicked.connect(lambda: self.path and self.cut_requested.emit(self.path))
+        self.delete_button = QPushButton(theme.icon("trash", theme.DANGER), "Delete")
+        self.delete_button.setToolTip("Send this file to the Recycle Bin (asks first)")
+        self.delete_button.clicked.connect(
+            lambda: self.path and self.delete_requested.emit([self.path]))
         buttons = QHBoxLayout()
         buttons.setSpacing(8)
         buttons.addWidget(self.add_button)
         buttons.addWidget(self.cut_button)
+        buttons.addWidget(self.delete_button)
         buttons.addStretch(1)
         info = QVBoxLayout()
         info.setContentsMargins(16, 12, 16, 14)
@@ -155,7 +161,7 @@ class PreviewPane(QWidget):
         self._set_buttons()
 
     def _set_buttons(self):
-        for b in (self.add_button, self.cut_button):
+        for b in (self.add_button, self.cut_button, self.delete_button):
             b.setEnabled(bool(self.path))
 
     def show_file(self, path: str, details: str = ""):

@@ -83,7 +83,7 @@ class RadialMenu(QWidget):
         self.setGeometry(parent.rect())
         self.items, self.hub, self.hot = list(items), hub, None
         # Keep the whole ring on screen.
-        m = OUTER + 4
+        m = self.outer + 4
         x = min(max(center.x(), m), max(m, self.width() - m))
         y = min(max(center.y(), m), max(m, self.height() - m))
         self.center = QPointF(x, y)
@@ -117,11 +117,23 @@ class RadialMenu(QWidget):
 
     # --- geometry ----------------------------------------------------------------
 
+    @property
+    def ring(self) -> float:
+        """RING, or wider when there are so many items that their bubbles would touch."""
+        n = len(self.items)
+        if n < 3:
+            return RING
+        return max(RING, (BUBBLE + 3) / math.sin(math.pi / n))
+
+    @property
+    def outer(self) -> float:
+        return OUTER + self.ring - RING
+
     def item_center(self, i: int) -> QPointF:
         n = max(len(self.items), 1)
         angle = -math.pi / 2 + 2 * math.pi * i / n  # the first at the top, clockwise
-        return QPointF(self.center.x() + RING * math.cos(angle),
-                       self.center.y() + RING * math.sin(angle))
+        return QPointF(self.center.x() + self.ring * math.cos(angle),
+                       self.center.y() + self.ring * math.sin(angle))
 
     def index_at(self, pos: QPointF) -> int | None:
         """The item under ``pos``: -1 the hub; anything in the ring's sector counts."""
@@ -129,7 +141,7 @@ class RadialMenu(QWidget):
         dist = math.hypot(d.x(), d.y())
         if dist <= HUB + 4:
             return -1 if self.hub is not None else None
-        if dist > OUTER + 10 or not self.items:
+        if dist > self.outer + 10 or not self.items:
             return None
         n = len(self.items)
         angle = (math.atan2(d.y(), d.x()) + math.pi / 2) % (2 * math.pi)
@@ -205,7 +217,8 @@ class RadialMenu(QWidget):
         p.setRenderHint(QPainter.Antialiasing)
         p.fillRect(self.rect(), QColor(0, 0, 0, 70))  # dim the rest a little
         c = self.center
-        disc = QRectF(c.x() - OUTER, c.y() - OUTER, 2 * OUTER, 2 * OUTER)
+        o = self.outer
+        disc = QRectF(c.x() - o, c.y() - o, 2 * o, 2 * o)
         clip = QPainterPath()
         clip.addEllipse(disc)
         if self._backdrop is not None:

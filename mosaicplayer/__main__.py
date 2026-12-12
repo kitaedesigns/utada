@@ -125,7 +125,7 @@ def main(argv=None):
     parser.add_argument("--screenshot", metavar="PNG", help=argparse.SUPPRESS)
     parser.add_argument("--quit-after", type=float, metavar="SECONDS", help=argparse.SUPPRESS)
     parser.add_argument("--no-save-config", action="store_true", help=argparse.SUPPRESS)
-    # No longer asks anything (the wall holds at most MAX_TILES (8) tiles); kept so old scripts run.
+    # No longer asks anything (the wall holds at most MAX_TILES (12) tiles); kept so old scripts run.
     parser.add_argument("--no-confirm", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
 

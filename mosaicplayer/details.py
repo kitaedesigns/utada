@@ -446,10 +446,11 @@ class DetailsPanel(QScrollArea):
         self._sync_delete()
 
     def _sync_delete(self):
-        self.delete_button.setEnabled(self._disk_delete and self.current is not None)
+        self.delete_button.setEnabled(self.current is not None)
         self.delete_button.setToolTip(
-            "" if self._disk_delete else
-            "Turn on \"Enable delete-from-disk commands\" in Settings > Interface to use this.")
+            "Send the file to the Recycle Bin (asks first)" if self._disk_delete else
+            "Send the file to the Recycle Bin. Deleting is off in Settings: "
+            "you'll be asked to turn it on.")
 
     def set_destinations(self, dests: list):
         """``dests``: (label, color, path, problem) for each pinned folder."""

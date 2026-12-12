@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QFileDialog, QInputDialog, QL
 
 from . import (APP_NAME, __version__, browse, destinations, details, fileops, librarydb, sendto, settings_file,
                losslesscut, quickopen, radial, tagui, theme, trash, winmode)
-from .canvas import MAX_TILES, Canvas
+from .canvas import MAX_TILES, TILE_MIME, Canvas
 from .undo import Step, UndoStack
 from .zoom import KEY_STEP as ZOOM_KEY_STEP
 from .audio import MASTER_STEP
@@ -42,7 +42,7 @@ HELP = f"""<h3>{APP_NAME} keys</h3><table cellspacing=4>
 <tr><td><b>Right-click</b>, <b>Shift+right-click</b></td><td>the ring (move, tags, rotate, flip, LosslessCut), the full menu</td><td><b>Ctrl+Shift+E</b></td><td>Playback or Browse mode</td></tr>
 <tr><td><b>Ctrl+B</b>, <b>Ctrl+I</b></td><td>library, details panel</td><td><b>Ctrl+E</b></td><td>show the current file in Explorer</td></tr>
 <tr><td><b>PgDn</b>, <b>N</b></td><td>next file in the folder</td><td><b>PgUp</b>, <b>P</b></td><td>previous file in the folder</td></tr>
-<tr><td><b>Wheel</b>, <b>Ctrl+wheel</b></td><td>tile bigger / smaller, zoom toward the mouse</td><td><b>← →</b></td><td>seek current video (GIF, image: previous / next in folder)</td></tr>
+<tr><td><b>Wheel</b>, <b>Ctrl+wheel</b></td><td>zoom the video under the mouse, toward it</td><td><b>← →</b></td><td>seek current video (GIF, image: previous / next in folder)</td></tr>
 <tr><td><b>+ / −</b></td><td>zoom in / out</td><td><b>0</b>, <b>Z</b></td><td>reset zoom (fit); <b>1</b>: 100 %</td></tr>
 <tr><td><b>Middle-drag</b>, <b>Shift+arrows</b></td><td>pan a zoomed tile</td><td><b>Shift+wheel</b></td><td>seek ±5 s</td></tr>
 <tr><td><b>Double-click</b>, <b>Enter</b></td><td>focus one video</td><td><b>Esc</b></td><td>show all / leave fullscreen</td></tr>
@@ -137,6 +137,7 @@ class MainWindow(QMainWindow):
         self.sidebar.remove_from_wall_requested.connect(self._remove_path_from_wall)
         self.sidebar.delete_requested.connect(self.delete_from_disk)
         self.sidebar.send_requested.connect(self.send_paths)
+        self.sidebar.move_to_folder_requested.connect(self.move_into_folder)
         self.sidebar.manage_destinations_requested.connect(self.manage_destinations)
         self.body = details.PanelSplitter(Qt.Horizontal)
         self.body.setChildrenCollapsible(False)
@@ -149,6 +150,7 @@ class MainWindow(QMainWindow):
         self.preview.hide()
         self.preview.add_requested.connect(self.load)
         self.preview.cut_requested.connect(self.open_in_losslesscut)
+        self.preview.delete_requested.connect(self.delete_files)
         self.preview.canvas.message.connect(self.toast)
         self.body.addWidget(self.preview)
         # The Details panel (2.14) right of the wall: the current file, its
@@ -157,7 +159,7 @@ class MainWindow(QMainWindow):
         dp = self.details_panel
         dp.add_requested.connect(self.load)
         dp.remove_requested.connect(self._remove_path_from_wall)
-        dp.delete_requested.connect(self.delete_from_disk)
+        dp.delete_requested.connect(self.delete_files)
         dp.reveal_requested.connect(reveal_in_explorer)
         dp.send_requested.connect(self.send_paths)
         dp.pin_requested.connect(self.pin_folder)
@@ -666,6 +668,9 @@ class MainWindow(QMainWindow):
         items.append(radial.Item("cut", "LosslessCut", "scissors",
                                  run=lambda m: self.open_in_losslesscut(paths[0]),
                                  tip="Open the file in LosslessCut"))
+        items.append(radial.Item("delete", "Delete", "trash", danger=True,
+                                 run=lambda m: self.delete_files(paths),
+                                 tip="Send the file to the Recycle Bin (asks first)"))
         return items
 
     def _move_paths_menu(self, paths: list[str]):
@@ -678,6 +683,13 @@ class MainWindow(QMainWindow):
         if self.destinations:
             self._fill_send_menu(menu.addMenu("Copy to"), lambda: paths, True)
         self._show_menu(menu, QCursor.pos())
+
+    def move_into_folder(self, paths: list[str], folder: str, copy: bool = False):
+        """Files dragged onto a folder in the library: moved (Ctrl: copied) there,
+        safely and undoably, like Send to."""
+        if paths:
+            label = os.path.basename(folder.rstrip("\\/")) or folder
+            self.send_paths(paths, -1, copy, dest=destinations.Destination(label, folder))
 
     def send_to_folder(self, paths: list[str], copy: bool = False):
         """Move (or copy) to a folder picked now, not one of the destinations."""
@@ -1162,6 +1174,24 @@ class MainWindow(QMainWindow):
         paths = {t.entry.path for t in self.canvas.tiles} | set(self.sidebar.shown_paths())
         return {os.path.normcase(os.path.abspath(p)) for p in paths}
 
+    def delete_files(self, paths: list[str]):
+        """The Delete buttons (ring, Details panel, Browse): while deleting is off
+        in Settings, ask to turn it on first; then the usual confirmation."""
+        if not paths:
+            return
+        if not self.cfg.allow_disk_delete:
+            answer = QMessageBox.question(
+                self, "Delete file",
+                "Deleting files is turned off. Turn it on?\n\nFiles go to the Recycle Bin, "
+                "and the app always asks before deleting. (Settings > Interface turns it "
+                "off again.)", QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            if answer != QMessageBox.Yes:
+                return
+            self.cfg.allow_disk_delete = True
+            self.cfg.save()
+            self._sync_disk_delete()
+        self.delete_from_disk(paths)
+
     def delete_from_disk(self, paths: list[str]):
         """Send files to the Recycle Bin (opt-in; plan 2.10 B). Always asks first
         (unless "don't ask again" this session); removes their tiles; a file that
@@ -1573,8 +1603,28 @@ class MainWindow(QMainWindow):
         s = self.sidebar
         return s.isVisible() and s.rect().contains(s.mapFrom(self, event.position().toPoint()))
 
+    def _tile_drag(self, event) -> Tile | None:
+        """The tile whose handle is being dragged, if this drag is one."""
+        tile = self.canvas.dragging_tile
+        return tile if event.mimeData().hasFormat(TILE_MIME) and tile in self.canvas.tiles else None
+
+    def _preview_drop(self, event) -> str | None:
+        """Browse mode: one media file over the preview plays there."""
+        pv = self.preview
+        if self.app_mode != browse.BROWSE or not pv.isVisible():
+            return None
+        if not pv.rect().contains(pv.mapFrom(self, event.position().toPoint())):
+            return None
+        files = [os.path.normpath(u.toLocalFile()) for u in event.mimeData().urls()
+                 if u.isLocalFile()]
+        files = [f for f in files if os.path.isfile(f) and is_media(f)]
+        return files[0] if files else None
+
     def dragEnterEvent(self, event):
         if not event.mimeData().hasUrls():
+            return
+        if self._tile_drag(event) is not None:
+            event.acceptProposedAction()  # over the wall it swaps; elsewhere it moves
             return
         urls = event.mimeData().urls()
         self._drag_single_file = len(urls) == 1 and os.path.isfile(urls[0].toLocalFile())
@@ -1588,6 +1638,23 @@ class MainWindow(QMainWindow):
             event.ignore()
             self._end_drag()
             return
+        if self.app_mode == browse.BROWSE:
+            if self._preview_drop(event):
+                event.acceptProposedAction()
+            else:
+                event.ignore()
+            return
+        source = self._tile_drag(event)
+        if source is not None:
+            # Back on the wall: onto another tile swaps them, anywhere else does nothing.
+            target = self._tile_under(event)
+            if target is not None and target is not source:
+                event.acceptProposedAction()
+                self.canvas.set_drop_hint(("Swap with “" + target.title + "”", target))
+            else:
+                event.ignore()
+                self.canvas.set_drop_hint(None)
+            return
         event.acceptProposedAction()
         self._show_drop_hint(event)
 
@@ -1599,8 +1666,25 @@ class MainWindow(QMainWindow):
             self._end_drag()
             event.ignore()
             return
+        if self.app_mode == browse.BROWSE:
+            self._end_drag()
+            path = self._preview_drop(event)
+            if path:
+                event.acceptProposedAction()
+                self.preview.show_file(path, os.path.dirname(path))
+            else:
+                event.ignore()
+            return
         target = self._tile_under(event)
         self._end_drag()
+        source = self._tile_drag(event)
+        if source is not None:
+            if target is not None and target is not source:
+                event.acceptProposedAction()
+                self.canvas.swap(source, target)
+            else:
+                event.ignore()
+            return
         # Explorer lists a multi-selection starting with the item dragged, not in
         # folder order: sort by name so the order on the wall is predictable.
         paths = sorted((u.toLocalFile() or u.toString() for u in event.mimeData().urls()),

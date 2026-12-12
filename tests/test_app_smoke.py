@@ -625,15 +625,15 @@ def test_corrupt_file_gets_an_error_tile(app, window, clips, tmp_path):
     assert errors["corrupt"] and errors["junk"] and errors["c1"] is None
 
 
-def test_wall_holds_eight_and_full_wall_replaces(app, window, clips, media, tmp_path):
+def test_wall_holds_twelve_and_full_wall_replaces(app, window, clips, media, tmp_path):
     c = window.canvas
     many = tmp_path / "twenty"
     many.mkdir()
     for i in range(20):
         shutil.copy(clips / f"c{i % 6}.mp4", many / f"talk {i + 1}.mp4")
     _drop(window, [many])
-    assert _names(c) == [f"talk {i}.mp4" for i in range(1, 9)]
-    assert "The wall holds 8 tiles. Not added: talk 9.mp4, talk 10.mp4, talk 11.mp4 and 9 more" \
+    assert _names(c) == [f"talk {i}.mp4" for i in range(1, 13)]
+    assert "The wall holds 12 tiles. Not added: talk 13.mp4, talk 14.mp4, talk 15.mp4 and 5 more" \
         in window._toast.text()
     pump(app, 2.0)
 
@@ -643,11 +643,11 @@ def test_wall_holds_eight_and_full_wall_replaces(app, window, clips, media, tmp_
     hint = _drop(window, [media / "still.jpg"], at=_tile_center(window, third))
     assert hint == ("Replace “talk 3”", third)
     assert c.tiles[2] is third and third.player is player
-    assert _names(c)[2] == "still.jpg" and len(c.tiles) == 8
+    assert _names(c)[2] == "still.jpg" and len(c.tiles) == 12
 
     # Opened another way (or dropped on no tile): click the tile to replace.
     window.load([media / "anim.gif"])
-    assert c.pick is not None and len(c.tiles) == 8
+    assert c.pick is not None and len(c.tiles) == 12
     from PySide6.QtTest import QTest
     first = c.tiles[0]
     QTest.mouseClick(c, Qt.LeftButton, Qt.NoModifier, c._rect_of(first).center().toPoint())
@@ -671,7 +671,7 @@ def test_wall_holds_eight_and_full_wall_replaces(app, window, clips, media, tmp_
     # Closing a tile makes room again.
     c.remove_tile(c.tiles[-1])
     _drop(window, [media / "clip 2.mp4"])
-    assert len(c.tiles) == 8 and _names(c)[-1] == "clip 2.mp4"
+    assert len(c.tiles) == 12 and _names(c)[-1] == "clip 2.mp4"
 
 
 def test_drag_leave_clears_the_overlay(app, window, media):
@@ -688,13 +688,13 @@ def test_drag_leave_clears_the_overlay(app, window, media):
 
 def test_trimmed_playlist_is_not_a_save_target(app, window, clips, tmp_path):
     from mosaicplayer.playlist import Entry, Playlist, write_gpls
-    big = tmp_path / "ten.gpls"
-    paths = [str(clips / f"c{i % 6}.mp4") for i in range(10)]
+    big = tmp_path / "fifteen.gpls"
+    paths = [str(clips / f"c{i % 6}.mp4") for i in range(15)]
     write_gpls(big, Playlist([Entry(p) for p in paths]))
     window.cfg.allow_duplicates = True
     window.load([str(big)])
-    assert len(window.canvas.tiles) == 8
-    assert window._playlist_path is None  # Ctrl+S must not overwrite it with 8 of 10
+    assert len(window.canvas.tiles) == 12
+    assert window._playlist_path is None  # Ctrl+S must not overwrite it with 12 of 15
     window.close_all()
     small = tmp_path / "three.gpls"
     write_gpls(small, Playlist([Entry(p) for p in paths[:3]]))
@@ -949,7 +949,8 @@ def test_hover_controls_fade_in_act_and_fade_out(app, window, media22):
     volume = tile.entry.volume
     _wheel(c, bars.controls["mute"].center(), dy=-120)  # the wheel on mute: volume
     assert tile.entry.volume == pytest.approx(volume - 0.05)
-    assert bars.top is None and not {"close", "focus", "mode", "volume"} & set(bars.controls)
+    assert bars.top == bars.controls["handle"]  # only the drag handle up there
+    assert not {"close", "focus", "mode", "volume"} & set(bars.controls)
     assert bars.bottom.width() <= hoverbar.PILL_MAX + 1  # one small pill
     vr = c.video_rect(tile)
     assert vr.contains(bars.bottom)  # on the picture, at the bottom centre
@@ -1601,6 +1602,10 @@ def test_ctrl_wheel_zooms_the_tile_under_the_mouse_toward_the_cursor(app, window
     from mosaicplayer import zoom as Z
     c, video, gif, image = zoom_wall
     ctrl = Qt.ControlModifier
+    vr = c.video_rect(video)
+    _wheel(c, vr.center(), dy=120)  # the plain wheel zooms too
+    assert video.zoom == pytest.approx(Z.WHEEL_STEP)
+    video.reset_zoom()
     for tile in (video, gif, image):
         vr = c.video_rect(tile)
         point = QPointF(vr.left() + vr.width() * 0.3, vr.top() + vr.height() * 0.6)
@@ -1629,7 +1634,7 @@ def test_ctrl_wheel_zooms_the_tile_under_the_mouse_toward_the_cursor(app, window
         assert "zoom" not in (c._bars_for(tile) or hoverbar_controls_none()).controls
 
 
-def test_wheel_makes_the_tile_bigger_without_cropping(app, window, clips):
+def test_alt_wheel_makes_the_tile_bigger_and_the_wheel_zooms_in_place(app, window, clips):
     c = window.canvas
     _hide_library(app, window)
     window.resize(1200, 760)
@@ -1642,9 +1647,18 @@ def test_wheel_makes_the_tile_bigger_without_cropping(app, window, clips):
     area = before.width() * before.height()
     point = before.center()
     _mouse(c, "move", point)
+    # The plain wheel zooms the video under the mouse; the wall doesn't move.
+    rects = [c._rect_of(t) for t in c.tiles]
     _wheel(c, point, dy=120)
+    pump(app, 0.3)
+    assert tile.zoomed and tile.entry.size_weight == 1.0
+    assert [c._rect_of(t) for t in c.tiles] == rects
+    assert not any(t.zoomed for t in c.tiles if t is not tile)
+    tile.reset_zoom()
+    alt = Qt.AltModifier
+    _wheel(c, point, dy=120, mods=alt)
     assert tile.entry.size_weight == 1.41 and not tile.zoomed  # no magnifying inside the frame
-    _wheel(c, c._rect_of(tile).center(), dy=120)
+    _wheel(c, c._rect_of(tile).center(), dy=120, mods=alt)
     assert tile.entry.size_weight == 2.0
     assert _wait(app, lambda: c._rect_of(tile) is not None and
                  c._rect_of(tile).width() * c._rect_of(tile).height() > area * 1.3)
@@ -1653,7 +1667,7 @@ def test_wheel_makes_the_tile_bigger_without_cropping(app, window, clips):
     others = [t for t in c.tiles if t is not tile]
     assert all(c._rect_of(t) is not None for t in others)  # the rest still on the wall
     for _ in range(2):
-        _wheel(c, c._rect_of(tile).center(), dy=-120)
+        _wheel(c, c._rect_of(tile).center(), dy=-120, mods=alt)
     assert tile.entry.size_weight == 1.0
 
 
@@ -2719,7 +2733,7 @@ def test_hover_pill_sits_on_the_picture_bottom_centre(app, window, clips):
     _mouse(c, "move", c._rect_of(tile).center())
     pump(app, 0.4)
     vr, bars = c.video_rect(tile), c._bars_for(tile)
-    assert bars.top is None  # no top bar
+    assert bars.top == bars.controls["handle"]  # no top bar, only the drag handle
     assert vr.contains(bars.bottom) and bars.bottom.bottom() >= vr.bottom() - 20
     assert abs(bars.bottom.center().x() - vr.center().x()) < 1
     # The controls work there: a click on play pauses this tile.
@@ -2807,7 +2821,7 @@ def test_favourite_folders_icons_and_menus(app, window, talks):
     s.set_pinned(str(talks), False)  # what "Remove from Favorites" calls
     assert window.cfg.library_pinned == []
     assert theme.icon("folder") is theme.icon("folder")  # drawn once, then cached
-    # Drag a folder from the tree onto the wall: its media is added (up to 8).
+    # Drag a folder from the tree onto the wall: its media is added (up to 12).
     folders = s.tree.topLevelItem(s.tree.topLevelItemCount() - 1)  # the tree was rebuilt
     row = next(folders.child(i) for i in range(folders.childCount())
                if folders.child(i).data(0, Qt.UserRole + 1) == str(talks))
@@ -2815,7 +2829,7 @@ def test_favourite_folders_icons_and_menus(app, window, talks):
     assert [os.path.normcase(u.toLocalFile()) for u in mime.urls()] == [
         os.path.normcase(str(talks).replace("\\", "/"))]
     _drop(window, [talks])
-    assert _wait(app, lambda: len(window.canvas.tiles) == 8)
+    assert _wait(app, lambda: len(window.canvas.tiles) == 10)  # all ten fit
     for t in window.canvas.tiles:
         t.set_muted(True)
 
@@ -2989,6 +3003,15 @@ def test_browse_mode_previews_the_chosen_file_and_pauses_the_wall(app, window, t
     pv.add_button.click()  # Add to wall
     assert _wait(app, lambda: len(c.tiles) == 3)
     assert window.app_mode == browse.BROWSE  # still browsing
+    # A file dragged onto the preview plays there.
+    from PySide6.QtCore import QMimeData, QUrl
+    from PySide6.QtGui import QDropEvent
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(str(talks / "t6.mp4"))])
+    at = QPointF(pv.mapTo(window, pv.rect().center()))
+    window.dropEvent(QDropEvent(at, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))
+    assert _wait(app, lambda: pv.path == str(talks / "t6.mp4"))
+    assert len(c.tiles) == 3  # not added to the wall
     # Ctrl+Shift+E: back to the wall, which plays on as it was.
     _run(window, "Ctrl+Shift+E").trigger()
     assert window.app_mode == browse.PLAYBACK and c.isVisible() and not pv.isVisible()
@@ -3035,17 +3058,113 @@ def test_subfolders_show_first_in_the_grid_like_a_directory(app, window, talks):
     sub = talks / "Session B"
     sub.mkdir()
     shutil.copy(talks / "t0.mp4", sub / "b0.mp4")
-    (talks / "empty").mkdir()  # no media in it: not shown
+    (talks / "empty").mkdir()  # every subfolder shows, empty ones too (drop targets)
     s = window.sidebar
     s.add_root(str(talks))
-    assert _wait(app, lambda: len(s.model.rows) == 11 and s.model.rows[0].kind == "folder")
-    assert [i.name for i in s.model.rows][:2] == ["Session B", "t0.mp4"]
+    assert _wait(app, lambda: len(s.model.rows) == 12 and s.model.rows[1].kind == "folder")
+    assert [i.name for i in s.model.rows][:3] == ["empty", "Session B", "t0.mp4"]
     assert len(s.shown_paths()) == 10 and s.status.text().startswith("10 files")
-    assert s.model.thumbnail(s.model.rows[0]) is None  # no thumbnail work for a folder
-    s._activated(s.model.index(0, 0))  # double-click or Enter: open it
+    assert s.model.thumbnail(s.model.rows[1]) is None  # no thumbnail work for a folder
+    # "Include subfolders" lists their files too, and still shows the folders.
+    s.subfolders.setChecked(True)
+    assert _wait(app, lambda: len(s.shown_paths()) == 11 and s.model.rows[0].kind == "folder")
+    s.subfolders.setChecked(False)
+    assert _wait(app, lambda: len(s.shown_paths()) == 10 and len(s.model.rows) == 12)
+    s._activated(s.model.index(1, 0))  # double-click or Enter: open it
     assert _wait(app, lambda: os.path.normcase(s.location) == os.path.normcase(str(sub))
                  and [i.name for i in s.model.rows] == ["b0.mp4"])
     assert not window.canvas.tiles  # opening a folder adds nothing to the wall
+
+
+
+def test_dropping_files_on_a_library_folder_moves_them(app, window, talks):
+    from PySide6.QtCore import QMimeData, QUrl
+    sub = talks / "Keep"
+    sub.mkdir()
+    s = window.sidebar
+    s.add_root(str(talks))
+    assert _wait(app, lambda: s.model.rows and s.model.rows[0].name == "Keep")
+    m = s.model
+    folder = m.index(0, 0)
+    data = QMimeData()
+    data.setUrls([QUrl.fromLocalFile(str(talks / "t1.mp4")), QUrl.fromLocalFile(str(sub))])
+    assert m.flags(folder) & Qt.ItemIsDropEnabled
+    assert not m.flags(m.index(1, 0)) & Qt.ItemIsDropEnabled  # a file is no drop target
+    assert m.canDropMimeData(data, Qt.MoveAction, -1, -1, folder)
+    m.dropMimeData(data, Qt.MoveAction, -1, -1, folder)
+    assert _wait(app, lambda: (sub / "t1.mp4").exists() and not (talks / "t1.mp4").exists())
+    assert _wait(app, lambda: "t1.mp4" not in [i.name for i in m.rows])  # relisted
+    # A file already in that folder can't be dropped there again.
+    again = QMimeData()
+    again.setUrls([QUrl.fromLocalFile(str(sub / "t1.mp4"))])
+    assert not m.canDropMimeData(again, Qt.MoveAction, -1, -1, m.index(0, 0))
+    window.undo()  # Ctrl+Z puts it back
+    assert _wait(app, lambda: (talks / "t1.mp4").exists() and not (sub / "t1.mp4").exists())
+    settings_file.write_section("recent_moves", {})
+
+
+
+def test_tile_handle_drags_the_file_to_a_folder_or_swaps_tiles(app, window, talks,
+                                                               monkeypatch):
+    from PySide6.QtGui import QDropEvent
+    from mosaicplayer import canvas as canvas_module
+    c, s = window.canvas, window.sidebar
+    window.resize(1400, 800)
+    keep = talks / "Keep"
+    keep.mkdir()
+    window.load([str(talks / "t1.mp4"), str(talks / "t2.mp4")])
+    assert _wait(app, lambda: len(c._layout_tiles) == 2 and all(t.aspect_known for t in c.tiles))
+    pump(app, 0.3)
+    first, second = _tile_for(c, "t1.mp4"), _tile_for(c, "t2.mp4")
+    bars = _hover(app, c, first)
+    handle = bars.controls["handle"]
+    assert handle.top() < c._rect_of(first).center().y()  # the top-left corner
+    # Dragging the handle starts a file drag (the real one would follow the mouse).
+    started = []
+
+    class FakeDrag:
+        def __init__(self, source):
+            self.data = None
+
+        def setMimeData(self, data):
+            self.data = data
+
+        def setPixmap(self, pix):
+            pass
+
+        def setHotSpot(self, at):
+            pass
+
+        def exec(self, *actions):
+            started.append((self.data, c.dragging_tile))
+            return Qt.IgnoreAction
+
+    monkeypatch.setattr(canvas_module, "QDrag", FakeDrag)
+    _mouse(c, "move", handle.center())
+    _mouse(c, "press", handle.center(), Qt.LeftButton, Qt.LeftButton)
+    _mouse(c, "move", handle.center() + QPointF(40, 30), Qt.LeftButton)
+    _mouse(c, "release", handle.center() + QPointF(40, 30), Qt.NoButton, Qt.LeftButton)
+    assert len(started) == 1
+    data, dragged = started[0]
+    assert dragged is first and [os.path.normcase(os.path.normpath(u.toLocalFile()))
+                                 for u in data.urls()] == [os.path.normcase(first.entry.path)]
+    assert data.hasFormat(canvas_module.TILE_MIME) and not first.paused  # no click-pause
+    # Back on the wall, onto the other tile: they swap.
+    before = list(c.tiles)
+    c.dragging_tile = first
+    at = c.mapTo(window, c._rect_of(second).center().toPoint())
+    window.dropEvent(QDropEvent(QPointF(at), Qt.CopyAction, data, Qt.LeftButton, Qt.NoModifier))
+    c.dragging_tile = None
+    assert c.tiles == before[::-1] and len(c.tiles) == 2  # swapped, nothing added
+    # Onto a folder in the library: the file moves there (its tile lets go first).
+    s.add_root(str(talks))
+    assert _wait(app, lambda: s.model.rows and s.model.rows[0].name == "Keep")
+    s.model.dropMimeData(data, Qt.CopyAction, -1, -1, s.model.index(0, 0))
+    assert _wait(app, lambda: (keep / "t1.mp4").exists() and not (talks / "t1.mp4").exists())
+    # Onto a folder in Places: the same.
+    s._tree_drop(str(talks), [str(keep / "t1.mp4")])
+    assert _wait(app, lambda: (talks / "t1.mp4").exists() and not (keep / "t1.mp4").exists())
+    settings_file.write_section("recent_moves", {})
 
 
 # --- 2.14 part 2: the Details panel ------------------------------------------------
@@ -3110,20 +3229,26 @@ def test_details_panel_actions_send_to_and_pin(app, window, clips, tmp_path, mon
     assert _wait(app, lambda: len(c._layout_tiles) == 1)
     window._make_current(("tile", c.tiles[0]))
     path = c.tiles[0].entry.path
-    # Delete: shown, but off (with the reason) until the setting is on.
-    assert dp.delete_button.isVisible() and not dp.delete_button.isEnabled()
-    assert "Settings" in dp.delete_button.toolTip()
-    window.cfg.allow_disk_delete = True
-    window._sync_disk_delete()
-    assert dp.delete_button.isEnabled()
-    # Only what the panel asks for here (the window's delete and move are tested
-    # elsewhere; the real delete would ask in a dialog).
-    dp.delete_requested.disconnect(window.delete_from_disk)
+    # Delete works with deleting off in Settings: it asks to turn it on first.
+    from PySide6.QtWidgets import QMessageBox
+    from mosaicplayer import window as window_module
+    assert dp.delete_button.isVisible() and dp.delete_button.isEnabled()
+    assert "off in Settings" in dp.delete_button.toolTip()
+    deleted, answers = [], [QMessageBox.No, QMessageBox.Yes]
+    monkeypatch.setattr(window, "delete_from_disk", deleted.append)  # its own tests elsewhere
+    monkeypatch.setattr(window_module.QMessageBox, "question", lambda *a, **k: answers.pop(0))
+    dp.delete_button.click()  # No: nothing happens
+    assert deleted == [] and not window.cfg.allow_disk_delete
+    dp.delete_button.click()  # Yes: turned on, then the usual confirmed delete
+    assert deleted == [[path]] and window.cfg.allow_disk_delete
+    assert window.disk_delete_action.isVisible() or window.disk_delete_action.isEnabled()
+    # The ring has Delete too.
+    ring_keys = [i.key for i in window._file_ring_items([path])]
+    assert ring_keys[-1] == "delete"
+    window._file_ring_items([path])[-1].run(Qt.NoModifier)
+    assert deleted == [[path], [path]]
+    # Only what the panel asks for below (the real move is tested elsewhere).
     dp.send_requested.disconnect(window.send_paths)
-    asked = []
-    dp.delete_requested.connect(asked.append)
-    dp.delete_button.click()
-    assert asked == [[path]]
     # Pin a folder: it becomes destination 1, with its key on the row.
     folder = tmp_path / "Pinned"
     folder.mkdir()
