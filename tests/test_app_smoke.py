@@ -2447,11 +2447,11 @@ def test_tags_playlists_and_a_smart_playlist(app, window, talks, monkeypatch):
     # Another file's Tags dialog lists the existing tags, unticked; typing filters them
     dlg = tagui.TagDialog(db, [str(talks / "t1.mp4")], window)
     rows = [dlg.list.item(i) for i in range(dlg.list.count())]
-    assert [(r.text(), r.checkState()) for r in rows] == [
-        ("2025", Qt.Unchecked), ("keynote", Qt.Unchecked)]
+    assert [(r.text(), r.checkState()) for r in rows] == [  # Favorite: built in, first
+        ("Favorite", Qt.Unchecked), ("2025", Qt.Unchecked), ("keynote", Qt.Unchecked)]
     dlg.entry.setText("key")
     assert [r.text() for r in rows if not r.isHidden()] == ["keynote"]
-    rows[1].setCheckState(Qt.Checked)
+    rows[2].setCheckState(Qt.Checked)
     assert dlg.result_tags() == (["keynote"], [])
     dlg.deleteLater()
     # Add to playlists A and B (what the tile's and the library's menus call)
@@ -2817,7 +2817,8 @@ def test_favourite_folders_icons_and_menus(app, window, talks):
     this_pc = s.tree.topLevelItem(len(texts) - 2)
     assert this_pc.childCount() >= 1  # drives (and Desktop, Downloads… where they exist)
     assert favorites.data(0, ROLE_GROUP) and folders.data(0, ROLE_GROUP)
-    assert favorites.child(0).flags() == Qt.NoItemFlags  # the hint
+    assert favorites.child(0).text(0) == "Favorite files"  # then the starred folders
+    assert favorites.child(1).flags() == Qt.NoItemFlags  # the hint
     row = next(folders.child(i) for i in range(folders.childCount())
                if folders.child(i).data(0, Qt.UserRole + 1) == str(talks))
     assert not row.icon(0).isNull()
@@ -2829,7 +2830,7 @@ def test_favourite_folders_icons_and_menus(app, window, talks):
     pump(app, 0.2)
     assert window.cfg.library_pinned == [str(talks)]
     favorites = s.tree.topLevelItem(0)
-    assert favorites.child(0).data(0, Qt.UserRole + 1) == str(talks)
+    assert favorites.child(1).data(0, Qt.UserRole + 1) == str(talks)
     s.set_pinned(str(talks), False)  # what "Remove from Favorites" calls
     assert window.cfg.library_pinned == []
     assert theme.icon("folder") is theme.icon("folder")  # drawn once, then cached
@@ -3033,6 +3034,12 @@ def test_browse_mode_previews_the_chosen_file_and_pauses_the_wall(app, window, t
     assert not t.paused
     pump(app, 0.3)  # mpv's late report of the first press doesn't undo the second
     assert not t.paused and not t.player.pause
+    # Paused, then another file picked in the library: it plays.
+    _run(window, "Space").trigger()
+    assert t.paused
+    s.grid.setCurrentIndex(s.model.index(s.model.row_of_path(str(talks / "t5.mp4")), 0))
+    assert _wait(app, lambda: pv.path == str(talks / "t5.mp4"))
+    assert not t.paused and _wait(app, lambda: not t.player.pause)
     muted = t.entry.muted
     _run(window, "M").trigger()
     assert t.entry.muted is not muted
@@ -3753,8 +3760,57 @@ def test_favorite_in_the_ring_tags_the_file(app, window, talks):
     item().run(Qt.NoModifier)
     assert window.is_favorite([path]) and window.library_db.tags_of(path) == ["Favorite"]
     assert item().label == "Unfavorite" and item().icon == "star-filled"
+    # Favorites: the favourite files first (the Favorite tag), and the tag tops every list.
+    from mosaicplayer.sidebar import ROLE_COUNT
+    s, db = window.sidebar, window.library_db
+    db.edit_tags([str(talks / "t1.mp4")], add=["aardvark"])
+    s.refresh_db()
+    assert [t.name for t in db.tags()] == ["Favorite", "aardvark"]
+    tops = {s.tree.topLevelItem(i).text(0): s.tree.topLevelItem(i)
+            for i in range(s.tree.topLevelItemCount())}
+    fav_row = tops["Favorites"].child(0)
+    assert fav_row.text(0) == "Favorite files" and fav_row.data(0, ROLE_COUNT) == 1
+    tags = tops["Tags"]
+    assert [tags.child(i).text(0) for i in range(tags.childCount())] == ["aardvark"]
+    # Open it: the favourite files, and a pill with ✕ that goes back to the folder.
+    s.add_root(str(talks))
+    s.show_location(str(talks))
+    assert _wait(app, lambda: len(s.model.rows) == 10)
+    assert not s.close_view_button.isVisible()
+    fav_row = s.tree.topLevelItem(0).child(0)  # (the tree was rebuilt)
+    s.tree.setCurrentItem(fav_row)
+    assert _wait(app, lambda: [os.path.basename(r.path) for r in s.model.rows] == ["t3.mp4"])
+    assert s.close_view_button.isVisible() and s.close_view_button.text().startswith("Favorite")
+    s.close_view_button.click()
+    assert s.location == str(talks) and not s.close_view_button.isVisible()
+    assert _wait(app, lambda: len(s.model.rows) == 10)
     item().run(Qt.NoModifier)
     assert not window.is_favorite([path]) and window.library_db.tags_of(path) == []
+
+
+def test_folders_have_no_box_behind_them(app, window, talks):
+    from PySide6.QtCore import QRect
+    from PySide6.QtGui import QImage, QPainter
+    from PySide6.QtWidgets import QStyleOptionViewItem
+    s = window.sidebar
+    (talks / "sub").mkdir()
+    s.add_root(str(talks))
+    s.show_location(str(talks))
+    assert _wait(app, lambda: any(r.kind == "folder" for r in s.model.rows))
+    d = s.delegate
+    size = d.cell_size()
+    for kind in ("folder", "video"):
+        row = next(i for i, r in enumerate(s.model.rows) if r.kind == kind)
+        image = QImage(size, QImage.Format_ARGB32)
+        image.fill(0)
+        option = QStyleOptionViewItem()
+        option.rect = QRect(0, 0, size.width(), size.height())
+        option.font = s.grid.font()
+        p = QPainter(image)
+        d.paint(p, option, s.model.index(row, 0))
+        p.end()
+        corner = image.pixelColor(12, 12)  # inside the thumbnail box, outside the folder
+        assert (corner.alpha() == 0) == (kind == "folder"), kind
 
 
 def test_library_keeps_its_scroll_position_when_the_list_refreshes(app, window, tmp_path):

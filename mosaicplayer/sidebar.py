@@ -653,12 +653,13 @@ class ThumbDelegate(QStyledItemDelegate):
         box = QRectF(cell.left() + 3, cell.top() + 3, cell.width() - 6, round(self.size * 0.62))
         path = QPainterPath()
         path.addRoundedRect(box, 4, 4)
-        p.fillPath(path, QColor(42, 42, 44))
         if item.kind == FOLDER:  # a solid folder with a few of its files peeking out
+            # (on the list's own background: a box behind it looked selected)
             paint_folder(p, box, self.model.folder_thumbs(item) or [])
             self._name(p, option, item, cell, box, selected)
             p.restore()
             return
+        p.fillPath(path, QColor(42, 42, 44))
         pixmap = self.model.thumbnail(item)
         frame = self.model.hover_frame(item, index.row())
         if frame is not None:
@@ -1411,6 +1412,14 @@ class Sidebar(QWidget):
         self._grab = _PaneGrab(self)
         self.title.installEventFilter(self._grab)
         head.addWidget(self.title)
+        # A tag or playlist on show: its name in a pill; ✕ goes back to where you were.
+        self.close_view_button = _tool("", "Close: back to the folder you were in")
+        self.close_view_button.setStyleSheet(
+            "QToolButton { background: rgba(76,141,255,0.28); border-radius: 9px; "
+            "padding: 1px 8px; }")
+        self.close_view_button.clicked.connect(self.close_view)
+        self.close_view_button.hide()
+        head.addWidget(self.close_view_button)
         if self.secondary:  # no Places column here: Back and Up instead
             self.back_button = _tool("Back", "Back (mouse Back button)", icon="chevron-left")
             self.back_button.clicked.connect(self.go_back)
@@ -1895,6 +1904,15 @@ class Sidebar(QWidget):
         self.tree.clear()
         # Favourite folders first (☆ on any folder row, or right-click it).
         group = self._group("Favorites")
+        if self.db is not None:  # files you favourited (the Favorite tag), then folders
+            fav = self.db.favorite_id()
+            count = next((t.count for t in self.db.tags() if t.id == fav), 0)
+            item = QTreeWidgetItem(["Favorite files"])
+            item.setIcon(0, theme.icon("star-filled", theme.ACCENT))
+            item.setData(0, ROLE_COUNT, count)
+            item.setData(0, ROLE_PATH, f"{TAG}{fav}")
+            item.setToolTip(0, "Files you favourited (right-click a file: Favorite)")
+            group.addChild(item)
         pinned = [p for p in self.cfg.library_pinned if os.path.isdir(p)]
         for path in pinned:
             group.addChild(self._folder_item(path))
@@ -1941,6 +1959,8 @@ class Sidebar(QWidget):
         group.setExpanded(True)
         group = self._group("Tags", path=GROUP + "tags")
         for t in self.db.tags():
+            if librarydb.tag_key(t.name) == librarydb.tag_key(librarydb.FAVORITE):
+                continue  # under Favorites
             item = QTreeWidgetItem([t.name])
             item.setIcon(0, tagui.swatch(t.color, 10))
             item.setData(0, ROLE_COUNT, t.count)
@@ -2013,7 +2033,27 @@ class Sidebar(QWidget):
                 self.tree.clearSelection()
             self.tree.blockSignals(False)
         self._apply_view()
+        self._sync_close_view()
         self._list()
+
+    def close_view(self):
+        """Leave the tag or playlist on show: back to the last folder (or This PC)."""
+        if _ref(self.location) is None:
+            return
+        back = next((p for p in reversed(self._back) if _ref(p) is None
+                     and (p == THIS_PC or os.path.isdir(p))), THIS_PC)
+        self.show_location(back)
+
+    def _sync_close_view(self):
+        ref = _ref(self.location) if self.db is not None else None
+        name = ""
+        if ref is not None and ref[0] == "tag":
+            name = next((t.name for t in self.db.tags() if t.id == ref[1]), "")
+        elif ref is not None:
+            info = self.db.playlist(ref[1])
+            name = info.name if info is not None else ""
+        self.close_view_button.setText(f"{name}  ✕")
+        self.close_view_button.setVisible(bool(name))
 
     def go_back(self):
         """The folder shown before this one (the mouse's Back button)."""
@@ -2251,6 +2291,7 @@ class Sidebar(QWidget):
             return
         self._load_tree()
         self._apply_view()
+        self._sync_close_view()  # a renamed tag or playlist: its new name
         if ref is not None:
             self._list(keep=True)
         else:

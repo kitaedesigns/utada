@@ -19,7 +19,6 @@ from PySide6.QtWidgets import (QColorDialog, QCompleter, QDialog, QDialogButtonB
 
 from . import librarydb
 from .librarydb import MANUAL, SMART, Change, LibraryDB, RuleError, path_key
-from .playlist import natural_key
 from .undo import Step
 
 NEW = -1  # "New playlist…" in the pickers
@@ -374,11 +373,11 @@ class TagDialog(QDialog):
             for name in have.get(path_key(p), []):
                 counts.setdefault(librarydb.tag_key(name), [name, 0])[1] += 1
         self.before: dict[str, Qt.CheckState] = {}
-        for key, (name, count) in sorted(counts.items(), key=lambda kv: natural_key(kv[1][0])):
+        for key, (name, count) in sorted(counts.items(), key=lambda kv: librarydb.tag_order(kv[1][0])):
             state = Qt.Checked if count == n else Qt.PartiallyChecked
             self._add_row(name, state, colors.get(key), tristate=state == Qt.PartiallyChecked)
             self.before[key] = state
-        for name in sorted(names, key=natural_key):  # the rest of the library's tags
+        for name in sorted(names, key=librarydb.tag_order):  # the rest of the library's tags
             if librarydb.tag_key(name) not in self.before:
                 self._add_row(name, Qt.Unchecked, colors.get(librarydb.tag_key(name)))
         self.resize(360, 360)

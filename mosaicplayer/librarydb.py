@@ -40,6 +40,7 @@ FILE_NAME = "library.db"
 SCHEMA_VERSION = 2
 FINGERPRINT_CHUNK = 1 << 20  # hash of the first and last 1 MB, plus the size
 MANUAL, SMART = "manual", "smart"
+FAVORITE = "Favorite"  # the built-in tag the ring's Favorite sets; always listed first
 # New tags' colours, in turn. No red, orange or yellow: the plan keeps red for
 # destructive actions and has no orange or yellow anywhere (2.14).
 TAG_COLORS = ["#64b5f6", "#81c784", "#4dd0e1", "#9575cd", "#4db6ac", "#7986cb",
@@ -101,6 +102,11 @@ def path_key(path: str) -> str:
 
 def tag_key(name: str) -> str:
     return " ".join(name.split()).casefold()
+
+
+def tag_order(name: str):
+    """Sort key for tags: Favorite first, then natural order."""
+    return (tag_key(name) != tag_key(FAVORITE), natural_key(name))
 
 
 def clean_tag(name: str) -> str:
@@ -544,7 +550,18 @@ class LibraryDB:
                 "SELECT t.id, t.name, t.color, count(mt.media_id) AS n FROM tag t "
                 "LEFT JOIN media_tag mt ON mt.tag_id = t.id GROUP BY t.id").fetchall()
         tags = [Tag(r["id"], r["name"], r["color"], r["n"]) for r in rows]
-        return sorted(tags, key=lambda t: natural_key(t.name))
+        return sorted(tags, key=lambda t: tag_order(t.name))
+
+    def favorite_id(self) -> int:
+        """The Favorite tag, made if it isn't there yet (not an undo step)."""
+        with self._lock:
+            journal, self._journal = self._journal, None
+            try:
+                tag = self._ensure_tag(FAVORITE)
+                self.con.commit()
+            finally:
+                self._journal = journal
+            return tag
 
     def tag_id(self, name: str) -> int | None:
         with self._lock:

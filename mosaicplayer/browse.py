@@ -211,6 +211,7 @@ class PreviewPane(QWidget):
             self.details.setText(details)
             if c.tiles:
                 c.replace_tile(c.tiles[0], path)
+                c.tiles[0].set_paused(False)  # a file you pick plays, even after a pause
             else:
                 # Heard, like a new tile (unless new tiles start muted).
                 c.add_entries([Entry(path, muted=self.config.autoplay_audio == "none")])

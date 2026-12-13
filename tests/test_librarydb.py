@@ -276,3 +276,14 @@ def test_a_version_1_file_gets_flip_and_bookmarks(tmp_path, files):
         assert (tmp_path / "library.v1.bak").exists()  # the old file is kept
     finally:
         d.close()
+
+
+def test_favorite_is_built_in_and_first(db, files):
+    db.edit_tags([files[0]], add=["aardvark", "zebra"])
+    fav = db.favorite_id()
+    assert db.favorite_id() == fav  # made once
+    assert [t.name for t in db.tags()] == ["Favorite", "aardvark", "zebra"]
+    change = db.edit_tags([files[1]], add=["favorite"])  # any spelling: the same tag
+    assert db.tags_of(files[1]) == ["Favorite"]
+    db.undo(change)
+    assert db.tags_of(files[1]) == [] and db.tag_id("Favorite") == fav  # the tag stays

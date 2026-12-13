@@ -72,7 +72,7 @@ HELP = f"""<h3>{APP_NAME} keys</h3><table cellspacing=4>
 
 PLAYLIST_SETTINGS_KEY = "mosaicplayer"  # in the playlist's #P: line (GridPlayer ignores it)
 PLAYLIST_FILTER = "Playlists (*.gpls *.m3u *.m3u8)"
-FAVORITE_TAG = "Favorite"  # the radial menu's Favorite is this tag
+FAVORITE_TAG = librarydb.FAVORITE  # the radial menu's Favorite is this tag
 VIDEO_FILTER = ("Videos, GIFs, images and playlists ("
                 + " ".join(f"*{x}" for x in sorted(MEDIA_EXTENSIONS | PLAYLIST_EXTENSIONS))
                 + ");;All files (*)")
