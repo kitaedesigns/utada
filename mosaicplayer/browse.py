@@ -130,6 +130,7 @@ class PreviewPane(QWidget):
     that the window shows in the footer while browsing."""
 
     add_requested = Signal(list)
+    info_changed = Signal()  # the row's text changed (the footer re-centres it)
     cut_requested = Signal(str)
     delete_requested = Signal(list)
 
@@ -174,11 +175,20 @@ class PreviewPane(QWidget):
         row.addWidget(self.details, 1)
         for b in (self.loop_button, self.add_button, self.cut_button, self.delete_button):
             row.addWidget(b)
+        self.info_bar.natural_width = self._info_width
         column = QVBoxLayout(self)
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(0)
         column.addWidget(self.canvas, 1)
         self._set_buttons()
+
+    def _info_width(self) -> int:
+        """The row's width with the whole name and facts (the footer centres it)."""
+        text = sum(w.fontMetrics().horizontalAdvance(w.text()) + 2
+                   for w in (self.name, self.details))
+        buttons = sum(b.sizeHint().width() for b in (self.loop_button, self.add_button,
+                                                     self.cut_button, self.delete_button))
+        return text + buttons + 8 * 5 + 8
 
     def _set_buttons(self):
         for b in (self.add_button, self.cut_button, self.delete_button):
@@ -189,6 +199,7 @@ class PreviewPane(QWidget):
         c = self.canvas
         if path == self.path:
             self.details.setText(details or self.details.text())
+            self.info_changed.emit()
             return
         self.path = path
         if not path:
@@ -205,6 +216,7 @@ class PreviewPane(QWidget):
                 c.add_entries([Entry(path, muted=self.config.autoplay_audio == "none")])
             self._apply_loop()
         self._set_buttons()
+        self.info_changed.emit()
 
     def set_loop(self, on: bool):
         """The Loop toggle: loop the preview, or stop at its end (remembered)."""

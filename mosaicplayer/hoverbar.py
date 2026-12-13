@@ -280,6 +280,7 @@ def paint_bars(p: QPainter, bars: Bars, tile, opacity: float, hot: str | None,
         pos, dur = tile.progress()
         _slider(p, c["seek"], pos / dur if dur > 0 else 0.0, QColor(255, 255, 255),
                 thick=hot == "seek")
+        _bookmarks(p, c["seek"], getattr(tile, "bookmarks", ()), dur)
         if bars.times:
             p.setPen(MUTED)
             p.drawText(bars.times[0], Qt.AlignVCenter | Qt.AlignRight, _fmt(pos))
@@ -338,6 +339,17 @@ def _slider(p: QPainter, r: QRectF, fraction: float, fill: QColor, thick=False):
     p.drawRoundedRect(track, h / 2, h / 2)
     p.setBrush(fill)
     p.drawRoundedRect(QRectF(track.left(), track.top(), track.width() * fraction, h), h / 2, h / 2)
+
+
+def _bookmarks(p: QPainter, r: QRectF, marks, duration: float):
+    """Each bookmark: a small upright mark in the accent colour on the seek bar."""
+    if duration <= 0:
+        return
+    p.setPen(QPen(QColor(0, 0, 0, 140), 1))
+    p.setBrush(ACCENT_COLOR)
+    for b in marks:
+        x = r.left() + r.width() * min(max(b / duration, 0.0), 1.0)
+        p.drawRoundedRect(QRectF(x - 2, r.center().y() - 6, 4, 12), 1.5, 1.5)
 
 
 def _drag_icon(p: QPainter, box: QRectF, color: QColor):

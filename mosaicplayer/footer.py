@@ -124,6 +124,7 @@ class Footer(QWidget):
         self.update()
 
     def _place_context(self):
+        """Also when the context's contents change (another file: another width)."""
         if self.context is not None:
             self.context.setGeometry(self.controls()["context"].toAlignedRect())
 
@@ -135,20 +136,25 @@ class Footer(QWidget):
         """name -> rect, all in one group in the bottom centre (2.14): "library",
         "mode"; "play", "mute", "volume" (the slider's hit area), "level"
         (readout); "clear", "maximize", "fullscreen", "details". With a context
-        (Browse) the playing controls sit at the left, the window buttons at the
-        right and "context" between them, instead of "mode" and "clear"."""
+        (Browse) "context" takes the place of "mode" and "clear": the playing
+        controls, the context at its own width and the window buttons, one
+        group in the centre (the context shrinks when the window is narrow)."""
         y = (HEIGHT - BTN) / 2
         if self.context is not None:
-            library = QRectF(PAD, y, BTN, BTN)
+            fixed = (BTN + 12 + PLAY + 14 + BTN + 4 + SLIDER_W + 6 + self._level_width()
+                     + 2 * GROUP_GAP + BTN + 4 + BTN + 8 + BTN)
+            natural = getattr(self.context, "natural_width", self.context.sizeHint().width)()
+            ctx_w = max(0.0, min(float(natural), self.width() - 2 * PAD - fixed))
+            x = max(PAD, (self.width() - fixed - ctx_w) / 2)
+            library = QRectF(x, y, BTN, BTN)
             play = QRectF(library.right() + 12, (HEIGHT - PLAY) / 2, PLAY, PLAY)
             mute = QRectF(play.right() + 14, y, BTN, BTN)
             volume = QRectF(mute.right() + 4, y, SLIDER_W, BTN)
             level = QRectF(volume.right() + 6, y, self._level_width(), BTN)
-            details = QRectF(self.width() - PAD - BTN, y, BTN, BTN)
-            fullscreen = QRectF(details.left() - 8 - BTN, y, BTN, BTN)
-            maximize = QRectF(fullscreen.left() - 4 - BTN, y, BTN, BTN)
-            left = level.right() + GROUP_GAP
-            context = QRectF(left, 4, max(0.0, maximize.left() - GROUP_GAP - left), HEIGHT - 8)
+            context = QRectF(level.right() + GROUP_GAP, 4, ctx_w, HEIGHT - 8)
+            maximize = QRectF(context.right() + GROUP_GAP, y, BTN, BTN)
+            fullscreen = QRectF(maximize.right() + 4, y, BTN, BTN)
+            details = QRectF(fullscreen.right() + 8, y, BTN, BTN)
             return {"details": details, "library": library, "play": play, "mute": mute,
                     "volume": volume, "level": level, "maximize": maximize,
                     "fullscreen": fullscreen, "context": context}

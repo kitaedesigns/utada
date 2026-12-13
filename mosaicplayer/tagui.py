@@ -351,6 +351,11 @@ class TagDialog(QDialog):
         row.addWidget(add)
         col.addLayout(row)
         self.list = QListWidget()
+        # A click on the name ticks it too (a click on the box already does).
+        self._pressed = None
+        self.list.itemPressed.connect(lambda item: setattr(
+            self, "_pressed", (item, item.checkState())))
+        self.list.itemClicked.connect(self._clicked)
         col.addWidget(self.list, 1)
         hint = QLabel("Tick a tag to add it, untick to take it off. "
                       "A half tick means some of the files have it.")
@@ -377,6 +382,11 @@ class TagDialog(QDialog):
             if librarydb.tag_key(name) not in self.before:
                 self._add_row(name, Qt.Unchecked, colors.get(librarydb.tag_key(name)))
         self.resize(360, 360)
+
+    def _clicked(self, item):
+        pressed, self._pressed = self._pressed, None
+        if pressed is not None and pressed[0] is item and item.checkState() == pressed[1]:
+            item.setCheckState(Qt.Unchecked if item.checkState() == Qt.Checked else Qt.Checked)
 
     def _filter(self, text: str):
         needle = text.strip().casefold()

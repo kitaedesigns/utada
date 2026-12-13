@@ -7,7 +7,9 @@
 - ``tag`` and ``media_tag``: any number of tags per file;
 - ``playlist`` and ``playlist_item``: manual playlists (an ordered list of
   files; a file can be in many) and smart playlists (a saved tag rule such as
-  ``keynote AND 2025`` whose contents follow the tags).
+  ``keynote AND 2025`` whose contents follow the tags);
+- per file, its own view settings: mirrored or not (``flip``) and its
+  bookmarks (seconds, as JSON). They follow the file like its tags do.
 
 Every change goes through a small journal, so each user action is one
 ``Change`` that ``undo`` and ``redo`` replay row by row (one Ctrl+Z undoes
@@ -35,7 +37,7 @@ from .playlist import media_kind, natural_key
 log = logging.getLogger(__name__)
 
 FILE_NAME = "library.db"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 FINGERPRINT_CHUNK = 1 << 20  # hash of the first and last 1 MB, plus the size
 MANUAL, SMART = "manual", "smart"
 # New tags' colours, in turn. No red, orange or yellow: the plan keeps red for
@@ -51,7 +53,9 @@ CREATE TABLE media (
     size INTEGER,
     mtime REAL,
     fingerprint TEXT,
-    last_seen REAL
+    last_seen REAL,
+    flip INTEGER,
+    bookmarks TEXT
 );
 CREATE INDEX media_fingerprint ON media(fingerprint);
 CREATE TABLE tag (
@@ -308,9 +312,14 @@ class LibraryDB:
             con.commit()
         elif version > SCHEMA_VERSION:
             raise sqlite3.DatabaseError(f"made by a newer version (schema {version})")
-        elif version < SCHEMA_VERSION and self.path is not None:
-            # Future upgrades: keep a copy of the old file first.
-            shutil.copy2(self.path, self.path.with_name(f"{self.path.stem}.v{version}.bak"))
+        elif version < SCHEMA_VERSION:
+            if self.path is not None:  # keep a copy of the old file first
+                shutil.copy2(self.path, self.path.with_name(f"{self.path.stem}.v{version}.bak"))
+            if version < 2:  # v2: each file's flip and bookmarks
+                con.execute("ALTER TABLE media ADD COLUMN flip INTEGER")
+                con.execute("ALTER TABLE media ADD COLUMN bookmarks TEXT")
+            con.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            con.commit()
         con.execute("PRAGMA foreign_keys = OFF")
         return con
 
@@ -448,8 +457,39 @@ class LibraryDB:
         self.con.execute("INSERT OR IGNORE INTO media_tag (media_id, tag_id) "
                          "SELECT ?, tag_id FROM media_tag WHERE media_id = ?", (keep, gone))
         self.con.execute("DELETE FROM media_tag WHERE media_id = ?", (gone,))
+        self.con.execute("UPDATE media SET flip = coalesce(flip, (SELECT flip FROM media "
+                         "WHERE id = ?)), bookmarks = coalesce(bookmarks, (SELECT bookmarks "
+                         "FROM media WHERE id = ?)) WHERE id = ?", (gone, gone, keep))
         self.con.execute("UPDATE playlist_item SET media_id = ? WHERE media_id = ?", (keep, gone))
         self.con.execute("DELETE FROM media WHERE id = ?", (gone,))
+
+    # each file's view: flip and bookmarks (not undone: they are settings, not edits)
+
+    def media_info(self, path: str) -> tuple[bool | None, list[float]]:
+        """The file's flip (None: never set) and bookmarks, in time order."""
+        with self._lock:
+            row = self.con.execute("SELECT flip, bookmarks FROM media WHERE key = ?",
+                                   (path_key(path),)).fetchone()
+        if row is None:
+            return None, []
+        try:
+            marks = sorted(float(t) for t in json.loads(row["bookmarks"] or "[]"))
+        except (TypeError, ValueError):
+            marks = []
+        return (None if row["flip"] is None else bool(row["flip"])), marks
+
+    def set_flip(self, path: str, flip: bool):
+        self._set_media(path, flip=int(bool(flip)))
+
+    def set_bookmarks(self, path: str, seconds):
+        self._set_media(path, bookmarks=json.dumps(sorted(round(float(t), 3) for t in seconds)))
+
+    def _set_media(self, path: str, **values):
+        with self._lock:
+            media = self.media_id(path)
+            self.con.execute(f"UPDATE media SET {', '.join(f'{k} = ?' for k in values)} "
+                             "WHERE id = ?", [*values.values(), media])
+            self.con.commit()
 
     def reconcile(self, folder: str, present: list[str], recursive=False) -> int:
         """A folder was listed: known files that vanished from it are looked for

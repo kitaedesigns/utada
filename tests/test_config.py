@@ -179,11 +179,15 @@ def test_v6_new_tiles_are_heard(isolated_settings):
     assert Config.load().autoplay_audio == "first"
 
 
-def test_v7_library_widens_by_the_folder_tree(isolated_settings):
-    _store(library_width=300, config_version=6)  # the files column was 300 wide
+def test_v9_the_library_starts_at_a_third_of_the_window(isolated_settings):
+    # (v7 widened it by the folder tree; v9 then starts it again at a third.)
+    assert Config().library_width == 0  # 0: a third of the window
+    _store(library_width=300, config_version=6)
     cfg = Config.load()
-    assert cfg.library_width == 300 + cfg.library_tree_width and cfg.library_tree_open
-    _store(library_width=700, config_version=7)
+    assert cfg.library_width == 0 and cfg.library_tree_open
+    _store(library_width=700, config_version=8)  # set before the change: a third, once
+    assert Config.load().library_width == 0
+    _store(library_width=700, config_version=9)  # dragged since: kept
     assert Config.load().library_width == 700
 
 

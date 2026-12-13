@@ -392,6 +392,16 @@ def draw_icon(p: QPainter, name: str, box: QRectF, color: QColor) -> None:
         path.lineTo(8.25, 6.75)
         path.closeSubpath()
         p.drawPath(path)
+    elif name == "bookmark":  # lucide bookmark
+        path.moveTo(12.67, 14.0)
+        path.lineTo(8.0, 11.33)
+        path.lineTo(3.33, 14.0)
+        path.lineTo(3.33, 3.33)
+        path.quadTo(3.33, 2.0, 4.67, 2.0)
+        path.lineTo(11.33, 2.0)
+        path.quadTo(12.67, 2.0, 12.67, 3.33)
+        path.closeSubpath()
+        p.drawPath(path)
     elif name == "tag":
         path.moveTo(2, 2.75)
         path.lineTo(7.5, 2.75)

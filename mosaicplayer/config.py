@@ -15,7 +15,7 @@ from PySide6.QtCore import QSettings
 from . import settings_file
 from .options import AUTO, GPU_COPY, GPU_ZERO_COPY, LOOP
 
-CONFIG_VERSION = 8
+CONFIG_VERSION = 9
 
 # Allowed values for the settings that pick from a fixed set.
 CHOICES = {
@@ -53,7 +53,7 @@ RANGES = {
     "hide_cursor_ms": (0, 60000),
     "recent_limit": (0, 50),
     "master_volume": (0.0, 1.0),
-    "library_width": (180, 1200),
+    "library_width": (0, 4000),
     "library_tree_width": (150, 600),
     "details_width": (240, 400),
     "enhance_max_tiles": (1, 20),
@@ -201,7 +201,9 @@ class Config:
 
     # Library sidebar (plan 2.7)
     library_open: bool = True
-    library_width: int = 520  # the whole library: folder tree and files
+    # The whole library (folder tree and files), the same in Playback and Browse;
+    # 0: a third of the window (until you drag it).
+    library_width: int = 0
     library_tree_open: bool = True  # the folder tree column (Ctrl+Shift+B)
     library_tree_width: int = 220
     library_view: str = "grid"
@@ -308,6 +310,10 @@ class Config:
             # v8: closing the app clears the wall; it starts empty (your request).
             # Settings > "Reopen the last session's videos" turns it back on.
             cfg.restore_session = False
+        if version < 9:
+            # v9: the library starts at a third of the window, in both modes
+            # (your request, 2026-12-13); drag it and that width is kept.
+            cfg.library_width = 0
         cfg._defaults = cfg.playlist_settings()
         return cfg
 

@@ -114,6 +114,7 @@ class Canvas(QOpenGLWidget):
         # destination chips ((label, color), the first three destinations).
         self.send_handler = None  # (tiles, destination index, copy)
         self.move_menu_handler = None  # (tiles, global QPoint)
+        self.store = None  # the library database: each file's flip and bookmarks
         self.chips: list[tuple[str, str]] = []
         self._wheel_scrub_end = QTimer(self, singleShot=True, interval=350)
         self._wheel_scrub_end.timeout.connect(self._end_wheel_scrub)
@@ -243,6 +244,8 @@ class Canvas(QOpenGLWidget):
         tile.failed.connect(self.update)
         tile.reached_end.connect(lambda t=tile: self._on_reached_end(t))
         tile.play_gate = self._may_play
+        tile.store = self.store
+        tile.load_view(new_file=False)  # a wall layout's own flip stays if never set
         if not entry.paused and not self._may_play(tile):
             tile.set_paused(True)  # over the limit of videos playing at once
             tile.limited = True
@@ -2045,6 +2048,59 @@ class Canvas(QOpenGLWidget):
             self.message.emit("End of the queue" if len(files) > 1 else nothing)
             return
         self.replace_tile(tile, following)
+
+    # --- bookmarks: moments in a video to jump back to ---------------------------
+
+    def add_bookmark(self, tile: Tile):
+        """B: a bookmark where the video is now (not twice in the same second)."""
+        if tile.entry.kind != VIDEO:
+            self.message.emit("Bookmarks are for videos")
+            return
+        at = round(tile.progress()[0], 2)
+        if any(abs(b - at) < 1.0 for b in tile.bookmarks):
+            self.message.emit(f"There is a bookmark at {_fmt(at)} already")
+            return
+        tile.set_bookmarks([*tile.bookmarks, at])
+        self.message.emit(f"Bookmark at {_fmt(at)} (Left/Right jump between bookmarks)")
+        self.update()
+
+    def remove_bookmark(self, tile: Tile, at: float | None = None):
+        """One bookmark, or with ``at`` None all of the video's."""
+        tile.set_bookmarks([] if at is None else [b for b in tile.bookmarks if b != at])
+        self.update()
+
+    def jump_bookmark(self, tile: Tile, step: int) -> bool:
+        """Left/Right on a video with bookmarks: the previous or next one (before
+        the first: the start). False when it has none (the keys seek instead)."""
+        if tile.entry.kind != VIDEO or not tile.bookmarks:
+            return False
+        now = tile.progress()[0]
+        if step > 0:
+            later = [b for b in tile.bookmarks if b > now + 0.5]
+            if not later:
+                self.message.emit("No bookmark after this")
+                return True
+            to = later[0]
+        else:
+            # Just after a bookmark (it was jumped to and played on a moment): the one before.
+            earlier = [b for b in tile.bookmarks if b < now - 1.5]
+            to = earlier[-1] if earlier else 0.0
+        tile.seek_to(to, exact=True)
+        return True
+
+    def bookmark_at(self, tile: Tile, pos: QPointF) -> float | None:
+        """The bookmark whose mark on the seek bar is at ``pos``, if any."""
+        bars = self._bars_for(tile)
+        seek = bars.controls.get("seek") if bars is not None else None
+        duration = tile.progress()[1]
+        if seek is None or duration <= 0 or not tile.bookmarks:
+            return None
+        if abs(pos.y() - seek.center().y()) > seek.height() / 2 + 4:
+            return None
+        best = min(tile.bookmarks, key=lambda b: abs(seek.left() + seek.width() * b / duration
+                                                    - pos.x()))
+        x = seek.left() + seek.width() * best / duration
+        return best if abs(x - pos.x()) <= 6 else None
 
     def replace_with_random(self, tile: Tile, quiet=False) -> bool:
         in_use = {t.entry.path for t in self.tiles}

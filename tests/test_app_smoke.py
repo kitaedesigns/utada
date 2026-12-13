@@ -3031,6 +3031,8 @@ def test_browse_mode_previews_the_chosen_file_and_pauses_the_wall(app, window, t
     assert t.paused and [x.paused for x in c.tiles] == wall
     _run(window, "Space").trigger()
     assert not t.paused
+    pump(app, 0.3)  # mpv's late report of the first press doesn't undo the second
+    assert not t.paused and not t.player.pause
     muted = t.entry.muted
     _run(window, "M").trigger()
     assert t.entry.muted is not muted
@@ -3091,6 +3093,129 @@ def test_browse_mode_previews_the_chosen_file_and_pauses_the_wall(app, window, t
                                                  Qt.NoModifier)) is True
     window.toggle_play_all()
     assert not any(t.paused for t in c.tiles)
+
+
+def test_bookmarks_flip_per_file_and_keys_follow_the_mouse(app, window, talks, tmp_path):
+    from PySide6.QtCore import QPoint
+    long = tmp_path / "long.mp4"  # long enough to jump about in
+    subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                    "testsrc2=size=320x180:rate=25:duration=12", "-c:v", "libx264", "-preset",
+                    "ultrafast", "-pix_fmt", "yuv420p", str(long)], check=True)
+    c, s, db = window.canvas, window.sidebar, window.library_db
+    window.resize(1400, 800)
+    window.load([str(long), str(talks / "t0.mp4")])
+    assert _wait(app, lambda: len(c.tiles) == 2 and all(t.frames_drawn for t in c.tiles))
+    t = next(x for x in c.tiles if x.entry.path == str(long))
+    t.set_paused(True)
+    c.hovered = t
+    at = lambda: t.progress()[0]
+
+    def go(seconds):
+        t.seek_to(seconds, exact=True)
+        assert _wait(app, lambda: abs(at() - seconds) < 0.1)
+    # Flip is the file's: kept in the library, back when the file comes back.
+    t.toggle_flip()
+    assert db.media_info(str(long))[0] is True
+    c.replace_tile(t, str(talks / "t1.mp4"))
+    assert not t.entry.flip  # another file: not mirrored
+    c.replace_tile(t, str(long))
+    assert t.entry.flip
+    assert _wait(app, lambda: t.progress()[1] > 10)
+    t.set_paused(True)
+    # B: bookmarks; Left/Right jump between them; Ctrl+Left/Right still seek.
+    go(3.0)
+    _run(window, "B").trigger()
+    go(8.0)
+    _run(window, "B").trigger()
+    _run(window, "B").trigger()  # not twice at the same moment
+    marks = t.bookmarks
+    assert [round(b) for b in marks] == [3, 8] and db.media_info(str(long))[1] == marks
+    go(0.0)
+    _run(window, "Right").trigger()
+    assert _wait(app, lambda: abs(at() - marks[0]) < 0.1)
+    _run(window, "Right").trigger()
+    assert _wait(app, lambda: abs(at() - marks[1]) < 0.1)
+    _run(window, "Left").trigger()
+    assert _wait(app, lambda: abs(at() - marks[0]) < 0.1)
+    seeks = []
+    t.seek = seeks.append
+    _run(window, "Ctrl+Left").trigger()
+    _run(window, "Right").trigger()  # (jumps, doesn't seek)
+    del t.seek
+    assert seeks == [-5]
+    # Right-click a bookmark's mark: its menu (jump, delete, delete all).
+    c.show_bar(t)
+    seek = c._bars_for(t).controls["seek"]
+    mark = QPoint(round(seek.left() + seek.width() * marks[1] / t.progress()[1]),
+                  round(seek.center().y()))
+    assert window.bookmark_menu(c.mapToGlobal(QPoint(5, 5))) is None  # not on a mark
+    menu = window.bookmark_menu(c.mapToGlobal(mark))
+    acts = {a.text(): a for a in menu.actions()}
+    assert set(acts) == {f"Jump to 0:0{int(marks[1])}", "Delete bookmark",
+                         "Delete all 2 bookmarks"}
+    acts["Delete bookmark"].trigger()
+    assert t.bookmarks == marks[:1] and db.media_info(str(long))[1] == marks[:1]
+    # T, Ctrl+P and the destinations act on what the mouse is over.
+    s.add_root(str(talks))
+    assert _wait(app, lambda: len(s.model.rows) == 10)
+    s.grid.setCurrentIndex(s.model.index(s.model.row_of_path(str(talks / "t5.mp4")), 0))
+    centre = lambda w: w.mapToGlobal(w.rect().center())
+    window._mouse_pos = lambda: centre(s)
+    assert window._send_paths_now() == [str(talks / "t5.mp4")]
+    window._mouse_pos = lambda: centre(c)
+    assert window._send_paths_now() == [str(long)]
+    # The library: a third of the window, and as wide in Browse as in Playback.
+    pump(app, 0.3)
+    total = sum(window.body.sizes())
+    assert window.cfg.library_width == 0 and abs(s.width() - total // 3) < 12
+    window.body.setSizes([500, total - 500, 0, 0])
+    window._library_resized()
+    assert window.cfg.library_width == s.width() == 500
+    window.set_app_mode("browse")
+    pump(app, 0.3)
+    assert abs(s.width() - 500) < 4
+    window.body.setSizes([450, 0, total - 450, 0])
+    window._library_resized()
+    window.set_app_mode("playback")
+    pump(app, 0.3)
+    assert abs(s.width() - 450) < 4 and window.cfg.library_width == 450
+    window.set_app_mode("browse")
+    pv, f = window.preview, window.footer
+    s.grid.setCurrentIndex(s.model.index(s.model.row_of_path(str(talks / "t2.mp4")), 0))
+    assert _wait(app, lambda: pv.path == str(talks / "t2.mp4"))
+    # Browse: T on the preview is its file; the footer's controls are centred.
+    window._mouse_pos = lambda: centre(pv)
+    pv.show_file(str(long))  # (dropped on the preview: not the library's selection)
+    assert window._send_paths_now() == [str(long)]
+    window._mouse_pos = lambda: centre(s)
+    assert window._send_paths_now() == [str(talks / "t2.mp4")]
+    ctl = f.controls()
+    assert abs(ctl["library"].left() - (f.width() - ctl["details"].right())) < 2
+    assert abs(ctl["context"].width() - pv.info_bar.width()) <= 1 and pv.info_bar.width() > 300
+    window.set_app_mode("playback")
+
+
+def test_a_click_on_a_tags_name_ticks_it(app, window, talks):
+    from PySide6.QtTest import QTest
+    from mosaicplayer import tagui
+    db = window.library_db
+    db.edit_tags([str(talks / "t0.mp4")], add=["keynote", "panel"])
+    dlg = tagui.TagDialog(db, [str(talks / "t1.mp4")], window)
+    dlg.show()
+    pump(app, 0.1)
+    row = next(dlg.list.item(i) for i in range(dlg.list.count())
+               if dlg.list.item(i).text() == "keynote")
+    r = dlg.list.visualItemRect(row)
+    name = QPoint(r.right() - 20, r.center().y())  # on the name, not the box
+    QTest.mouseClick(dlg.list.viewport(), Qt.LeftButton, Qt.NoModifier, name)
+    assert row.checkState() == Qt.Checked
+    QTest.mouseClick(dlg.list.viewport(), Qt.LeftButton, Qt.NoModifier, name)
+    assert row.checkState() == Qt.Unchecked
+    box = QPoint(r.left() + 10, r.center().y())  # the box: one tick, not two
+    QTest.mouseClick(dlg.list.viewport(), Qt.LeftButton, Qt.NoModifier, box)
+    assert row.checkState() == Qt.Checked
+    assert dlg.result_tags() == (["keynote"], [])
+    dlg.close()
 
 
 def test_hovering_a_video_thumbnail_previews_its_content(app, window, talks):

@@ -8,13 +8,14 @@ import time
 from dataclasses import fields
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QEvent, QPointF, Qt, QTimer, QUrl
-from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QKeySequence
+import shiboken6
+from PySide6.QtCore import QByteArray, QEvent, QPoint, QPointF, Qt, QTimer, QUrl
+from PySide6.QtGui import QAction, QActionGroup, QCursor, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (QCheckBox, QDialog, QFileDialog, QInputDialog, QLabel,
                                QMainWindow, QMenu, QMessageBox, QPushButton,
                                QVBoxLayout, QWidget)
 
-from . import (APP_NAME, __version__, browse, destinations, details, fileops, librarydb, sendto, settings_file,
+from . import (APP_NAME, __version__, browse, destinations, details, fileops, hoverbar, librarydb, sendto, settings_file,
                losslesscut, quickopen, radial, tagui, theme, trash, winmode)
 from .canvas import FREE_TILES, MAX_TILES, TILE_MIME, WALL_FULL_TEXT, Canvas
 from .undo import Step, UndoStack
@@ -43,7 +44,8 @@ HELP = f"""<h3>{APP_NAME} keys</h3><table cellspacing=4>
 <tr><td><b>Right-click</b>, <b>Shift+right-click</b></td><td>the ring (move, tags, rotate, flip, LosslessCut), the full menu</td><td><b>Ctrl+Shift+E</b></td><td>Playback or Browse mode</td></tr>
 <tr><td><b>Ctrl+B</b>, <b>Ctrl+I</b></td><td>library, details panel</td><td><b>Ctrl+E</b></td><td>show the current file in Explorer</td></tr>
 <tr><td><b>PgDn</b>, <b>N</b></td><td>next file in the folder</td><td><b>PgUp</b>, <b>P</b></td><td>previous file in the folder</td></tr>
-<tr><td><b>Wheel</b>, <b>Ctrl+wheel</b></td><td>zoom the video under the mouse, toward it</td><td><b>← →</b></td><td>seek current video (GIF, image: previous / next in folder)</td></tr>
+<tr><td><b>Wheel</b>, <b>Ctrl+wheel</b></td><td>zoom the video under the mouse, toward it</td><td><b>← →</b></td><td>seek current video; with bookmarks, jump between them (GIF, image: previous / next in folder)</td></tr>
+<tr><td><b>B</b></td><td>bookmark this moment of the video (right-click its mark to delete)</td><td><b>Ctrl+← →</b></td><td>seek ±5 s, bookmarks or not</td></tr>
 <tr><td><b>+ / −</b></td><td>zoom in / out</td><td><b>0</b>, <b>Z</b></td><td>reset zoom (fit); <b>1</b>: 100 %</td></tr>
 <tr><td><b>Middle-drag</b>, <b>Shift+arrows</b></td><td>pan a zoomed tile</td><td><b>Shift+wheel</b></td><td>seek ±5 s</td></tr>
 <tr><td><b>Double-click</b>, <b>Enter</b></td><td>focus one video</td><td><b>Esc</b></td><td>show all / leave fullscreen</td></tr>
@@ -54,7 +56,7 @@ HELP = f"""<h3>{APP_NAME} keys</h3><table cellspacing=4>
 <tr><td><b>T</b></td><td>tags of the file (or the selected files)</td><td><b>Ctrl+P</b></td><td>add to a playlist</td></tr>
 <tr><td><b>Alt+1</b>–<b>Alt+5</b></td><td>puzzle, rows, columns, grid, fixed grid</td><td><b>R</b></td><td>reshuffle puzzle</td></tr>
 <tr><td><b>C</b></td><td>allow cropping on / off</td><td><b>[ ]</b></td><td>gap smaller / bigger</td></tr>
-<tr><td><b>B</b></td><td>puzzle tile sizes: equal / balanced / fill</td><td><b>E</b></td><td>Enhance: sharper upscaling on the current tile</td></tr>
+<tr><td><b>Shift+B</b></td><td>puzzle tile sizes: equal / balanced / fill</td><td><b>E</b></td><td>Enhance: sharper upscaling on the current tile</td></tr>
 <tr><td><b>Alt++ / Alt+−</b>, <b>Alt+wheel</b></td><td>make current tile bigger / smaller</td><td><b>Alt+0</b></td><td>normal size</td></tr>
 <tr><td><b>S</b></td><td>random positions for all</td><td></td><td></td></tr>
 <tr><td><b>Y</b></td><td>sync all to current video's time</td><td><b>Home</b></td><td>restart all</td></tr>
@@ -202,8 +204,8 @@ class MainWindow(QMainWindow):
         self.sidebar.current_changed.connect(self._on_library_current)
         self.body.splitterMoved.connect(self._library_resized)
         self.sidebar.setVisible(config.library_open)
-        self.body.setSizes([config.library_width if config.library_open else 0, 10_000, 0,
-                            config.details_width if config.details_open else 0])
+        self.body.setSizes([(config.library_width or 5_000) if config.library_open else 0,
+                            10_000, 0, config.details_width if config.details_open else 0])
         central = QWidget(self)
         column = QVBoxLayout(central)
         column.setContentsMargins(0, 0, 0, 0)
@@ -238,6 +240,9 @@ class MainWindow(QMainWindow):
         # R22: tags and playlists, in library.db next to settings.json; their
         # changes are steps in the same undo history.
         self.library_db = librarydb.LibraryDB(librarydb.default_path())
+        self.canvas.store = self.preview.canvas.store = self.library_db  # flip, bookmarks
+        self.preview.info_changed.connect(lambda: (self.footer._place_context(),
+                                                   self.footer.update()))
         self.tagging = tagui.Tagging(self.library_db, self.history, self, toast=self.toast)
         self.tagging.play_requested.connect(self.play_queue)
         self.tagging.open_requested.connect(self.load)
@@ -345,9 +350,10 @@ class MainWindow(QMainWindow):
 
     def _left_right(self, tile: Tile, step: int):
         # GIFs and images have no timeline (plan 2.2, 2.4): flip through the folder.
+        # A video with bookmarks jumps between them; Ctrl+Left/Right still seek.
         if tile.entry.kind in (GIF, IMAGE):
             self._active_canvas().step_image(tile, step)
-        else:
+        elif not self._active_canvas().jump_bookmark(tile, step):
             tile.seek(5 * step)
 
     def _current(self, fn):
@@ -490,6 +496,14 @@ class MainWindow(QMainWindow):
                   self._current(lambda t: self._left_right(t, -1)), ["Left"])
         self._act(m, "Seek forward 5 s (GIF, image: next in folder)",
                   self._current(lambda t: self._left_right(t, 1)), ["Right"])
+        self._act(m, "Seek back 5 s (also with bookmarks)",
+                  self._current(lambda t: t.seek(-5)), ["Ctrl+Left"])
+        self._act(m, "Seek forward 5 s (also with bookmarks)",
+                  self._current(lambda t: t.seek(5)), ["Ctrl+Right"])
+        self._act(m, "Bookmark this moment (Left/Right jump between bookmarks)",
+                  self._current(lambda t: on().add_bookmark(t)), ["B"], icon="bookmark")
+        self._act(m, "Delete the current video's bookmarks",
+                  self._current(lambda t: on().remove_bookmark(t)))
         self._act(m, "Next file in the current tile's folder",
                   lambda: self._step_file(1), ["PgDown", "N"])
         self._act(m, "Previous file in the current tile's folder",
@@ -532,7 +546,7 @@ class MainWindow(QMainWindow):
                             checkable=True, checked=self.cfg.size_balance == key)
             group.addAction(act)
             self.balance_actions[key] = act
-        self._act(None, "Cycle tile sizes", self.cycle_balance, ["B"])
+        self._act(None, "Cycle tile sizes", self.cycle_balance, ["Shift+B"])
         m.addSeparator()
         self._act(m, "Reshuffle puzzle", lambda: c.schedule_relayout(reshuffle=True), ["R"])
         self._act(m, "Reset all video sizes", c.reset_all_sizes)
@@ -621,6 +635,10 @@ class MainWindow(QMainWindow):
         c = self.canvas
         if c.cancel_pick():
             return  # right-click while choosing a tile to replace: cancel
+        menu = self.bookmark_menu(event.globalPos())
+        if menu is not None:
+            menu.exec(event.globalPos())
+            return
         if self.app_mode == browse.BROWSE:
             # Browse: the preview's file has the ring (with rotate and flip); the
             # wall is hidden, so nowhere else opens the wall's menus.
@@ -636,6 +654,24 @@ class MainWindow(QMainWindow):
             self.classic_menu(tile, event.globalPos())  # Shift+right-click: the full menu
             return
         self.tile_ring(tile, event.globalPos())
+
+    def bookmark_menu(self, where) -> QMenu | None:
+        """Right-click on a bookmark's mark on a seek bar: jump there, delete it,
+        or delete them all. None when ``where`` (global) is not on a mark."""
+        on = self._active_canvas()
+        pos = on.mapFromGlobal(where).toPointF()
+        tile = on.tile_at(pos)
+        at = on.bookmark_at(tile, pos) if tile is not None else None
+        if at is None:
+            return None
+        menu = QMenu(self)
+        menu.addAction(f"Jump to {hoverbar._fmt(at)}", lambda: tile.seek_to(at, exact=True))
+        menu.addAction(theme.icon("trash", theme.DANGER), "Delete bookmark",
+                       lambda: on.remove_bookmark(tile, at))
+        if len(tile.bookmarks) > 1:
+            menu.addAction(f"Delete all {len(tile.bookmarks)} bookmarks",
+                           lambda: on.remove_bookmark(tile))
+        return menu
 
     def tile_ring(self, tile: Tile, where):
         """The radial menu for ``tile`` (and the selection it belongs to)."""
@@ -1384,11 +1420,27 @@ class MainWindow(QMainWindow):
             [(d.label, d.color, d.path, d.problem()) for d in self.destinations])
         self.canvas.update()
 
+    def _mouse_pos(self) -> QPoint:
+        return QCursor.pos()  # (tests give their own)
+
+    def _under_mouse(self, widget) -> bool:
+        return (widget is not None and widget.isVisible()
+                and widget.rect().contains(widget.mapFromGlobal(self._mouse_pos())))
+
     def _send_paths_now(self) -> list[str]:
-        """What the Edit menu's Move to / Copy to act on: the library's selected
-        files when it has the keyboard, else the selected (or current) tiles."""
-        return self.sidebar.library_selection() or [
-            t.entry.path for t in self.canvas.targets if "://" not in t.entry.path]
+        """What T, Ctrl+P, Move to and Copy to act on: what the mouse is over
+        (the library's selected files, or the video: the wall's selected or
+        current tiles, Browse's preview); away from both, the library's
+        selection when it has the keyboard, else the tiles."""
+        on = self._active_canvas()
+        tiles = [t.entry.path for t in on.targets if "://" not in t.entry.path]
+        pane = self.sidebar.pane
+        for lib in (self.sidebar, pane if pane is not None and shiboken6.isValid(pane) else None):
+            if self._under_mouse(lib):
+                return lib.selected_paths()
+        if self._under_mouse(on):
+            return tiles
+        return self.sidebar.library_selection() or tiles
 
     def _fill_send_menu(self, menu: QMenu, paths, copy: bool):
         """``paths``: a callable giving the files, asked when an item is chosen."""
@@ -1960,13 +2012,13 @@ class MainWindow(QMainWindow):
             self.footer.set_context(self.preview.info_bar)  # the preview's row, below
             self._remember_details_width()
             self.details_panel.hide()
-            total = max(2, sum(self.body.sizes()))
-            self.body.setSizes([int(total * 0.62), 0, total - int(total * 0.62), 0])
+            self._apply_panel_sizes()  # the library as wide as in Playback
             item = s.current_item()
             if item is not None:
                 self._browse_current(item)
             s.setFocus()
         else:
+            self._remember_library_width()  # dragged in Browse: Playback has it too
             self.app_mode = mode
             self.preview.stop()
             self.preview.hide()
@@ -2076,17 +2128,25 @@ class MainWindow(QMainWindow):
         if self.app_mode == browse.BROWSE or not self.sidebar.isVisible():
             return
         total = sum(self.body.sizes())
-        width = max(180, min(int(width), 1200, int(total * 0.7)))
+        width = max(180, min(int(width), 4000, int(total * 0.7)))
         self.cfg.library_width = width
         self._apply_panel_sizes()
         self._save_audio.start()
 
     # --- the Details panel (2.14) ----------------------------------------------------
 
+    def _library_px(self, total: int) -> int:
+        """The library's width: the saved one, else a third of the window."""
+        return min(self.cfg.library_width or total // 3, int(total * 0.8))
+
     def _apply_panel_sizes(self):
-        """The open panels at their saved widths; the wall gets the rest."""
+        """The open panels at their saved widths; the wall (Browse: the
+        preview) gets the rest."""
         total = max(2, sum(self.body.sizes()))
-        lib = self.cfg.library_width if self.sidebar.isVisible() else 0
+        lib = self._library_px(total) if self.sidebar.isVisible() else 0
+        if self.app_mode == browse.BROWSE:
+            self.body.setSizes([lib, 0, max(1, total - lib), 0])
+            return
         det = self.cfg.details_width if self.details_panel.isVisible() else 0
         self.body.setSizes([lib, max(1, total - lib - det), 0, det])
 
@@ -2099,7 +2159,7 @@ class MainWindow(QMainWindow):
 
     def _reset_panel_width(self, index: int):
         """Double-click on a divider: that panel goes back to its first width."""
-        if self.app_mode == browse.BROWSE:
+        if self.app_mode == browse.BROWSE and index != 1:
             return
         if index == 1 and self.sidebar.isVisible():
             self.cfg.library_width = Config().library_width
@@ -2213,10 +2273,9 @@ class MainWindow(QMainWindow):
         self.cfg.save()
 
     def _remember_library_width(self):
-        if self.app_mode == browse.BROWSE:
-            return  # Browse's wide grid isn't the library's own width
+        """The library's width, the same in Playback and Browse."""
         width = self.sidebar.width()
-        if self.sidebar.isVisible() and width >= self.sidebar.minimumWidth():
+        if self.isVisible() and self.sidebar.isVisible() and width >= self.sidebar.minimumWidth():
             self.cfg.library_width = width
 
     def play_queue(self, paths: list[str]):
@@ -2363,6 +2422,8 @@ class MainWindow(QMainWindow):
 
     def showEvent(self, event):
         super().showEvent(event)
+        if not self.cfg.library_width:  # a third of the window, once it has its size
+            QTimer.singleShot(0, self._apply_panel_sizes)
         if sys.platform == "win32":
             winmode.set_topmost(int(self.winId()), self.cfg.stay_on_top)
 

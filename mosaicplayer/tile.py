@@ -179,6 +179,10 @@ class Tile(QObject):
                  crop=False, master=None):
         super().__init__(parent)
         self.entry = entry
+        # The file's own view, kept in the library database (``store``, set by
+        # the canvas): its flip and its bookmarks (seconds, in order).
+        self.store = None
+        self.bookmarks: list[float] = []
         self.master = master  # audio.MasterAudio (plan 2.5); None: no master
         self.policy = policy
         self.end_action = end_action
@@ -197,6 +201,7 @@ class Tile(QObject):
         self.frames_drawn = 0  # for the stats overlay
         self._dirty = True
         self._paused = bool(entry.paused)
+        self._pause_set_at = 0.0  # when the app last set pause (mpv's reports lag)
         self._hwdec_current = "no"
         self._resume_at = entry.position  # restore a saved playlist position once
         self._at_end = False
@@ -339,6 +344,11 @@ class Tile(QObject):
             self._on_render_update()
 
     def _on_pause(self, _name, value):
+        # mpv reports from its own thread: a report of the state before a quick
+        # second press (Space twice) must not undo it. Changes mpv makes itself
+        # (paused at the end of a file) still come through.
+        if bool(value) != self._paused and time.monotonic() - self._pause_set_at < 0.5:
+            return
         self._paused = bool(value)
 
     def _on_hwdec(self, _name, value):
@@ -591,6 +601,7 @@ class Tile(QObject):
         if not paused and self._at_end:
             self.seek_to(0)  # stopped at the end ("stop" mode): play again from the start
         self._paused = paused
+        self._pause_set_at = time.monotonic()
         self.player.pause = paused
         self.entry.paused = paused
 
@@ -669,6 +680,24 @@ class Tile(QObject):
         """Mirror left to right. Drawn mirrored by the canvas: free, and it keeps
         the zero-copy GPU decoding (an mpv filter would not)."""
         self.entry.flip = not self.entry.flip
+        if self.store is not None and "://" not in self.entry.path:
+            self.store.set_flip(self.entry.path, self.entry.flip)
+
+    def load_view(self, new_file: bool):
+        """The file's remembered flip and bookmarks. ``new_file``: another file in
+        this tile, so a flip never set for it means not mirrored."""
+        flip, self.bookmarks = (self.store.media_info(self.entry.path)
+                                if self.store is not None and "://" not in self.entry.path
+                                else (None, []))
+        if flip is not None:
+            self.entry.flip = flip
+        elif new_file:
+            self.entry.flip = False
+
+    def set_bookmarks(self, seconds):
+        self.bookmarks = sorted(seconds)
+        if self.store is not None and "://" not in self.entry.path:
+            self.store.set_bookmarks(self.entry.path, self.bookmarks)
 
     @_while_open
     def _loop_value(self, action: str) -> str:
@@ -807,6 +836,7 @@ class Tile(QObject):
     def replace(self, path: str):
         """Load another file into this tile's player (volume and mute carry over)."""
         self.entry.path = path
+        self.load_view(new_file=True)
         self.error = None
         self.aspect_known = False
         self.has_audio = None

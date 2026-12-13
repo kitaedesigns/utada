@@ -238,3 +238,41 @@ def test_kinds_are_manual_or_smart(db):
     assert db.playlist(pid).kind == MANUAL
     with pytest.raises(RuleError):
         db.create_playlist("bad", SMART, "a AND")
+
+
+def test_each_files_flip_and_bookmarks_follow_it(db, files, tmp_path):
+    f = files[0]
+    assert db.media_info(f) == (None, [])  # never set: the tile keeps its own
+    db.set_flip(f, True)
+    db.set_bookmarks(f, [12.5, 3.25])
+    assert db.media_info(f) == (True, [3.25, 12.5])
+    assert db.media_info(files[1]) == (None, [])
+    other = tmp_path / "sorted"
+    other.mkdir()
+    new = str(other / "talk0.mp4")
+    os.replace(f, new)
+    assert db.moved(f, new)  # moved by the app
+    assert db.media_info(new) == (True, [3.25, 12.5])
+    db.set_flip(new, False)
+    db.set_bookmarks(new, [])
+    assert db.media_info(new) == (False, [])
+
+
+def test_a_version_1_file_gets_flip_and_bookmarks(tmp_path, files):
+    import sqlite3
+    path = tmp_path / "library.db"
+    con = sqlite3.connect(str(path))
+    con.executescript("CREATE TABLE media (id INTEGER PRIMARY KEY, path TEXT NOT NULL, "
+                      "key TEXT NOT NULL UNIQUE, size INTEGER, mtime REAL, fingerprint TEXT, "
+                      "last_seen REAL); PRAGMA user_version = 1;")
+    con.execute("INSERT INTO media (path, key) VALUES (?, ?)", (files[0], path_key(files[0])))
+    con.commit()
+    con.close()
+    d = LibraryDB(path)
+    try:
+        assert d.media_info(files[0]) == (None, [])
+        d.set_bookmarks(files[0], [7])
+        assert d.media_info(files[0]) == (None, [7.0])
+        assert (tmp_path / "library.v1.bak").exists()  # the old file is kept
+    finally:
+        d.close()
