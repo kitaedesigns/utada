@@ -63,6 +63,7 @@ QPushButton {{ background: {FIELD}; color: {TEXT}; border: none; border-radius: 
     padding: 6px 14px; min-height: 18px; }}
 QPushButton:hover {{ background: {FIELD_HOVER}; }}
 QPushButton:pressed {{ background: #33333a; }}
+QPushButton:checked {{ background: {ACCENT_SOFT}; color: #ffffff; }}
 QPushButton:default {{ background: {ACCENT}; color: #ffffff; }}
 QPushButton:default:hover {{ background: #6a9fff; }}
 QPushButton:disabled {{ color: {FAINT}; background: #18181c; }}
@@ -403,6 +404,22 @@ def draw_icon(p: QPainter, name: str, box: QRectF, color: QColor) -> None:
     elif name == "plus":
         p.drawLine(QPointF(8, 3), QPointF(8, 13))
         p.drawLine(QPointF(3, 8), QPointF(13, 8))
+    elif name == "repeat":  # lucide repeat, from its 24-unit grid
+        k = 16 / 24
+
+        def q(x, y):
+            return QPointF(x * k, y * k)
+        p.drawPolyline([q(17, 2), q(21, 6), q(17, 10)])
+        p.drawPolyline([q(7, 22), q(3, 18), q(7, 14)])
+        path.moveTo(q(3, 11))
+        path.lineTo(q(3, 10))
+        path.quadTo(q(3, 6), q(7, 6))
+        path.lineTo(q(21, 6))
+        path.moveTo(q(21, 13))
+        path.lineTo(q(21, 14))
+        path.quadTo(q(21, 18), q(17, 18))
+        path.lineTo(q(3, 18))
+        p.drawPath(path)
     elif name == "split":  # two panes side by side
         p.drawRoundedRect(QRectF(1.75, 2.25, 12.5, 11.5), 1.6, 1.6)
         p.drawLine(QPointF(8.0, 2.25), QPointF(8.0, 13.75))

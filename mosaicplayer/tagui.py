@@ -322,7 +322,9 @@ def _safe_name(name: str) -> str:
 
 class TagDialog(QDialog):
     """Tags of the chosen files: ticked = on every file, half-ticked = on some
-    (left as they are), unticked = removed. Type a name and press Enter to add."""
+    (left as they are), unticked = not on them. Every existing tag is listed (the
+    files' own first), so one is a tick away; typing filters the list, and Enter
+    ticks the tag typed, making it if it is new."""
 
     def __init__(self, db: LibraryDB, paths: list[str], parent=None):
         super().__init__(parent)
@@ -334,13 +336,14 @@ class TagDialog(QDialog):
         what = (f"“{os.path.basename(paths[0])}”" if n == 1 else _plural(n, "file"))
         col.addWidget(QLabel(f"Tags of {what}"))
         row = QHBoxLayout()
-        self.entry = QLineEdit(placeholderText="Type a tag and press Enter")
+        self.entry = QLineEdit(placeholderText="Find or add a tag, then press Enter")
         names = [t.name for t in db.tags()]
         completer = QCompleter(names, self)
         completer.setCaseSensitivity(Qt.CaseInsensitive)
         completer.setFilterMode(Qt.MatchContains)
         self.entry.setCompleter(completer)
         self.entry.returnPressed.connect(self.add_from_entry)
+        self.entry.textChanged.connect(self._filter)
         row.addWidget(self.entry, 1)
         add = QPushButton("Add")
         add.setAutoDefault(False)
@@ -349,7 +352,8 @@ class TagDialog(QDialog):
         col.addLayout(row)
         self.list = QListWidget()
         col.addWidget(self.list, 1)
-        hint = QLabel("Untick a tag to take it off. A half tick means some of the files have it.")
+        hint = QLabel("Tick a tag to add it, untick to take it off. "
+                      "A half tick means some of the files have it.")
         hint.setWordWrap(True)
         col.addWidget(hint)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
@@ -369,7 +373,16 @@ class TagDialog(QDialog):
             state = Qt.Checked if count == n else Qt.PartiallyChecked
             self._add_row(name, state, colors.get(key), tristate=state == Qt.PartiallyChecked)
             self.before[key] = state
-        self.resize(360, 320)
+        for name in sorted(names, key=natural_key):  # the rest of the library's tags
+            if librarydb.tag_key(name) not in self.before:
+                self._add_row(name, Qt.Unchecked, colors.get(librarydb.tag_key(name)))
+        self.resize(360, 360)
+
+    def _filter(self, text: str):
+        needle = text.strip().casefold()
+        for i in range(self.list.count()):
+            item = self.list.item(i)
+            item.setHidden(bool(needle) and needle not in item.text().casefold())
 
     def _add_row(self, name, state, color=None, tristate=False):
         item = QListWidgetItem(swatch(color), name)
@@ -383,7 +396,7 @@ class TagDialog(QDialog):
 
     def add_from_entry(self):
         name = librarydb.clean_tag(self.entry.text())
-        self.entry.clear()
+        self.entry.clear()  # also shows the whole list again
         if not name:
             return
         key = librarydb.tag_key(name)

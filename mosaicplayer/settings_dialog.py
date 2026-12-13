@@ -88,7 +88,7 @@ class SettingsDialog(QDialog):
                                    checked=c.recursive_folders)
         self.one_at_a_time = QCheckBox("Open one file at a time (a new file replaces the "
                                        "current one)", checked=c.one_at_a_time)
-        self.max_playing = QSpinBox(minimum=0, maximum=16, value=c.max_playing)
+        self.max_playing = QSpinBox(minimum=0, maximum=20, value=c.max_playing)
         self.max_playing.setSpecialValueText("Auto")
         self.max_playing.setToolTip("Auto: no limit. Over a number, the rest wait paused.")
         self.pause_others = QCheckBox("Pause the other videos while one is focused",
@@ -150,7 +150,7 @@ class SettingsDialog(QDialog):
                                "sharp": "Sharp — upscaling plus a light sharpen (CAS)"},
                               c.enhance_preset)
         form.addRow("Enhance (E on a tile)", self.enhance)
-        self.enhance_max = QSpinBox(minimum=1, maximum=16, value=c.enhance_max_tiles)
+        self.enhance_max = QSpinBox(minimum=1, maximum=20, value=c.enhance_max_tiles)
         form.addRow("Enhance at most", self.enhance_max)
         self.enhance_focus = QCheckBox("Enhance the focused tile automatically",
                                        checked=c.enhance_auto_focus)

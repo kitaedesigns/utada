@@ -21,6 +21,7 @@ from . import theme
 RING = 96.0  # distance from the centre to an item's middle
 BUBBLE = 27.0  # an item's radius
 HUB = 30.0  # the middle button's radius
+BADGE = 8.0  # the number key's badge radius
 OUTER = RING + BUBBLE + 26.0  # the glass disc (labels sit inside it)
 BLUR = 12  # backdrop: shrink by this much and back (a cheap, smooth blur)
 
@@ -28,6 +29,7 @@ GLASS = QColor(18, 18, 22, 150)  # dark frosted glass: labels stay legible on an
 GLASS_EDGE = QColor(255, 255, 255, 60)
 BUBBLE_FILL = QColor(255, 255, 255, 26)
 BUBBLE_HOT = QColor(255, 255, 255, 64)
+BADGE_FILL = QColor(28, 28, 34, 235)
 TEXT = QColor(244, 244, 245)
 MUTED = QColor(212, 212, 216)
 DANGER = QColor(theme.DANGER)
@@ -66,6 +68,9 @@ class RadialMenu(QWidget):
         self._backdrop: QPixmap | None = None
         self._font = QFont(self.font())
         self._font.setPointSizeF(8.5)
+        self._badge_font = QFont(self.font())
+        self._badge_font.setPointSizeF(7.0)
+        self._badge_font.setWeight(QFont.DemiBold)
         self._hub_font = QFont(self.font())
         self._hub_font.setPointSizeF(9.0)
         self._hub_font.setWeight(QFont.DemiBold)
@@ -265,7 +270,18 @@ class RadialMenu(QWidget):
         text = fm.elidedText(item.label, Qt.ElideRight, 84)
         p.drawText(QRectF(at.x() - 46, at.y() + BUBBLE + 1, 92, fm.height()),
                    Qt.AlignHCenter | Qt.AlignTop, text)
-        p.setPen(QColor(255, 255, 255, 110))
-        p.drawText(QRectF(at.x() + BUBBLE - 12, at.y() - BUBBLE - 2, 14, fm.height()),
+        # The number key: a small badge pinned to the bubble's rim, on its upper
+        # outer side (top right on the right half, top left on the left), clear
+        # of the neighbours' labels.
+        d = BUBBLE * math.sqrt(0.5)
+        side = -1 if at.x() < self.center.x() - 1 else 1
+        badge = QPointF(at.x() + side * d, at.y() - d)
+        p.setPen(QPen(GLASS_EDGE, 1))
+        p.setBrush(BADGE_FILL)
+        p.drawEllipse(badge, BADGE, BADGE)
+        p.setFont(self._badge_font)
+        p.setPen(TEXT if hot else MUTED)
+        p.drawText(QRectF(badge.x() - BADGE, badge.y() - BADGE, 2 * BADGE, 2 * BADGE),
                    Qt.AlignCenter, number)
+        p.setFont(self._font)
         p.setOpacity(1.0)

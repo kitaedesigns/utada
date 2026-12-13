@@ -22,12 +22,12 @@ def wall(*sizes):
 
 
 def test_budget_is_eight_4k_videos():
-    assert MAX_WALL_PIXELS == 8 * K4 and FREE_TILES == 8 and MAX_TILES == 16
+    assert MAX_WALL_PIXELS == 8 * K4 and FREE_TILES == 8 and MAX_TILES == 20
 
 
 def test_sixteen_1080p_fit_but_a_ninth_4k_does_not():
-    assert Canvas.admit(wall(), [HD] * 16) == 16
-    assert Canvas.admit(wall(), [HD] * 17) == 16
+    assert Canvas.admit(wall(), [HD] * 20) == 20
+    assert Canvas.admit(wall(), [HD] * 21) == 20
     assert Canvas.admit(wall(*[(3840, 2160)] * 8), [K4]) == 0
     assert Canvas.admit(wall(*[(3840, 2160)] * 8), [HD]) == 0
 

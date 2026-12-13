@@ -346,7 +346,7 @@ class MainWindow(QMainWindow):
     def _left_right(self, tile: Tile, step: int):
         # GIFs and images have no timeline (plan 2.2, 2.4): flip through the folder.
         if tile.entry.kind in (GIF, IMAGE):
-            self.canvas.step_image(tile, step)
+            self._active_canvas().step_image(tile, step)
         else:
             tile.seek(5 * step)
 
@@ -356,12 +356,17 @@ class MainWindow(QMainWindow):
         The tile's hover controls come up, so the key's effect is visible.
         """
         def run(*_):
-            tile = self.canvas.current
+            c = self._active_canvas()
+            tile = c.current
             if tile is not None:
                 fn(tile)
-                self.canvas.show_bar(tile)
-                self.canvas.update()
+                c.show_bar(tile)
+                c.update()
         return run
+
+    def _active_canvas(self) -> Canvas:
+        """The canvas the keys act on: the wall, or in Browse mode the preview."""
+        return self.preview.canvas if self.app_mode == browse.BROWSE else self.canvas
 
     @staticmethod
     def _volume_step(tile: Tile, step: float):
@@ -371,6 +376,7 @@ class MainWindow(QMainWindow):
 
     def _build_menus(self):
         c = self.canvas
+        on = self._active_canvas  # what the keys act on: the wall, or Browse's preview
         bar = self.menuBar()
 
         m = self.file_menu = bar.addMenu("&File")
@@ -455,12 +461,12 @@ class MainWindow(QMainWindow):
         self._act(m, "Master quieter", lambda: self._master_step(-MASTER_STEP), ["Ctrl+Down"])
         self._act(m, "Master mute / unmute", lambda: master.set_muted(not master.muted),
                   ["Ctrl+M"])
-        self._act(m, "Hear only the current tile", self._current(c.mute_all_but),
+        self._act(m, "Hear only the current tile", self._current(lambda t: on().mute_all_but(t)),
                   ["Ctrl+Shift+M"])
         m.addSeparator()
-        self._act(m, "Restart all", c.restart_all, ["Home"])
-        self._act(m, "Random positions for all", lambda: [t.seek_random() for t in c.tiles], ["S"])
-        self._act(m, "Sync all to the current video", self._current(c.sync_to), ["Y"])
+        self._act(m, "Restart all", lambda: on().restart_all(), ["Home"])
+        self._act(m, "Random positions for all", lambda: [t.seek_random() for t in on().tiles], ["S"])
+        self._act(m, "Sync all to the current video", self._current(lambda t: on().sync_to(t)), ["Y"])
         ends = m.addMenu("When a video ends")
         group = QActionGroup(self)
         self.end_actions = {}
@@ -476,30 +482,30 @@ class MainWindow(QMainWindow):
         self._act(m, "Seek forward 5 s (GIF, image: next in folder)",
                   self._current(lambda t: self._left_right(t, 1)), ["Right"])
         self._act(m, "Next file in the current tile's folder",
-                  self._current(lambda t: c.step_file(t, 1)), ["PgDown", "N"])
+                  self._current(lambda t: on().step_file(t, 1)), ["PgDown", "N"])
         self._act(m, "Previous file in the current tile's folder",
-                  self._current(lambda t: c.step_file(t, -1)), ["PgUp", "P"])
+                  self._current(lambda t: on().step_file(t, -1)), ["PgUp", "P"])
         self._act(m, "Replace current with random from its folder",
-                  self._current(c.replace_with_random))
+                  self._current(lambda t: on().replace_with_random(t)))
         self._act(m, "Enhance current tile (sharper upscaling)",
                   self._current(self.toggle_enhance), ["E"])
         # Zoom and pan the current tile (plan 2.9); the wheel and middle-drag do too.
         zoom = m.addMenu("Zoom")
-        self._act(zoom, "Zoom in", self._current(lambda t: c.zoom_step(t, ZOOM_KEY_STEP)),
+        self._act(zoom, "Zoom in", self._current(lambda t: on().zoom_step(t, ZOOM_KEY_STEP)),
                   ["+", "=", "Shift+="])
-        self._act(zoom, "Zoom out", self._current(lambda t: c.zoom_step(t, -ZOOM_KEY_STEP)),
+        self._act(zoom, "Zoom out", self._current(lambda t: on().zoom_step(t, -ZOOM_KEY_STEP)),
                   ["-"])
-        self._act(zoom, "Reset zoom and pan (fit)", self._current(c.reset_zoom), ["0", "Z"])
-        self._act(zoom, "100 % (native size)", self._current(c.zoom_native), ["1"])
+        self._act(zoom, "Reset zoom and pan (fit)", self._current(lambda t: on().reset_zoom(t)), ["0", "Z"])
+        self._act(zoom, "100 % (native size)", self._current(lambda t: on().zoom_native(t)), ["1"])
         for label, key, x, y in (("left", "Left", -1, 0), ("right", "Right", 1, 0),
                                  ("up", "Up", 0, -1), ("down", "Down", 0, 1)):
             self._act(zoom, f"Pan {label}",
-                      self._current(lambda t, x=x, y=y: c.pan_step(t, x, y)), [f"Shift+{key}"])
-        self._act(m, "Make current tile bigger", self._current(lambda t: c.resize_tile(t, 1)),
+                      self._current(lambda t, x=x, y=y: on().pan_step(t, x, y)), [f"Shift+{key}"])
+        self._act(m, "Make current tile bigger", self._current(lambda t: on().resize_tile(t, 1)),
                   ["Alt+=", "Alt++"])
-        self._act(m, "Make current tile smaller", self._current(lambda t: c.resize_tile(t, -1)),
+        self._act(m, "Make current tile smaller", self._current(lambda t: on().resize_tile(t, -1)),
                   ["Alt+-"])
-        self._act(m, "Normal size for current tile", self._current(c.reset_tile_size), ["Alt+0"])
+        self._act(m, "Normal size for current tile", self._current(lambda t: on().reset_tile_size(t)), ["Alt+0"])
 
         m = self.layout_menu = bar.addMenu("&Layout")
         group = QActionGroup(self)
@@ -530,7 +536,7 @@ class MainWindow(QMainWindow):
         self._act(m, "Smaller gap", lambda: self.set_gap(self.cfg.gap - 2), ["["])
         self._act(m, "Bigger gap", lambda: self.set_gap(self.cfg.gap + 2), ["]"])
         m.addSeparator()
-        self._act(m, "Focus current tile", self._current(c.set_solo), ["Return", "Enter"])
+        self._act(m, "Focus current tile", self._current(lambda t: on().set_solo(t)), ["Return", "Enter"])
         self._act(m, "Show all", lambda: c.set_solo(None))
 
         m = self.view_menu = bar.addMenu("&View")
@@ -606,12 +612,15 @@ class MainWindow(QMainWindow):
         c = self.canvas
         if c.cancel_pick():
             return  # right-click while choosing a tile to replace: cancel
-        if (self.app_mode == browse.BROWSE and self.preview.path
-                and self.preview.rect().contains(self.preview.mapFromGlobal(event.globalPos()))):
-            path = self.preview.path
-            self.file_ring([path], event.globalPos(),
-                           lambda: self.sidebar._full_file_menu(
-                               [i for i in [self.sidebar.current_item()] if i], event.globalPos()))
+        if self.app_mode == browse.BROWSE:
+            # Browse: the preview's file has the ring (with rotate and flip); the
+            # wall is hidden, so nowhere else opens the wall's menus.
+            pv = self.preview
+            if pv.path and pv.rect().contains(pv.mapFromGlobal(event.globalPos())):
+                where = event.globalPos()
+                self.file_ring([pv.path], where, lambda: self.sidebar._full_file_menu(
+                    [i for i in [self.sidebar.current_item()] if i], where),
+                    tiles=pv.canvas.tiles[:1])
             return
         tile = c.tile_at(c.mapFromGlobal(event.globalPos()).toPointF())
         if tile is None or event.modifiers() & Qt.ShiftModifier:
@@ -626,13 +635,8 @@ class MainWindow(QMainWindow):
         targets = list(c.selected) if tile in c.selected else [tile]
         paths = [t.entry.path for t in targets if "://" not in t.entry.path]
         items = self._file_ring_items(paths)
+        items += self._turn_items(targets)
         items += [
-            radial.Item("rotate", "Rotate", "rotate", stay=True,
-                        run=lambda m: [t.rotate_by(-90 if m & Qt.ShiftModifier else 90)
-                                       for t in targets],
-                        tip="Shift: anticlockwise"),
-            radial.Item("flip", "Flip", "flip", stay=True,
-                        run=lambda m: ([t.toggle_flip() for t in targets], c.update())),
             radial.Item("focus", "Show all" if c.solo is tile else "Focus", "focus",
                         run=lambda m: c.set_solo(None if c.solo is tile else tile)),
             radial.Item("close", "Close" if len(targets) == 1 else f"Close {len(targets)}",
@@ -641,8 +645,9 @@ class MainWindow(QMainWindow):
         hub = radial.Item("more", "More", run=lambda m: self.classic_menu(tile, where))
         self.radial.popup(self.mapFromGlobal(where), items, hub)
 
-    def file_ring(self, paths: list[str], where, full_menu):
-        """The radial menu for files chosen in the library."""
+    def file_ring(self, paths: list[str], where, full_menu, tiles=()):
+        """The radial menu for files chosen in the library (``tiles``: the
+        preview's tile in Browse mode, which can be rotated and flipped)."""
         if paths:
             self._make_current(("path", paths[0]))
         fresh = [p for p in paths if not self._tiles_showing([p])]
@@ -650,8 +655,24 @@ class MainWindow(QMainWindow):
                              run=lambda m: self._add_from_preview(fresh),
                              tip="" if fresh else "Already on the wall")]
         items += self._file_ring_items(paths)
+        items += self._turn_items(list(tiles))
         hub = radial.Item("more", "More", run=lambda m: full_menu())
         self.radial.popup(self.mapFromGlobal(where), items, hub)
+
+    def _turn_items(self, tiles) -> list[radial.Item]:
+        """Rotate and Flip for these tiles (the ring stays open to turn again)."""
+        if not tiles:
+            return []
+
+        def flip(_m):
+            for t in tiles:
+                t.toggle_flip()
+            self._active_canvas().update()
+        return [radial.Item("rotate", "Rotate", "rotate", stay=True,
+                            run=lambda m: [t.rotate_by(-90 if m & Qt.ShiftModifier else 90)
+                                           for t in tiles],
+                            tip="Shift: anticlockwise"),
+                radial.Item("flip", "Flip", "flip", stay=True, run=flip)]
 
     def _file_ring_items(self, paths: list[str]) -> list[radial.Item]:
         """Ring items for files: the first destinations, Move to…, Tags, LosslessCut."""
@@ -1473,6 +1494,8 @@ class MainWindow(QMainWindow):
                         self.canvas.replace_tile(t, following)
         moved_on = {id(t) for t, _ in advanced}
         closing = [t for t in self._tiles_showing(paths) if id(t) not in moved_on]
+        if self.preview.path and _key(self.preview.path) in {_key(p) for p in paths}:
+            self.preview.show_file("")  # Browse's preview lets go of it too
         return self.canvas.remove_tiles(closing), advanced
 
     def _after_release(self, tiles, then, waited=0):
@@ -1819,7 +1842,7 @@ class MainWindow(QMainWindow):
     def toggle_enhance(self, tile: Tile):
         """E: sharper GPU upscaling on this tile, or off again. At most
         "Enhance at most" tiles at once; GIFs are left alone."""
-        if tile not in self.canvas.tiles:
+        if tile not in self.canvas.tiles and tile not in self.preview.canvas.tiles:
             return
         if tile.entry.kind == GIF:
             self.toast("Enhance isn't used on GIFs")
@@ -2518,7 +2541,7 @@ class MainWindow(QMainWindow):
     def toggle_play_all(self):
         """Footer play/pause and Shift+Space: pause everything that plays, or
         play every tile when all are paused."""
-        c = self.preview.canvas if self.app_mode == browse.BROWSE else self.canvas
+        c = self._active_canvas()
         c.set_all_paused(not c.all_paused())
         self._sync_play_button()
 
@@ -2543,8 +2566,8 @@ class MainWindow(QMainWindow):
         self._save_audio.start()
 
     def toggle_mute_all(self):
-        tiles = self.canvas.tiles
-        self.canvas.set_all_muted(any(not t.entry.muted for t in tiles))
+        c = self._active_canvas()
+        c.set_all_muted(any(not t.entry.muted for t in c.tiles))
 
     @property
     def mode(self) -> str:

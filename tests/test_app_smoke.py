@@ -625,17 +625,17 @@ def test_corrupt_file_gets_an_error_tile(app, window, clips, tmp_path):
     assert errors["corrupt"] and errors["junk"] and errors["c1"] is None
 
 
-def test_wall_holds_sixteen_and_full_wall_replaces(app, window, clips, media, tmp_path):
+def test_wall_holds_twenty_and_full_wall_replaces(app, window, clips, media, tmp_path):
     c = window.canvas
-    many = tmp_path / "twenty"
+    many = tmp_path / "many"
     many.mkdir()
-    for i in range(24):
+    for i in range(28):
         shutil.copy(clips / f"c{i % 6}.mp4", many / f"talk {i + 1}.mp4")
     _drop(window, [many])
-    assert _names(c) == [f"talk {i}.mp4" for i in range(1, 17)]
-    assert "The wall holds 16 tiles. Not added: talk 17.mp4, talk 18.mp4, talk 19.mp4 and 5 more" \
+    assert _names(c) == [f"talk {i}.mp4" for i in range(1, 21)]
+    assert "The wall holds 20 tiles. Not added: talk 21.mp4, talk 22.mp4, talk 23.mp4 and 5 more" \
         in window._toast.text()
-    assert _wait(app, lambda: len(c._layout_tiles) == 16, timeout=15)
+    assert _wait(app, lambda: len(c._layout_tiles) == 20, timeout=15)
     pump(app, 2.0)
 
     # Full: one file dropped on a tile replaces that tile, reusing its player.
@@ -644,11 +644,11 @@ def test_wall_holds_sixteen_and_full_wall_replaces(app, window, clips, media, tm
     hint = _drop(window, [media / "still.jpg"], at=_tile_center(window, third))
     assert hint == ("Replace “talk 3”", third)
     assert c.tiles[2] is third and third.player is player
-    assert _names(c)[2] == "still.jpg" and len(c.tiles) == 16
+    assert _names(c)[2] == "still.jpg" and len(c.tiles) == 20
 
     # Opened another way (or dropped on no tile): click the tile to replace.
     window.load([media / "anim.gif"])
-    assert c.pick is not None and len(c.tiles) == 16
+    assert c.pick is not None and len(c.tiles) == 20
     from PySide6.QtTest import QTest
     first = c.tiles[0]
     QTest.mouseClick(c, Qt.LeftButton, Qt.NoModifier, c._rect_of(first).center().toPoint())
@@ -672,7 +672,7 @@ def test_wall_holds_sixteen_and_full_wall_replaces(app, window, clips, media, tm
     # Closing a tile makes room again.
     c.remove_tile(c.tiles[-1])
     _drop(window, [media / "clip 2.mp4"])
-    assert len(c.tiles) == 16 and _names(c)[-1] == "clip 2.mp4"
+    assert len(c.tiles) == 20 and _names(c)[-1] == "clip 2.mp4"
 
 
 def test_drag_leave_clears_the_overlay(app, window, media):
@@ -689,13 +689,13 @@ def test_drag_leave_clears_the_overlay(app, window, media):
 
 def test_trimmed_playlist_is_not_a_save_target(app, window, clips, tmp_path):
     from mosaicplayer.playlist import Entry, Playlist, write_gpls
-    big = tmp_path / "twenty.gpls"
-    paths = [str(clips / f"c{i % 6}.mp4") for i in range(20)]
+    big = tmp_path / "many.gpls"
+    paths = [str(clips / f"c{i % 6}.mp4") for i in range(24)]
     write_gpls(big, Playlist([Entry(p) for p in paths]))
     window.cfg.allow_duplicates = True
     window.load([str(big)])
-    assert len(window.canvas.tiles) == 16
-    assert window._playlist_path is None  # Ctrl+S must not overwrite it with 16 of 20
+    assert len(window.canvas.tiles) == 20
+    assert window._playlist_path is None  # Ctrl+S must not overwrite it with 20 of 24
     window.close_all()
     small = tmp_path / "three.gpls"
     write_gpls(small, Playlist([Entry(p) for p in paths[:3]]))
@@ -2444,6 +2444,16 @@ def test_tags_playlists_and_a_smart_playlist(app, window, talks, monkeypatch):
     monkeypatch.setattr(tagui.TagDialog, "exec", tag_dialog)
     _run(window, "T").trigger()
     assert db.tags_of(f) == ["2025", "keynote"]
+    # Another file's Tags dialog lists the existing tags, unticked; typing filters them
+    dlg = tagui.TagDialog(db, [str(talks / "t1.mp4")], window)
+    rows = [dlg.list.item(i) for i in range(dlg.list.count())]
+    assert [(r.text(), r.checkState()) for r in rows] == [
+        ("2025", Qt.Unchecked), ("keynote", Qt.Unchecked)]
+    dlg.entry.setText("key")
+    assert [r.text() for r in rows if not r.isHidden()] == ["keynote"]
+    rows[1].setCheckState(Qt.Checked)
+    assert dlg.result_tags() == (["keynote"], [])
+    dlg.deleteLater()
     # Add to playlists A and B (what the tile's and the library's menus call)
     _answers(monkeypatch, "A", "B", "Best", "keynote AND 2025")
     a = window.tagging.add_to_playlist([f, str(talks / "t1.mp4")], tagui.NEW)
@@ -2823,7 +2833,7 @@ def test_favourite_folders_icons_and_menus(app, window, talks):
     s.set_pinned(str(talks), False)  # what "Remove from Favorites" calls
     assert window.cfg.library_pinned == []
     assert theme.icon("folder") is theme.icon("folder")  # drawn once, then cached
-    # Drag a folder from the tree onto the wall: its media is added (up to 16).
+    # Drag a folder from the tree onto the wall: its media is added (up to 20).
     folders = s.tree.topLevelItem(s.tree.topLevelItemCount() - 1)  # the tree was rebuilt
     row = next(folders.child(i) for i in range(folders.childCount())
                if folders.child(i).data(0, Qt.UserRole + 1) == str(talks))
@@ -3014,6 +3024,39 @@ def test_browse_mode_previews_the_chosen_file_and_pauses_the_wall(app, window, t
     window.dropEvent(QDropEvent(at, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))
     assert _wait(app, lambda: pv.path == str(talks / "t6.mp4"))
     assert len(c.tiles) == 3  # not added to the wall
+    # The keys act on the preview, not on the hidden wall.
+    t = pv.canvas.tiles[0]
+    wall = [x.paused for x in c.tiles]
+    _run(window, "Space").trigger()
+    assert t.paused and [x.paused for x in c.tiles] == wall
+    _run(window, "Space").trigger()
+    assert not t.paused
+    muted = t.entry.muted
+    _run(window, "M").trigger()
+    assert t.entry.muted is not muted
+    _run(window, "M").trigger()
+    # Loop on (the default) or off: stop at the end; remembered.
+    assert pv.loop_button.isChecked() and t.end_action == "loop"
+    pv.loop_button.click()
+    assert t.end_action == "stop" and window.cfg.browse_loop is False
+    pv.loop_button.click()
+    assert t.end_action == "loop" and window.cfg.browse_loop
+    # Right-click on the preview: the file ring, with Rotate and Flip for the preview.
+    from PySide6.QtGui import QContextMenuEvent
+    mid = pv.rect().center()
+    window.contextMenuEvent(QContextMenuEvent(QContextMenuEvent.Mouse, mid, pv.mapToGlobal(mid)))
+    ring = window.radial
+    assert ring.isVisible()
+    keys = [i.key for i in ring.items]
+    assert keys[0] == "add" and {"tags", "move", "rotate", "flip"} <= set(keys)
+    ring.activate(keys.index("rotate"))
+    assert t.entry.rotate == 90 and ring.isVisible()  # stays open to turn again
+    ring.dismiss()
+    t.rotate_by(-90)
+    # Elsewhere in Browse (the hidden wall is not there): no wall menu.
+    window.contextMenuEvent(QContextMenuEvent(QContextMenuEvent.Mouse, QPoint(5, 5),
+                                              window.mapToGlobal(QPoint(5, 5))))
+    assert not ring.isVisible()
     # Ctrl+Shift+E: back to the wall, which stays paused until you play it.
     _run(window, "Ctrl+Shift+E").trigger()
     assert window.app_mode == browse.PLAYBACK and c.isVisible() and not pv.isVisible()
@@ -3169,7 +3212,14 @@ def test_second_library_pane_moves_and_copies_by_drag(app, window, talks, tmp_pa
     assert s.panes.orientation() == Qt.Horizontal and s.panes.indexOf(pane) == 1
     assert not window.cfg.library_split_vertical and not window.cfg.library_pane2_first
     assert pane.location == sidebar_module.THIS_PC  # its own place, not the first pane's
+    # No Places column in the second pane: Back and Up move around instead.
+    assert not pane.tree_panel.isVisible() and s.tree_panel.isVisible()
     pane.show_location(str(other))
+    assert _wait(app, lambda: pane.status.text() == "0 files")
+    pane.up_button.click()
+    assert pane.location == os.path.dirname(str(other))
+    pane.back_button.click()
+    assert pane.location == str(other)
     assert _wait(app, lambda: pane.status.text() == "0 files")
     assert s.location == str(talks) and window.cfg.library_folder == str(talks)
     # Files dragged from the first pane onto the second pane's files move there.

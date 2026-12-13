@@ -974,6 +974,7 @@ class _PaneConfig:
                 value = _valid(k, raw, own[k])
                 if value is not None:
                     own[k] = value
+        own["library_tree_open"] = False  # no Places column: Back and Up move around
         object.__setattr__(self, "_base", base)
         object.__setattr__(self, "_own", own)
 
@@ -1402,6 +1403,13 @@ class Sidebar(QWidget):
         self._grab = _PaneGrab(self)
         self.title.installEventFilter(self._grab)
         head.addWidget(self.title)
+        if self.secondary:  # no Places column here: Back and Up instead
+            self.back_button = _tool("Back", "Back (mouse Back button)", icon="chevron-left")
+            self.back_button.clicked.connect(self.go_back)
+            self.up_button = _tool("Up", "Up to the folder it is in", icon="chevron-up")
+            self.up_button.clicked.connect(self.go_up)
+            head.addWidget(self.back_button)
+            head.addWidget(self.up_button)
         head.addStretch(1)
         self.open_button = self.add_folder_button  # (in the tree column's header)
         self.view_buttons = QButtonGroup(self)
@@ -1992,6 +2000,16 @@ class Sidebar(QWidget):
 
     def go_forward(self):
         self._step(self._forward, self._back)
+
+    def go_up(self):
+        """The folder this one is in; from a drive, a playlist or a tag: This PC."""
+        loc = self.location
+        if not loc or loc == THIS_PC or _ref(loc) is not None:
+            self.show_location(THIS_PC)
+            return
+        parent = os.path.dirname(os.path.normpath(loc))
+        self.show_location(parent if parent and parent != os.path.normpath(loc)
+                           and os.path.isdir(parent) else THIS_PC)
 
     def _step(self, source: list, other: list):
         while source:

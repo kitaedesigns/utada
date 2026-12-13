@@ -56,8 +56,8 @@ RANGES = {
     "library_width": (180, 1200),
     "library_tree_width": (150, 600),
     "details_width": (240, 400),
-    "enhance_max_tiles": (1, 16),
-    "max_playing": (0, 16),
+    "enhance_max_tiles": (1, 20),
+    "max_playing": (0, 20),
     "library_thumb": (72, 360),
     "browse_thumb": (72, 360),
     "thumb_cache_mb": (64, 20000),
@@ -214,6 +214,7 @@ class Config:
     library_column_widths: list = field(default_factory=list)
     library_column_order: list = field(default_factory=list)  # List view, by name; drag headers
     browse_thumb: int = 220  # Browse mode's thumbnail size (the library keeps its own)
+    browse_loop: bool = True  # Browse's preview loops its video (off: stops at the end)
     app_mode: str = "playback"  # "playback" (the wall) or "browse" (2.14)
     losslesscut_path: str = ""  # LosslessCut.exe, found or chosen once (radial menu)
     # The right-hand Details panel (2.14): closed at first, so the wall is wide.

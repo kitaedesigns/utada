@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (QHBoxLayout, QLabel, QPushButton, QSizePolicy, QV
                                QWidget)
 
 from . import theme
+from .options import LOOP, STOP
 from .playlist import Entry
 
 PLAYBACK = "playback"
@@ -152,6 +153,12 @@ class PreviewPane(QWidget):
         self.name.setFont(bold)
         self.details = ElidedLabel("")
         self.details.setStyleSheet(f"color: {theme.MUTED};")
+        self.loop_button = QPushButton(theme.icon("repeat", theme.TEXT), "Loop")
+        self.loop_button.setCheckable(True)
+        self.loop_button.setChecked(bool(config.browse_loop))
+        self.loop_button.setToolTip("On: the video plays again from the start. Off: it stops "
+                                    "at the end.")
+        self.loop_button.toggled.connect(self.set_loop)
         self.add_button = QPushButton(theme.icon("plus", theme.TEXT), "Add to wall")
         self.add_button.clicked.connect(lambda: self.path and self.add_requested.emit([self.path]))
         self.cut_button = QPushButton(theme.icon("scissors", theme.TEXT), "LosslessCut")
@@ -165,7 +172,7 @@ class PreviewPane(QWidget):
         row.addWidget(self.name)
         row.addSpacing(8)
         row.addWidget(self.details, 1)
-        for b in (self.add_button, self.cut_button, self.delete_button):
+        for b in (self.loop_button, self.add_button, self.cut_button, self.delete_button):
             row.addWidget(b)
         column = QVBoxLayout(self)
         column.setContentsMargins(0, 0, 0, 0)
@@ -196,7 +203,22 @@ class PreviewPane(QWidget):
             else:
                 # Heard, like a new tile (unless new tiles start muted).
                 c.add_entries([Entry(path, muted=self.config.autoplay_audio == "none")])
+            self._apply_loop()
         self._set_buttons()
+
+    def set_loop(self, on: bool):
+        """The Loop toggle: loop the preview, or stop at its end (remembered)."""
+        if self.loop_button.isChecked() != on:
+            self.loop_button.setChecked(on)  # comes back here through toggled
+            return
+        self.config.browse_loop = on
+        self.config.save()
+        self._apply_loop()
+
+    def _apply_loop(self):
+        for t in self.canvas.tiles:
+            t.set_end_action(LOOP if self.config.browse_loop else STOP)
+        self.canvas.update()
 
     def stop(self):
         """Leaving Browse mode: close the player."""

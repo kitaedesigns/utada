@@ -59,7 +59,7 @@ class TileState:
 
 ZOOM_MEMORY_LIMIT = 2000  # files whose zoom is remembered (oldest forgotten first)
 ZOOM_BADGE_S = 1.5  # the "250%" badge stays this long after a change
-MAX_TILES = 16  # the wall never holds more (6 decided 2026-11-20; 8, 12, then 16 asked for 2026-12-11)
+MAX_TILES = 20  # the wall never holds more (6 decided 2026-11-20; 8, 12, 16, then 20 asked for 2026-12-12)
 # Beyond FREE_TILES, a tile joins only while the wall's pictures add up to no
 # more than MAX_WALL_PIXELS (decided 2026-12-11): 8 x 4K30 played at ~29 fps,
 # 12 x 4K30 at 6-10 fps with the graphics memory full; 12 x 1080p60 at 60 fps.
