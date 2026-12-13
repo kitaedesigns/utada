@@ -17,8 +17,8 @@ from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 
 import shiboken6
-from PySide6.QtCore import (QAbstractTableModel, QEvent, QFileSystemWatcher, QMimeData,
-                            QModelIndex, QObject, QPoint, QPointF, QRectF, QSize, Qt, QTimer, QUrl,
+from PySide6.QtCore import (QAbstractTableModel, QEvent, QFileSystemWatcher, QItemSelectionModel,
+                            QMimeData, QModelIndex, QObject, QPoint, QPointF, QRectF, QSize, Qt, QTimer, QUrl,
                             Signal)
 from PySide6.QtGui import (QColor, QIcon, QFont, QFontMetrics, QKeySequence, QPainter, QPainterPath,
                            QLinearGradient, QPen, QPixmap)
@@ -1182,8 +1182,12 @@ class _OnResize(QObject):
 
 class _Keys(QObject):
     """List keys go to the file views, not to the window's shortcuts (which would
-    change a tile's volume on Up/Down)."""
+    change a tile's volume on Up/Down). In Browse mode the grid lets the playing
+    keys through (arrows seek and change volume, PageUp/PageDown change file, Home
+    restarts), so they act on the preview the same as on the wall."""
 
+    BROWSE_KEYS = {Qt.Key_Up, Qt.Key_Down, Qt.Key_Left, Qt.Key_Right, Qt.Key_Home,
+                   Qt.Key_PageUp, Qt.Key_PageDown}
     KEYS = {Qt.Key_Up, Qt.Key_Down, Qt.Key_Left, Qt.Key_Right, Qt.Key_Home, Qt.Key_End,
             Qt.Key_PageUp, Qt.Key_PageDown, Qt.Key_Return, Qt.Key_Enter,
             Qt.Key_Delete, Qt.Key_Backspace}  # Del here never closes a tile
@@ -1200,6 +1204,10 @@ class _Keys(QObject):
                 sidebar.delete_requested.emit(paths)
             return True
         if event.type() == QEvent.ShortcutOverride:
+            sidebar = self.parent()
+            if (sidebar.browsing and obj is not sidebar.tree
+                    and event.key() in self.BROWSE_KEYS):
+                return False  # the window's shortcut runs
             if event.key() in self.KEYS and not (event.modifiers() & Qt.ControlModifier):
                 event.accept()
                 return True
@@ -1747,6 +1755,19 @@ class Sidebar(QWidget):
         index = self.grid.selectionModel().currentIndex()
         row = index.row() if index.isValid() else -1
         return self.model.rows[row] if 0 <= row < len(self.model.rows) else None
+
+    def step_current(self, step: int) -> bool:
+        """Make the next (+1) or previous (-1) file in the list current (Browse's
+        next/previous file); False at either end."""
+        rows = len(self.model.rows)
+        index = self.grid.selectionModel().currentIndex()
+        row = (index.row() + step) if index.isValid() else (0 if step > 0 else rows - 1)
+        if not 0 <= row < rows:
+            return False
+        target = self.model.index(row, 0)
+        self.grid.selectionModel().setCurrentIndex(target, QItemSelectionModel.ClearAndSelect)
+        self.grid.scrollTo(target)
+        return True
 
     def set_browse(self, on: bool):
         """Browse mode (2.14): big thumbnails in the grid; back to your library's

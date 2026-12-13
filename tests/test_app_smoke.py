@@ -3035,6 +3035,30 @@ def test_browse_mode_previews_the_chosen_file_and_pauses_the_wall(app, window, t
     _run(window, "M").trigger()
     assert t.entry.muted is not muted
     _run(window, "M").trigger()
+    # The arrows seek and change volume here too: the grid lets them through.
+    from PySide6.QtGui import QKeyEvent
+    for k in (Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down, Qt.Key_PageDown, Qt.Key_Home):
+        assert s._keys.eventFilter(s.grid, QKeyEvent(QEvent.ShortcutOverride, k,
+                                                     Qt.NoModifier)) is False
+    seeks = []
+    t.seek = seeks.append
+    _run(window, "Left").trigger()
+    _run(window, "Right").trigger()
+    del t.seek
+    assert seeks == [-5, 5]
+    t.set_volume(0.5)
+    _run(window, "Down").trigger()
+    assert t.entry.volume == 0.4
+    _run(window, "Up").trigger()
+    assert t.entry.volume == 0.5
+    # N / PageDown, P / PageUp: the library's next or previous file, and the grid follows.
+    row = s.grid.currentIndex().row()
+    _run(window, "N").trigger()
+    assert s.grid.currentIndex().row() == row + 1
+    assert _wait(app, lambda: pv.path == s.model.rows[row + 1].path)
+    _run(window, "PgUp").trigger()
+    assert _wait(app, lambda: pv.path == s.model.rows[row].path)
+    assert pv.canvas.tiles == [t]
     # Loop on (the default) or off: stop at the end; remembered.
     assert pv.loop_button.isChecked() and t.end_action == "loop"
     pv.loop_button.click()
@@ -3062,6 +3086,9 @@ def test_browse_mode_previews_the_chosen_file_and_pauses_the_wall(app, window, t
     assert window.app_mode == browse.PLAYBACK and c.isVisible() and not pv.isVisible()
     assert not pv.canvas.tiles and window.cfg.library_thumb == thumb
     assert all(t.paused for t in c.tiles)
+    # Back on the wall, the library's list keeps its arrow keys.
+    assert s._keys.eventFilter(s.grid, QKeyEvent(QEvent.ShortcutOverride, Qt.Key_Left,
+                                                 Qt.NoModifier)) is True
     window.toggle_play_all()
     assert not any(t.paused for t in c.tiles)
 

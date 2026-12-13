@@ -364,6 +364,15 @@ class MainWindow(QMainWindow):
                 c.update()
         return run
 
+    def _step_file(self, step: int):
+        """Next/previous file: on the wall, the current tile's; in Browse, the
+        library's next/previous file (it drives the preview, so the two agree)."""
+        if self.app_mode == browse.BROWSE:
+            if not self.sidebar.step_current(step):
+                self.toast("End of the list")
+            return
+        self._current(lambda t: self.canvas.step_file(t, step))()
+
     def _active_canvas(self) -> Canvas:
         """The canvas the keys act on: the wall, or in Browse mode the preview."""
         return self.preview.canvas if self.app_mode == browse.BROWSE else self.canvas
@@ -482,9 +491,9 @@ class MainWindow(QMainWindow):
         self._act(m, "Seek forward 5 s (GIF, image: next in folder)",
                   self._current(lambda t: self._left_right(t, 1)), ["Right"])
         self._act(m, "Next file in the current tile's folder",
-                  self._current(lambda t: on().step_file(t, 1)), ["PgDown", "N"])
+                  lambda: self._step_file(1), ["PgDown", "N"])
         self._act(m, "Previous file in the current tile's folder",
-                  self._current(lambda t: on().step_file(t, -1)), ["PgUp", "P"])
+                  lambda: self._step_file(-1), ["PgUp", "P"])
         self._act(m, "Replace current with random from its folder",
                   self._current(lambda t: on().replace_with_random(t)))
         self._act(m, "Enhance current tile (sharper upscaling)",
