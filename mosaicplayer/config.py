@@ -15,7 +15,7 @@ from PySide6.QtCore import QSettings
 from . import settings_file
 from .options import AUTO, GPU_COPY, GPU_ZERO_COPY, LOOP
 
-CONFIG_VERSION = 9
+CONFIG_VERSION = 10
 
 # Allowed values for the settings that pick from a fixed set.
 CHOICES = {
@@ -202,16 +202,16 @@ class Config:
     # Library sidebar (plan 2.7)
     library_open: bool = True
     # The whole library (folder tree and files), the same in Playback and Browse;
-    # 0: a third of the window (until you drag it).
+    # 0: two thumbnail columns in each pane (until you drag it).
     library_width: int = 0
     library_tree_open: bool = True  # the folder tree column (Ctrl+Shift+B)
-    library_tree_width: int = 220
+    library_tree_width: int = 180
     library_view: str = "grid"
     library_kind: str = "all"
     library_sort: str = "name"
     library_sort_desc: bool = False
     library_subfolders: bool = False
-    library_thumb: int = 100  # two columns in the default width
+    library_thumb: int = 120  # two columns in the default width
     library_hidden_columns: list = field(default_factory=lambda: ["created"])
     library_column_widths: list = field(default_factory=list)
     library_column_order: list = field(default_factory=list)  # List view, by name; drag headers
@@ -314,6 +314,16 @@ class Config:
             # v9: the library starts at a third of the window, in both modes
             # (your request, 2026-12-13); drag it and that width is kept.
             cfg.library_width = 0
+        if version < 10:
+            # v10: the library opens just wide enough for two thumbnail columns in
+            # each pane, at the new default size (your request, 2026-12-14).
+            cfg.library_width = 0
+            cfg.library_thumb = Config.library_thumb
+            cfg.library_tree_width = Config.library_tree_width
+            pane2 = dict(cfg.library_pane2 or {})
+            if "library_thumb" in pane2:
+                pane2["library_thumb"] = Config.library_thumb
+                cfg.library_pane2 = pane2
         cfg._defaults = cfg.playlist_settings()
         return cfg
 

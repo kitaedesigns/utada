@@ -187,8 +187,21 @@ def test_v9_the_library_starts_at_a_third_of_the_window(isolated_settings):
     assert cfg.library_width == 0 and cfg.library_tree_open
     _store(library_width=700, config_version=8)  # set before the change: a third, once
     assert Config.load().library_width == 0
-    _store(library_width=700, config_version=9)  # dragged since: kept
+    _store(library_width=700, config_version=10)  # dragged since: kept
     assert Config.load().library_width == 700
+
+
+def test_v10_the_library_opens_at_two_columns_a_pane(isolated_settings):
+    # (2026-12-14: as wide as two thumbnail columns in each pane, at a new size.)
+    assert Config().library_width == 0 and Config().library_thumb == 120
+    _store(library_width=700, library_thumb=200, library_tree_width=260,
+           library_pane2={"library_thumb": 90, "library_folder": "C:\\x"}, config_version=9)
+    cfg = Config.load()
+    assert (cfg.library_width, cfg.library_thumb, cfg.library_tree_width) == (0, 120, 180)
+    assert cfg.library_pane2 == {"library_thumb": 120, "library_folder": "C:\\x"}
+    _store(library_width=700, library_thumb=200, config_version=10)  # chosen since: kept
+    cfg = Config.load()
+    assert (cfg.library_width, cfg.library_thumb) == (700, 200)
 
 
 def test_v8_the_wall_starts_empty(isolated_settings):

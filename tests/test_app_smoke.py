@@ -3436,10 +3436,10 @@ def test_bookmarks_flip_per_file_and_keys_follow_the_mouse(app, window, talks, t
     assert window._send_paths_now() == [str(talks / "t5.mp4")]
     window._mouse_pos = lambda: centre(c)
     assert window._send_paths_now() == [str(long)]
-    # The library: a third of the window, and as wide in Browse as in Playback.
+    # The library: two thumbnail columns wide, and as wide in Browse as in Playback.
     pump(app, 0.3)
     total = sum(window.body.sizes())
-    assert window.cfg.library_width == 0 and abs(s.width() - total // 3) < 12
+    assert window.cfg.library_width == 0 and abs(s.width() - s.fit_width()) < 12
     window.body.setSizes([500, total - 500, 0, 0])
     window._library_resized()
     assert window.cfg.library_width == s.width() == 500
@@ -3631,9 +3631,9 @@ def test_second_library_pane_moves_and_copies_by_drag(app, window, talks, tmp_pa
     assert abs(s.split.width() - first) < 8 and pane.width() > wide + 100
     # Each pane's grid fills its width: no empty strip before the scroll bar.
     for p in (s, pane):
-        vp, cell = p.grid.viewport().width(), p.grid.gridSize().width()
-        if p.cfg.library_view == "grid" and vp > cell:
-            assert vp - (vp // cell) * cell < 12, (vp, cell)
+        room, cell = p._grid_room(), p.grid.gridSize().width()
+        if p.cfg.library_view == "grid" and room > cell:
+            assert room - (room // cell) * cell < 12, (room, cell)
     # Drag the second pane by its title to the top: one above the other, it first.
     r = s.panes.rect()
     top = s.panes.mapToGlobal(QPoint(r.center().x(), 5))
@@ -4305,6 +4305,100 @@ def test_videos_dragged_from_the_library_land_on_the_wall(app, window, talks):
     assert _wait(app, lambda: sorted(os.path.basename(t.entry.path) for t in c.tiles)
                  == ["t2.mp4", "t5.mp4"])
     assert os.path.exists(talks / "t2.mp4")  # added, never moved
+
+
+def _columns(p):
+    """How many thumbnails the pane's grid really shows across."""
+    g, m = p.grid, p.model
+    return len({g.visualRect(m.index(i, 0)).x() for i in range(min(m.rowCount(), 30))
+                if not g.isRowHidden(i)})
+
+
+def test_library_opens_two_full_columns_a_pane_and_the_slider_steps_by_column(app, window,
+                                                                               talks):
+    s = window.sidebar
+    window.resize(1920, 1000)
+    s.add_root(str(talks))
+    s.show_location(str(talks))
+    assert _wait(app, lambda: len(s.model.rows) == 10)
+    window.cfg.library_width = 0  # the first width
+    window._apply_panel_sizes()
+    pump(app, 0.4)
+    assert abs(s.width() - s.fit_width()) < 12
+    assert _wait(app, lambda: _columns(s) == 2)  # two, and never one left for a wrap
+    s.split_button.click()
+    pane = s.pane
+    pane.show_location(str(talks))
+    assert _wait(app, lambda: len(pane.model.rows) == 10)
+    window.cfg.library_width = 0
+    window._apply_panel_sizes()
+    pump(app, 0.4)
+    assert abs(s.width() - s.fit_width()) < 12
+    assert _wait(app, lambda: _columns(s) == 2 and _columns(pane) == 2)
+    # Whatever the width, the cells fill the row without Qt wrapping one early.
+    for width in range(560, 1100, 45):
+        total = sum(window.body.sizes())
+        window.body.setSizes([width, total - width, 0, 0])
+        pump(app, 0.15)
+        for p in (s, pane):
+            assert _columns(p) == p._grid_room() // p.grid.gridSize().width(), width
+    # The size slider: each step is one column more or fewer.
+    slider = pane.size_slider
+    assert slider.maximum() >= 3 and slider.value() == _columns(pane)
+    for cols in (3, 1, 2):
+        slider.setValue(cols)
+        assert _wait(app, lambda: _columns(pane) == cols), cols
+    s.split_button.click()
+    window.cfg.library_width = 0
+
+
+def test_browse_drags_library_files_into_folders_and_across_panes(app, window, talks):
+    from PySide6.QtCore import QItemSelectionModel
+    from mosaicplayer import browse
+    from PySide6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent
+    s = window.sidebar
+    window.resize(1920, 1000)
+    (talks / "Keep").mkdir()
+    other = talks / "Other"
+    other.mkdir()
+    s.add_root(str(talks))
+    s.show_location(str(talks))
+    assert _wait(app, lambda: len(s.model.rows) == 12)
+    window.set_app_mode(browse.BROWSE)
+    m = s.model
+
+    def pick(name):  # Browse plays it in the preview
+        index = m.index(m.row_of_path(str(talks / name)), 0)
+        s.grid.selectionModel().setCurrentIndex(index, QItemSelectionModel.ClearAndSelect)
+        assert _wait(app, lambda: window.preview.path == str(talks / name))
+        return index
+
+    def drop(index, view, at):
+        mime, vp = m.mimeData([index]), view.viewport()
+        actions = Qt.CopyAction | Qt.MoveAction
+        app.sendEvent(vp, QDragEnterEvent(at, actions, mime, Qt.LeftButton, Qt.NoModifier))
+        move = QDragMoveEvent(at, actions, mime, Qt.LeftButton, Qt.NoModifier)
+        app.sendEvent(vp, move)
+        assert move.isAccepted()
+        app.sendEvent(vp, QDropEvent(QPointF(at), actions, mime, Qt.LeftButton, Qt.NoModifier))
+
+    keep = s.grid.visualRect(m.index(m.row_of_path(str(talks / "Keep")), 0)).center()
+    drop(pick("t1.mp4"), s.grid, keep)  # onto a folder in the same pane
+    assert _wait(app, lambda: (talks / "Keep" / "t1.mp4").exists()
+                 and not (talks / "t1.mp4").exists())
+    assert _wait(app, lambda: window._job is None)
+    s.split_button.click()
+    pane = s.pane
+    pane.show_location(str(other))
+    assert _wait(app, lambda: pane.status.text() == "0 files")
+    vp = pane.grid.viewport()
+    drop(pick("t2.mp4"), pane.grid, QPoint(vp.width() // 2, vp.height() // 2))  # the other pane
+    assert _wait(app, lambda: (other / "t2.mp4").exists() and not (talks / "t2.mp4").exists())
+    assert _wait(app, lambda: [i.name for i in pane.model.rows] == ["t2.mp4"])
+    assert _wait(app, lambda: window._job is None)
+    s.split_button.click()
+    window.set_app_mode(browse.PLAYBACK)
+    settings_file.write_section("recent_moves", {})
 
 
 def test_off_screen_thumbnails_are_made_in_the_background(app, window, tmp_path, clips):

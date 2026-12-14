@@ -2268,8 +2268,9 @@ class MainWindow(QMainWindow):
     # --- the Details panel (2.14) ----------------------------------------------------
 
     def _library_px(self, total: int) -> int:
-        """The library's width: the saved one, else a third of the window."""
-        return min(self.cfg.library_width or total // 3, int(total * 0.8))
+        """The library's width: the saved one, else two thumbnail columns in each
+        pane (``Sidebar.fit_width``)."""
+        return min(self.cfg.library_width or self.sidebar.fit_width(), int(total * 0.8))
 
     def _apply_panel_sizes(self):
         """The open panels at their saved widths; the wall (Browse: the
@@ -2278,9 +2279,11 @@ class MainWindow(QMainWindow):
         lib = self._library_px(total) if self.sidebar.isVisible() else 0
         if self.app_mode == browse.BROWSE:
             self.body.setSizes([lib, 0, max(1, total - lib), 0])
-            return
-        det = self.cfg.details_width if self.details_panel.isVisible() else 0
-        self.body.setSizes([lib, max(1, total - lib - det), 0, det])
+        else:
+            det = self.cfg.details_width if self.details_panel.isVisible() else 0
+            self.body.setSizes([lib, max(1, total - lib - det), 0, det])
+        if lib and not self.cfg.library_width:  # the first width: two columns each
+            QTimer.singleShot(0, self.sidebar.fit_panes)
 
     def _remember_details_width(self):
         if self.app_mode == browse.BROWSE:
@@ -2572,7 +2575,7 @@ class MainWindow(QMainWindow):
 
     def showEvent(self, event):
         super().showEvent(event)
-        if not self.cfg.library_width:  # a third of the window, once it has its size
+        if not self.cfg.library_width:  # two columns per pane, once it has its size
             QTimer.singleShot(0, self._apply_panel_sizes)
         if sys.platform == "win32":
             winmode.set_topmost(int(self.winId()), self.cfg.stay_on_top)

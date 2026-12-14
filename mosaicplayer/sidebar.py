@@ -1052,6 +1052,12 @@ class _TreeDelegate(QStyledItemDelegate):
 
 
 DRAG_THUMB = QSize(96, 60)
+MIN_THUMB = 72  # the smallest grid thumbnail
+CELL_PAD = 12  # a grid cell is this much wider than its thumbnail
+GRID_COLUMNS = 2  # the library first opens wide enough for two columns in each pane
+FILES_CHROME = 30  # a pane's margins, scroll bar and slack, before it's laid out
+# Qt's grid starts a new row a few pixels before the cells reach the edge.
+GRID_SLACK = 4
 DRAG_OFFSET = QPoint(-18, -14)  # the drag's picture sits below right of the pointer
 
 
@@ -1663,7 +1669,7 @@ class Sidebar(QWidget):
         tree_head.addWidget(self.add_folder_button)
         tree_col.addLayout(tree_head)
 
-        files_panel = QWidget()
+        files_panel = self.files_panel = QWidget()
         column = QVBoxLayout(files_panel)
         column.setContentsMargins(8, 6, 6, 6)
         column.setSpacing(4)
@@ -1785,11 +1791,15 @@ class Sidebar(QWidget):
         self.tag_bar.hide()
         files_col.addWidget(self.tag_bar)
 
-        self.size_slider = QSlider(Qt.Horizontal, minimum=72, maximum=360, singleStep=8,
-                                   pageStep=24)
+        # Thumbnail size, as columns: every step is one column more or fewer,
+        # the cells always filling the pane (right: bigger, fewer columns).
+        self.size_slider = QSlider(Qt.Horizontal, minimum=1, maximum=1, singleStep=1,
+                                   pageStep=1)
+        self.size_slider.setInvertedAppearance(True)
+        self.size_slider.setInvertedControls(True)
         self.size_slider.setFixedWidth(80)
         self.size_slider.setToolTip("Thumbnail size")
-        self.size_slider.valueChanged.connect(self.set_thumb_size)
+        self.size_slider.valueChanged.connect(self.set_columns)
 
         self.stack = QStackedWidget()
         self.grid = _FileGrid()
@@ -1915,9 +1925,6 @@ class Sidebar(QWidget):
         self.subfolders.setEnabled(_is_folder(self.location) and _ref(self.location) is None)
         if not self.secondary:
             self.split_button.setChecked(self.pane is not None and not self.pane.isHidden())
-        self.size_slider.blockSignals(True)
-        self.size_slider.setValue(c.library_thumb)
-        self.size_slider.blockSignals(False)
         self.size_slider.setVisible(c.library_view == "grid")
         ref = _ref(self.location)
         if ref is None:
@@ -2030,13 +2037,70 @@ class Sidebar(QWidget):
         pane's width: no empty strip before the scroll bar, at any width (each
         pane on its own)."""
         size = self.cfg.library_thumb
-        avail = self.grid.viewport().width() - 2
+        avail = self._grid_room()
+        columns = 0
         if avail > 0:
-            columns = max(1, avail // (size + 12))
-            size = max(72, avail // columns - 12)
+            columns = max(1, avail // (size + CELL_PAD))
+            size = max(MIN_THUMB, avail // columns - CELL_PAD)
         if size != self.delegate.size or self.grid.gridSize() != self.delegate.cell_size():
             self.delegate.size = size
             self.grid.setGridSize(self.delegate.cell_size())
+        if columns:  # the slider: one step per column count that fits
+            most = max(1, avail // (MIN_THUMB + CELL_PAD))
+            self.size_slider.blockSignals(True)
+            self.size_slider.setRange(1, most)
+            self.size_slider.setValue(min(columns, most))
+            self.size_slider.blockSignals(False)
+            self.size_slider.setEnabled(most > 1)
+
+    def _grid_room(self) -> int:
+        """The width the grid's cells can fill. Qt wraps a little early, and
+        without a scroll bar it still keeps the scroll bar's room free."""
+        room = self.grid.viewport().width() - GRID_SLACK
+        if not self.grid.verticalScrollBar().isVisible():
+            room -= self.grid.style().pixelMetric(QStyle.PM_ScrollBarExtent, None, self.grid)
+        return room
+
+    def set_columns(self, columns: int):
+        """The size slider: thumbnails just big enough for ``columns`` across."""
+        avail = self._grid_room()
+        if avail > 0:
+            self.set_thumb_size(max(MIN_THUMB, avail // max(1, columns) - CELL_PAD))
+
+    def files_width(self, columns: int = GRID_COLUMNS) -> int:
+        """The width the files side of this pane needs for ``columns`` thumbnails
+        at its size (2 by default: the library's first width)."""
+        chrome = FILES_CHROME
+        vp = self.grid.viewport().width()
+        if self.files_panel.width() > vp > 0 and self.grid.isVisible():
+            chrome = self.files_panel.width() - self._grid_room()  # as laid out
+        need = columns * (self.cfg.library_thumb + CELL_PAD) + chrome
+        return max(need, self.files_panel.minimumSizeHint().width())
+
+    def fit_width(self) -> int:
+        """The library's width that shows two columns in each pane: the Places
+        column, then each pane's files."""
+        width = self.files_width()
+        if self.tree_panel.isVisibleTo(self) or (self.cfg.library_tree_open and not self.isVisible()):
+            width += self.cfg.library_tree_width + self.split.handleWidth()
+        if self.pane is not None and not self.pane.isHidden():
+            other = self.pane.files_width()
+            if self.panes.orientation() == Qt.Horizontal:
+                width += other + self.panes.handleWidth()
+            else:
+                width = max(width, other)
+        return width
+
+    def fit_panes(self):
+        """Side by side: the second pane at its two columns, the first the rest."""
+        if self.pane is None or self.pane.isHidden() or self.panes.orientation() != Qt.Horizontal:
+            return
+        self._pending_first = None
+        second = min(self.pane.files_width(), self.panes.width() // 2)
+        sizes = [0, 0]
+        sizes[self.panes.indexOf(self.split)] = max(1, self.panes.width() - second)
+        sizes[self.panes.indexOf(self.pane)] = max(1, second)
+        self.panes.setSizes(sizes)
 
     def _current_changed(self, current, _previous=None):
         row = current.row() if current is not None and current.isValid() else -1
@@ -2868,9 +2932,9 @@ class Sidebar(QWidget):
     def _side_by_side_width(self, wide: bool):
         """Two panes side by side need about twice the room: ask the window for
         it, and give it back when they're one again."""
-        if wide:
+        if wide:  # room for the second's two columns, the first keeping its width
             self._width_alone = self.width()
-            self.width_wanted.emit(self.width() * 2)
+            self.width_wanted.emit(self.width() + self.panes.handleWidth() + self.pane.files_width())
         elif self._width_alone:
             self.width_wanted.emit(self._width_alone)
             self._width_alone = None
