@@ -211,7 +211,10 @@ class Footer(QWidget):
 
     def _stats_font(self) -> QFont:
         f = self._font()
-        f.setPointSizeF(f.pointSizeF() * 0.9)
+        if f.pointSizeF() > 0:
+            f.setPointSizeF(f.pointSizeF() * 0.9)
+        else:  # a font sized in pixels has no point size (-1)
+            f.setPixelSize(max(8, round(f.pixelSize() * 0.9)))
         return f
 
     def set_playing(self, on: bool):

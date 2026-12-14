@@ -610,6 +610,7 @@ def _drop(window, paths, at=None):
     """
     from PySide6.QtCore import QMimeData, QUrl
     from PySide6.QtGui import QDragEnterEvent, QDropEvent
+    from PySide6.QtWidgets import QApplication
     mime = QMimeData()
     mime.setUrls([QUrl(p) if "://" in str(p) else QUrl.fromLocalFile(str(p)) for p in paths])
     c = window.canvas  # by default, the middle of the wall (not of the window:
@@ -618,6 +619,7 @@ def _drop(window, paths, at=None):
                                           Qt.NoModifier))
     hint = window.canvas.drop_hint
     window.dropEvent(QDropEvent(pos, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier))
+    QApplication.processEvents()  # the drop's work runs just after it (dropwork)
     return hint
 
 
@@ -3784,6 +3786,7 @@ def test_tile_handle_drags_the_file_to_a_folder_or_swaps_tiles(app, window, talk
     at = c.mapTo(window, c._rect_of(second).center().toPoint())
     window.dropEvent(QDropEvent(QPointF(at), Qt.CopyAction, data, Qt.LeftButton, Qt.NoModifier))
     c.dragging_tile = None
+    app.processEvents()  # the drop's work runs just after it (dropwork)
     assert c.tiles == before[::-1] and len(c.tiles) == 2  # swapped, nothing added
     # Onto a folder in the library: the file moves there (its tile lets go first).
     s.add_root(str(talks))
@@ -4345,6 +4348,66 @@ def test_browse_footer_volume_reaches_the_preview_and_subfolders_show_when_on(ap
     assert not window.cfg.library_subfolders
     assert _wait(app, lambda: not any(i.name == "deep.mp4" for i in s.model.rows))
     assert "subfolders" not in s.status.text()
+
+
+def test_closing_after_browse_ends_the_app_cleanly(tmp_path, clips):
+    """Closing used to end the app in a Qt fatal error ("QThread: Destroyed while
+    thread is still running": Browse's render threads were never stopped),
+    which Windows logged as a crash in Qt6Core.dll. A separate app process,
+    on desktop 2 like every window here."""
+    script = tmp_path / "close_after_browse.py"
+    script.write_text(f"""
+import os, sys, tempfile, time
+import desktop_guard  # noqa: F401 - desktop 2, never your screen
+import PySide6.QtCore
+from PySide6.QtCore import QSettings, QTimer
+ini = tempfile.mkdtemp(prefix="diva-close-")  # never your real settings
+for fmt in (QSettings.NativeFormat, QSettings.IniFormat):
+    QSettings.setPath(fmt, QSettings.UserScope, ini)
+class _Ini(QSettings):
+    def __init__(self, *a, **k):
+        if a and isinstance(a[0], str):
+            super().__init__(QSettings.IniFormat, QSettings.UserScope, *a, **k)
+        else:
+            super().__init__(*a, **k)
+PySide6.QtCore.QSettings = _Ini
+from PySide6.QtWidgets import QApplication
+from mosaicplayer import browse
+from mosaicplayer.config import Config
+from mosaicplayer.window import MainWindow
+app = QApplication(sys.argv)
+folder = {str(clips)!r}
+cfg = Config(library_roots=[folder], library_folder=folder, library_open=True)
+win = MainWindow(cfg)
+win.resize(1400, 800)
+win.show()
+def pump(sec):
+    end = time.monotonic() + sec
+    while time.monotonic() < end:
+        app.processEvents()
+        time.sleep(0.01)
+pump(1.5)
+win.load([os.path.join(folder, "c0.mp4"), os.path.join(folder, "c1.mp4")])
+pump(1.5)
+win.set_app_mode(browse.BROWSE)
+win.preview.show_file(os.path.join(folder, "c2.mp4"), folder)
+pump(1.5)
+QTimer.singleShot(0, win.close)
+QTimer.singleShot(800, app.quit)
+app.exec()
+print("closed")
+""", encoding="utf-8")
+    env = dict(os.environ)
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    env["PYTHONPATH"] = os.pathsep.join([root, os.path.join(root, "tools")])
+    env["DIVA_CONFIG_DIR"] = str(tmp_path / "config")
+    env["DIVA_CACHE_DIR"] = str(tmp_path / "cache")
+    env["DIVA_FRESH_PROFILE"] = "1"
+    run = subprocess.run([sys.executable, str(script)], env=env, capture_output=True,
+                         text=True, timeout=120)
+    out = run.stdout + run.stderr
+    assert "QThread: Destroyed" not in out, out[-2000:]
+    assert run.returncode == 0 and "closed" in out, (run.returncode, out[-2000:])
 
 
 def _columns(p):

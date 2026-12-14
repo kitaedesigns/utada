@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import collections
-import faulthandler
 import logging
 import logging.handlers
 import os
@@ -49,9 +48,6 @@ recent_problems = RecentProblems()
 logging.getLogger("mosaicplayer").addHandler(recent_problems)
 
 
-_crash_file = None  # kept open: faulthandler writes to it when the app crashes
-
-
 def setup_logging(debug: bool) -> None:
     """Log to the terminal and to app.log (rotated, about 5 MB at most)."""
     terminal = logging.StreamHandler()
@@ -64,14 +60,6 @@ def setup_logging(debug: bool) -> None:
             folder / "app.log", maxBytes=LOG_MAX_BYTES, backupCount=1, encoding="utf-8"))
     except OSError:
         pass  # read-only home or similar: terminal only
-    try:
-        # A crash below Python (Qt, mpv, Windows) leaves no traceback in app.log;
-        # this writes where every thread was to crash.log instead.
-        global _crash_file
-        _crash_file = open(log_dir() / "crash.log", "a", encoding="utf-8")
-        faulthandler.enable(_crash_file, all_threads=True)
-    except OSError:
-        pass
     logging.basicConfig(level=logging.DEBUG if debug else logging.INFO, handlers=handlers,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     logging.getLogger("mosaicplayer").info("%s %s on %s", APP_NAME, __version__, sys.platform)
@@ -80,6 +68,28 @@ def setup_logging(debug: bool) -> None:
         logging.getLogger("mosaicplayer").error("Unexpected error", exc_info=(kind, value, tb))
 
     sys.excepthook = log_uncaught  # errors in Qt callbacks end up in the log too
+    # Qt's own warnings, and above all a fatal one (Qt then ends the app at once,
+    # which Windows records only as a crash in Qt6Core.dll), go to app.log.
+    # (Not faulthandler: mpv's Lua throws and catches Windows exceptions all the
+    # time, and dumping every thread for each of those crashed the app itself.)
+    from PySide6.QtCore import QtMsgType, qInstallMessageHandler
+    qt_log = logging.getLogger("mosaicplayer.qt")
+    levels = {QtMsgType.QtDebugMsg: logging.DEBUG, QtMsgType.QtInfoMsg: logging.INFO,
+              QtMsgType.QtWarningMsg: logging.WARNING, QtMsgType.QtCriticalMsg: logging.ERROR,
+              QtMsgType.QtFatalMsg: logging.CRITICAL}
+
+    seen: dict[str, int] = {}
+
+    def qt_message(kind, _context, message):
+        seen[message] = seen.get(message, 0) + 1
+        if seen[message] > 3 and kind != QtMsgType.QtFatalMsg:
+            return  # the same warning again (a paint bug repeats every frame)
+        qt_log.log(levels.get(kind, logging.WARNING), "%s", message)
+        if kind == QtMsgType.QtFatalMsg:
+            for handler in logging.getLogger().handlers:
+                handler.flush()
+
+    qInstallMessageHandler(qt_message)
 
 
 def _private(text: str) -> str:

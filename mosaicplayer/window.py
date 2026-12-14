@@ -2992,6 +2992,10 @@ class MainWindow(QMainWindow):
         self.save_session()
         self.sidebar.shutdown()
         self.canvas.shutdown()
+        # Browse's preview has its own render threads: left running, Qt ended the
+        # app with "QThread: Destroyed while thread is still running" (the crash
+        # on closing seen 50+ times in Windows' log).
+        self.preview.canvas.shutdown()
         self.library_db.close()
         super().closeEvent(event)
 

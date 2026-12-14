@@ -710,7 +710,6 @@ class ThumbDelegate(QStyledItemDelegate):
         text_rect = QRectF(cell.left() + 4, box.bottom() + 3, cell.width() - 8, 18)
         p.drawText(text_rect, Qt.AlignLeft | Qt.AlignVCenter,
                    QFontMetrics(name).elidedText(item.name, Qt.ElideMiddle, int(text_rect.width())))
-        p.restore()
 
 
 DOT = 12.0
