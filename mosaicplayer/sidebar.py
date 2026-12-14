@@ -1754,6 +1754,7 @@ class Sidebar(QWidget):
         self.sort_box.setToolTip("Sort by")
         self.sort_box.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.sort_box.setMinimumContentsLength(8)
+        self.sort_box.setMinimumWidth(96)  # never just its arrow in a narrow pane
         for key, label in SORT_FIELDS.items():
             self.sort_box.addItem(label, key)
         self.sort_box.activated.connect(lambda _i: self.set_sort(self.sort_box.currentData(),
@@ -2019,8 +2020,14 @@ class Sidebar(QWidget):
         self._list()
 
     def _fit_cells(self):
-        """Thumbnail cells at the chosen size (the same in both modes)."""
+        """Thumbnail cells about the chosen size, stretched so the columns fill the
+        pane's width: no empty strip before the scroll bar, at any width (each
+        pane on its own)."""
         size = self.cfg.library_thumb
+        avail = self.grid.viewport().width() - 2
+        if avail > 0:
+            columns = max(1, avail // (size + 12))
+            size = max(72, avail // columns - 12)
         if size != self.delegate.size or self.grid.gridSize() != self.delegate.cell_size():
             self.delegate.size = size
             self.grid.setGridSize(self.delegate.cell_size())
@@ -2792,6 +2799,7 @@ class Sidebar(QWidget):
         """Open (or close) a second library pane under this one, with its own
         folder: drag files between the two to move them (Ctrl: copy)."""
         was_open = self.pane is not None and not self.pane.isHidden()
+        keep = self.split.width()  # the first pane's width: opening the second keeps it
         if on and self.pane is None:
             pane = Sidebar(_PaneConfig(self.cfg), self, service=self.service, secondary=True)
             pane.host = self
@@ -2812,6 +2820,8 @@ class Sidebar(QWidget):
                                save=False)
         if self.pane is not None:
             self.pane.setVisible(on)
+            if on and not was_open and self.panes.orientation() == Qt.Horizontal:
+                self._keep_first_width(keep)
         if not on:
             self.active = self
         self._show_active()
@@ -2825,6 +2835,29 @@ class Sidebar(QWidget):
             self.cfg.library_split = bool(on)
             self._save.start()
         self.split_button.setChecked(bool(on))
+
+    def _keep_first_width(self, width: int):
+        """The first pane at ``width``; again once the library has grown for the
+        second (until then the second's minimum width can squeeze it)."""
+        self._pending_first = width
+        if not getattr(self, "_panes_watch", None):
+            self._panes_watch = _OnResize(self._apply_first_width, self)
+            self.panes.installEventFilter(self._panes_watch)
+            # Dragging the divider between the panes yourself: your sizes win.
+            self.panes.splitterMoved.connect(lambda *_: setattr(self, "_pending_first", None))
+        self._apply_first_width()
+
+    def _apply_first_width(self):
+        width = getattr(self, "_pending_first", None)
+        if width is None or self.pane is None or self.pane.isHidden():
+            return
+        if self.panes.width() >= width + self.pane.minimumSizeHint().width():
+            self._pending_first = None  # room for both: done
+        sizes = [0, 0]
+        first, second = self.panes.indexOf(self.split), self.panes.indexOf(self.pane)
+        sizes[first] = max(1, width)
+        sizes[second] = max(1, self.panes.width() - width)
+        self.panes.setSizes(sizes)
 
     def _side_by_side_width(self, wide: bool):
         """Two panes side by side need about twice the room: ask the window for
@@ -2843,7 +2876,18 @@ class Sidebar(QWidget):
         was_vertical = self.panes.orientation() == Qt.Vertical
         self.panes.setOrientation(Qt.Vertical if vertical else Qt.Horizontal)
         self.panes.insertWidget(0 if pane_first else 1, self.pane)
-        self.panes.setSizes([10_000, 10_000])
+        # The second pane takes any change in the library's size: resizing it (or
+        # the library) never changes the first pane's width.
+        first, second = self.panes.indexOf(self.split), self.panes.indexOf(self.pane)
+        self.panes.setStretchFactor(first, 0)
+        self.panes.setStretchFactor(second, 1)
+        sizes = [0, 0]
+        if vertical:
+            sizes = [10_000, 10_000]
+        else:  # the first keeps its width; the second gets the room the library gains
+            sizes[first] = max(1, self.split.width())
+            sizes[second] = max(1, self.panes.width() - self.split.width())
+        self.panes.setSizes(sizes)
         if save:
             if was_vertical != vertical and not self.pane.isHidden():
                 self._side_by_side_width(not vertical)

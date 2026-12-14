@@ -3546,15 +3546,29 @@ def test_second_library_pane_moves_and_copies_by_drag(app, window, talks, tmp_pa
     other.mkdir()
     s.add_root(str(talks))
     assert _wait(app, lambda: any(i.name == "t1.mp4" for i in s.model.rows))
-    window.resize(1500, 850)
+    window.resize(2100, 850)
+    window.cfg.library_width = 620  # (each pane above its minimum width)
+    window._apply_panel_sizes()
     pump(app, 0.2)
-    before = s.width()
+    before, first = s.width(), s.split.width()
     s.split_button.click()
     pane = s.pane
     assert pane is not None and pane.isVisible() and window.cfg.library_split
-    # Side by side, and the library gets wider for it.
+    # Side by side, and the library gets wider for it: the room goes to the new pane.
     assert s.panes.orientation() == Qt.Horizontal and s.panes.indexOf(pane) == 1
     assert _wait(app, lambda: s.width() > before * 1.5)
+    pump(app, 0.2)
+    assert abs(s.split.width() - first) < 8 and pane.width() > before * 0.5
+    # The library made wider: only the second pane changes.
+    total, wide = sum(window.body.sizes()), pane.width()
+    window.body.setSizes([s.width() + 150, total - s.width() - 150, 0, 0])
+    pump(app, 0.2)
+    assert abs(s.split.width() - first) < 8 and pane.width() > wide + 100
+    # Each pane's grid fills its width: no empty strip before the scroll bar.
+    for p in (s, pane):
+        vp, cell = p.grid.viewport().width(), p.grid.gridSize().width()
+        if p.cfg.library_view == "grid" and vp > cell:
+            assert vp - (vp // cell) * cell < 12, (vp, cell)
     # Drag the second pane by its title to the top: one above the other, it first.
     r = s.panes.rect()
     top = s.panes.mapToGlobal(QPoint(r.center().x(), 5))
