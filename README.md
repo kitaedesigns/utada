@@ -138,11 +138,12 @@ in the middle of the ring) for all options.
 | Middle-drag, Shift+arrows | move around a zoomed video |
 | 0 or Z, 1 | back to fit, 100 % (one video pixel per screen pixel) |
 | Drag a video left or right | scrub forward or back (a sideways touchpad swipe too) |
+| Wheel over the bottom third of a video | jump 5 s back or forward (the top two thirds zoom) |
 | ← →, Shift+wheel | jump 5 s back or forward (a video with bookmarks: to the previous or next bookmark; Ctrl+← → still jump 5 s) |
 | B | bookmark this moment of the video (a blue mark on its seek bar; right-click the mark to jump there or delete it). Bookmarks and Flip are kept for each file |
 | Drag a video's grip (the dots on its bar, or Alt+drag the video) onto another | swap them |
 | Right-click, Shift+right-click | the ring (move, tags, rotate, flip, LosslessCut, close), the full menu |
-| Ctrl+Shift+E, the switch at the top | Playback (the wall) or Browse (big thumbnails, preview on the right) |
+| Ctrl+Shift+E, the switch at the top | Mosaic Wall (the wall) or Browse (big thumbnails, preview on the right) |
 | Ctrl+I, Ctrl+E | details panel on/off, show the current file in Explorer |
 | Alt++, Alt+−, Alt+0, Alt+wheel | make the video bigger, smaller, normal size on the wall (the others move around it) |
 | Space, M, ↑ ↓ | pause, mute, volume of the current tile |

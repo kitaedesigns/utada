@@ -41,7 +41,7 @@ HELP = f"""<h3>{APP_NAME} keys</h3><table cellspacing=4>
 <tr><td><b>↑ ↓</b></td><td>volume of current tile</td><td><b>Shift+Space</b>, <b>Shift+M</b></td><td>pause, mute all</td></tr>
 <tr><td><b>Ctrl+↑ ↓</b></td><td>master volume</td><td><b>Ctrl+M</b></td><td>master mute</td></tr>
 <tr><td><b>Ctrl+Shift+M</b></td><td>hear only the current tile</td><td><b>Ctrl+K</b>, <b>Ctrl+F</b></td><td>search files, #tags, playlists, folders, commands</td></tr>
-<tr><td><b>Right-click</b>, <b>Shift+right-click</b></td><td>the ring (move, tags, rotate, flip, LosslessCut), the full menu</td><td><b>Ctrl+Shift+E</b></td><td>Playback or Browse mode</td></tr>
+<tr><td><b>Right-click</b>, <b>Shift+right-click</b></td><td>the ring (move, tags, rotate, flip, LosslessCut), the full menu</td><td><b>Ctrl+Shift+E</b></td><td>Mosaic Wall or Browse mode</td></tr>
 <tr><td><b>Ctrl+B</b>, <b>Ctrl+I</b></td><td>library, details panel</td><td><b>Ctrl+E</b></td><td>show the current file in Explorer</td></tr>
 <tr><td><b>PgDn</b>, <b>N</b></td><td>next file in the folder</td><td><b>PgUp</b>, <b>P</b></td><td>previous file in the folder</td></tr>
 <tr><td><b>Wheel</b>, <b>Ctrl+wheel</b></td><td>zoom the video under the mouse, toward it</td><td><b>← →</b></td><td>seek current video; with bookmarks, jump between them (GIF, image: previous / next in folder)</td></tr>
@@ -142,6 +142,7 @@ class MainWindow(QMainWindow):
         self.sidebar.send_requested.connect(self.send_paths)
         self.sidebar.move_to_folder_requested.connect(self.move_into_folder)
         self.sidebar.manage_destinations_requested.connect(self.manage_destinations)
+        self.sidebar.destination_toggled.connect(self.toggle_destination)
         self.sidebar.width_wanted.connect(self._library_width_wanted)
         self.body = details.PanelSplitter(Qt.Horizontal)
         self.body.setChildrenCollapsible(False)
@@ -1415,7 +1416,7 @@ class MainWindow(QMainWindow):
     def _sync_send(self):
         chips = self.destinations[:3] if self.cfg.send_chips else []
         self.canvas.chips = [(d.label, d.color) for d in chips]
-        self.sidebar.set_destinations([(d.label, d.color) for d in self.destinations])
+        self.sidebar.set_destinations([(d.label, d.color, d.path) for d in self.destinations])
         self.details_panel.set_destinations(
             [(d.label, d.color, d.path, d.problem()) for d in self.destinations])
         self.canvas.update()
@@ -2009,7 +2010,7 @@ class MainWindow(QMainWindow):
             s.show()
             s.set_browse(True)
             self.preview.show()
-            self.footer.set_context(self.preview.info_bar)  # the preview's row, below
+            self.footer.set_context(self.preview.info_parts)  # the preview's info, below
             self._remember_details_width()
             self.details_panel.hide()
             self._apply_panel_sizes()  # the library as wide as in Playback
@@ -2255,6 +2256,22 @@ class MainWindow(QMainWindow):
         folder = QFileDialog.getExistingDirectory(self, "Pin a folder", self._last_dir())
         if not folder:
             return
+        self.add_destination(folder)
+
+    def toggle_destination(self, folder: str):
+        """The library's right-click on a folder: a destination, or not any more."""
+        key = _path_key(os.path.normpath(folder))
+        kept = [d for d in self.destinations if _path_key(d.path) != key]
+        if len(kept) == len(self.destinations):
+            self.add_destination(folder)
+            return
+        self.destinations = kept
+        destinations.save(self.destinations)
+        self._sync_send()
+        self.toast(f"“{os.path.basename(folder.rstrip(chr(92) + '/')) or folder}” is no longer "
+                   "a destination.")
+
+    def add_destination(self, folder: str):
         folder = os.path.normpath(folder)
         if any(_path_key(d.path) == _path_key(folder) for d in self.destinations):
             self.toast("That folder is already pinned.")

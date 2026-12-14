@@ -6,9 +6,10 @@ Centre: play/pause every tile, then the master mute, volume and level (plan
 (plan 2.6), and last the Details panel button. It stays visible in full screen,
 so the buttons can undo it.
 
-It follows the mode: in Browse, the window gives it the preview's one-row info
-bar (``set_context``): name, facts and the file's buttons take the place of
-"All: Loop" and Close all, and play/pause acts on the preview."""
+It follows the mode: in Browse, the window gives it the preview's info, in two
+parts (``set_context``). Every control stays where it is on the Mosaic Wall
+("All: Loop" and Close all are left out); the name and facts sit to the left of
+the group, the file's buttons to its right, and play/pause acts on the preview."""
 
 from __future__ import annotations
 
@@ -77,7 +78,7 @@ class Footer(QWidget):
         self.details_open = False
         self.has_tiles = False  # "Clear all" is greyed out on an empty wall
         self.end_mode = hoverbar.LOOP
-        self.context: QWidget | None = None  # Browse: the preview's info bar
+        self.context: tuple[QWidget, QWidget] | None = None  # Browse: the preview's info
         self.stats = ""  # Playback: the performance readout at the right
         self.setFixedHeight(HEIGHT)
         # Never so narrow that the controls overlap.
@@ -109,24 +110,27 @@ class Footer(QWidget):
         return (BTN + 8 + self._mode_width() + GROUP_GAP + self._centre_width() + GROUP_GAP
                 + self._clear_width() + 8 + BTN + 4 + BTN + 8 + BTN)
 
-    def set_context(self, widget: QWidget | None):
-        """Show ``widget`` in the bar (Browse), or the wall's own controls (None)."""
-        if widget is self.context:
+    def set_context(self, parts: tuple[QWidget, QWidget] | None):
+        """Show the preview's info (left part, right part) beside the controls
+        (Browse), or only the wall's own controls (None)."""
+        if parts == self.context:
             return
-        if self.context is not None:
-            self.context.hide()
-        self.context = widget
-        if widget is not None:
-            widget.setParent(self)
-            widget.show()
+        for w in self.context or ():
+            w.hide()
+        self.context = tuple(parts) if parts is not None else None
+        for w in self.context or ():
+            w.setParent(self)
+            w.show()
         self._hot = None
         self._place_context()
         self.update()
 
     def _place_context(self):
-        """Also when the context's contents change (another file: another width)."""
+        """Also when the context's contents change (another file)."""
         if self.context is not None:
-            self.context.setGeometry(self.controls()["context"].toAlignedRect())
+            c = self.controls()
+            for w, name in zip(self.context, ("context_left", "context_right")):
+                w.setGeometry(c[name].toAlignedRect())
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -136,28 +140,9 @@ class Footer(QWidget):
         """name -> rect, all in one group in the bottom centre (2.14): "library",
         "mode"; "play", "mute", "volume" (the slider's hit area), "level"
         (readout); "clear", "maximize", "fullscreen", "details". With a context
-        (Browse) "context" takes the place of "mode" and "clear": the playing
-        controls, the context at its own width and the window buttons, one
-        group in the centre (the context shrinks when the window is narrow)."""
+        (Browse) the same places, without "mode" and "clear", and
+        "context_left" / "context_right" filling the room on either side."""
         y = (HEIGHT - BTN) / 2
-        if self.context is not None:
-            fixed = (BTN + 12 + PLAY + 14 + BTN + 4 + SLIDER_W + 6 + self._level_width()
-                     + 2 * GROUP_GAP + BTN + 4 + BTN + 8 + BTN)
-            natural = getattr(self.context, "natural_width", self.context.sizeHint().width)()
-            ctx_w = max(0.0, min(float(natural), self.width() - 2 * PAD - fixed))
-            x = max(PAD, (self.width() - fixed - ctx_w) / 2)
-            library = QRectF(x, y, BTN, BTN)
-            play = QRectF(library.right() + 12, (HEIGHT - PLAY) / 2, PLAY, PLAY)
-            mute = QRectF(play.right() + 14, y, BTN, BTN)
-            volume = QRectF(mute.right() + 4, y, SLIDER_W, BTN)
-            level = QRectF(volume.right() + 6, y, self._level_width(), BTN)
-            context = QRectF(level.right() + GROUP_GAP, 4, ctx_w, HEIGHT - 8)
-            maximize = QRectF(context.right() + GROUP_GAP, y, BTN, BTN)
-            fullscreen = QRectF(maximize.right() + 4, y, BTN, BTN)
-            details = QRectF(fullscreen.right() + 8, y, BTN, BTN)
-            return {"details": details, "library": library, "play": play, "mute": mute,
-                    "volume": volume, "level": level, "maximize": maximize,
-                    "fullscreen": fullscreen, "context": context}
         x = max(PAD, (self.width() - self._group_width()) / 2)
         library = QRectF(x, y, BTN, BTN)
         mode = QRectF(library.right() + 8, y, self._mode_width(), BTN)
@@ -172,6 +157,14 @@ class Footer(QWidget):
         out = {"details": details, "library": library, "mode": mode, "clear": clear, "play": play,
                "mute": mute, "volume": volume, "level": level, "maximize": maximize,
                "fullscreen": fullscreen}
+        if self.context is not None:
+            del out["mode"], out["clear"]
+            out["context_left"] = QRectF(PAD, 4, max(0.0, library.left() - GROUP_GAP - PAD),
+                                         HEIGHT - 8)
+            right = details.right() + GROUP_GAP
+            out["context_right"] = QRectF(right, 4, max(0.0, self.width() - PAD - right),
+                                          HEIGHT - 8)
+            return out
         if self.stats:  # bottom right, if there's room beside the controls
             w = QFontMetricsF(self._stats_font()).horizontalAdvance(self.stats) + 2
             stats = QRectF(self.width() - PAD - w, y, w, BTN)
@@ -210,7 +203,7 @@ class Footer(QWidget):
 
     def _control_at(self, pos: QPointF) -> str | None:
         for name, r in self.controls().items():
-            if name not in ("level", "context", "stats") and r.contains(pos) and (
+            if name not in ("level", "context_left", "context_right", "stats") and r.contains(pos) and (
                     name not in ("clear", "play") or self.has_tiles):
                 return name
         return None
@@ -256,8 +249,8 @@ class Footer(QWidget):
         p.fillRect(QRectF(0, 0, self.width(), 1), EDGE)
         p.setFont(self._font())
         c = self.controls()
-        browsing = "context" in c
-        pairs = ((("level", "context"), ("context", "maximize")) if browsing
+        browsing = "context_left" in c
+        pairs = ((("library", "play"), ("level", "maximize")) if browsing
                  else (("mode", "play"), ("level", "clear")))
         for a, b in pairs:  # dividers between the groups
             x = round((c[a].right() + c[b].left()) / 2) + 0.5
@@ -290,7 +283,7 @@ class Footer(QWidget):
         p.end()
 
     def _paint_wall_controls(self, p: QPainter, c: dict):
-        """Close all and "All: Loop" (Playback only)."""
+        """Close all and "All: Loop" (Mosaic Wall only)."""
         color = hoverbar.TEXT if self.has_tiles else QColor(110, 110, 114)
         r = c["clear"]
         x, cy = r.left() + 13, r.center().y()  # a small X before the label

@@ -234,6 +234,61 @@ def test_wheel_acts_once_per_notch(app, window, clips):
     assert tile.entry.size_weight == 1.0
 
 
+def test_wheel_zooms_the_top_and_scrubs_the_bottom_third(app, window, clips):
+    from PySide6.QtCore import QPoint, QPointF, Qt
+    from PySide6.QtGui import QWheelEvent
+    c = window.canvas
+    window.load([str(clips / "c0.mp4")])
+    assert _wait(app, lambda: c.tiles and c.tiles[0].frames_drawn)
+    pump(app, 0.5)
+    tile = c.tiles[0]
+    vr = c.video_rect(tile)
+    seeks = []
+    tile.seek = seeks.append
+
+    def wheel(fy, delta=120):
+        pos = QPointF(vr.center().x(), vr.top() + vr.height() * fy)
+        app.sendEvent(c, QWheelEvent(pos, c.mapToGlobal(pos), QPoint(0, 0), QPoint(0, delta),
+                                     Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False))
+    c.hide_bar()
+    wheel(0.9)  # the bottom third: seeks
+    assert seeks == [5] and not tile.zoomed
+    wheel(0.3)  # the top two thirds: zoom
+    assert tile.zoomed and seeks == [5]
+    del tile.seek
+
+
+def test_a_folder_becomes_a_destination_from_the_library(app, window, talks, monkeypatch):
+    from PySide6.QtWidgets import QMenu
+    monkeypatch.setattr("mosaicplayer.destinations.save", lambda items: None)
+    s = window.sidebar
+    out = talks / "keep"
+    out.mkdir()
+    window.destinations = []
+    window._sync_send()
+
+    def menu_for(folder):
+        menu = QMenu(window)
+        s._destination_action(menu, folder)
+        return {a.text(): a for a in menu.actions()}
+    acts = menu_for(str(out))
+    assert list(acts) == ["Use as a destination (Ctrl+1)"]
+    acts["Use as a destination (Ctrl+1)"].trigger()
+    assert [d.path for d in window.destinations] == [str(out)]
+    tops = {s.tree.topLevelItem(i).text(0): s.tree.topLevelItem(i)
+            for i in range(s.tree.topLevelItemCount())}
+    group = tops["Destinations"]
+    assert group.childCount() == 1 and group.child(0).text(0) == "keep"
+    assert "Ctrl+1" in group.child(0).toolTip(0)
+    s.tree.setCurrentItem(group.child(0))  # a click opens it
+    assert s.location == str(out)
+    menu_for(str(out))["Remove from destinations"].trigger()
+    assert window.destinations == []
+    tops = {s.tree.topLevelItem(i).text(0): s.tree.topLevelItem(i)
+            for i in range(s.tree.topLevelItemCount())}
+    assert tops["Destinations"].child(0).flags() == Qt.NoItemFlags  # the hint
+
+
 def test_keyboard_shortcuts(app, window, clips, monkeypatch):
     import time
     from PySide6.QtTest import QTest
@@ -3102,6 +3157,23 @@ def test_browse_mode_previews_the_chosen_file_and_pauses_the_wall(app, window, t
     assert not any(t.paused for t in c.tiles)
 
 
+def test_browse_preview_never_crops_and_zooms_into_the_whole_pane(app, window, clips, monkeypatch):
+    from mosaicplayer import browse
+    window.cfg.max_crop = 0.15  # cropping on for the wall
+    window.resize(1400, 800)
+    window.set_app_mode(browse.BROWSE)
+    pv = window.preview
+    pv.show_file(str(clips / "c1.mp4"))  # a tall video in a wide pane
+    assert _wait(app, lambda: pv.canvas.tiles and pv.canvas.tiles[0].frames_drawn)
+    pump(app, 0.5)
+    c, t = pv.canvas, pv.canvas.tiles[0]
+    assert not c._crop() and t.player.panscan == 0.0 and window.canvas._crop()
+    rect, vr = c._rect_of(t), c.video_rect(t)
+    assert abs(rect.width() - c.width()) < 2 and abs(rect.height() - c.height()) < 2  # the pane
+    assert vr.width() < rect.width() - 20 and abs(vr.height() - rect.height()) < 2  # letterboxed
+    window.set_app_mode(browse.PLAYBACK)
+
+
 def test_bookmarks_flip_per_file_and_keys_follow_the_mouse(app, window, talks, tmp_path):
     from PySide6.QtCore import QPoint
     long = tmp_path / "long.mp4"  # long enough to jump about in
@@ -3198,7 +3270,8 @@ def test_bookmarks_flip_per_file_and_keys_follow_the_mouse(app, window, talks, t
     assert window._send_paths_now() == [str(talks / "t2.mp4")]
     ctl = f.controls()
     assert abs(ctl["library"].left() - (f.width() - ctl["details"].right())) < 2
-    assert abs(ctl["context"].width() - pv.info_bar.width()) <= 1 and pv.info_bar.width() > 300
+    assert ctl["context_left"].right() < ctl["library"].left()  # either side of the controls
+    assert ctl["context_right"].left() > ctl["details"].right()
     window.set_app_mode("playback")
 
 
@@ -3796,7 +3869,9 @@ def test_folders_have_no_box_behind_them(app, window, talks):
     (talks / "sub").mkdir()
     s.add_root(str(talks))
     s.show_location(str(talks))
-    assert _wait(app, lambda: any(r.kind == "folder" for r in s.model.rows))
+    assert _wait(app, lambda: {"folder", "video"} <= {r.kind for r in s.model.rows})
+    pump(app, 0.5)  # (the listing settles: no refresh between finding a row and painting it)
+    assert {"folder", "video"} <= {r.kind for r in s.model.rows}
     d = s.delegate
     size = d.cell_size()
     for kind in ("folder", "video"):
@@ -3894,6 +3969,44 @@ def test_wheel_scrolling_the_library_only_goes_down(app, window, tmp_path, clips
     assert seen[-1] > 0 and not drops, seen
     if mode == "browse":
         window.set_app_mode(browse.PLAYBACK)
+
+
+def test_library_wheel_glides_part_of_a_row_per_notch(app, window, tmp_path, clips):
+    from mosaicplayer import browse
+    from PySide6.QtGui import QWheelEvent
+    s = window.sidebar
+    window.resize(1400, 800)
+    lots = tmp_path / "glide"
+    lots.mkdir()
+    for i in range(60):
+        shutil.copy(clips / f"c{i % 6}.mp4", lots / f"clip {i:03}.mp4")
+    s.add_root(str(lots))
+    s.show_location(str(lots))
+    window.set_app_mode(browse.BROWSE)  # the big thumbnails
+    assert _wait(app, lambda: len(s.model.rows) == 60, timeout=10)
+    pump(app, 0.5)
+    bar, vp = s.grid.verticalScrollBar(), s.grid.viewport()
+    row = s.grid.gridSize().height()
+    at = QPointF(vp.width() / 2, vp.height() / 2)
+
+    def notch():
+        app.sendEvent(vp, QWheelEvent(at, QPointF(vp.mapToGlobal(at.toPoint())), QPoint(0, 0),
+                                      QPoint(0, -120), Qt.NoButton, Qt.NoModifier,
+                                      Qt.NoScrollPhase, False))
+    start = bar.value()
+    notch()
+    seen = []
+    for _ in range(30):
+        pump(app, 0.01)
+        seen.append(bar.value())
+    moved = bar.value() - start
+    assert 0 < moved < row  # part of a row, not three rows
+    assert any(start < v < start + moved for v in seen)  # it glides there
+    notch()
+    notch()  # quick notches add up
+    pump(app, 0.4)
+    assert abs(bar.value() - start - 3 * moved) <= 2
+    window.set_app_mode(browse.PLAYBACK)
 
 
 def test_off_screen_thumbnails_are_made_in_the_background(app, window, tmp_path, clips):
@@ -4259,21 +4372,33 @@ def test_footer_follows_playback_and_browse(app, window, talks):
     window.load([str(talks / "t0.mp4")])
     assert _wait(app, lambda: c.tiles and c.tiles[0].frames_drawn)
     assert f.context is None and "clear" in f.controls() and "mode" in f.controls()
+    wall = f.controls()
     s.add_root(str(talks))
     assert _wait(app, lambda: len(s.model.rows) == 10)
     window.set_app_mode(browse.BROWSE)
-    assert f.context is pv.info_bar and pv.info_bar.isVisible()
-    assert "clear" not in f.controls() and "context" in f.controls()
+    assert f.context == pv.info_parts and all(w.isVisible() for w in pv.info_parts)
+    assert "clear" not in f.controls() and "context_left" in f.controls()
+    # The controls stay exactly where they are on the Mosaic Wall.
+    for name in ("library", "play", "mute", "volume", "maximize", "fullscreen", "details"):
+        assert f.controls()[name] == wall[name], name
     row = s.model.row_of_path(str(talks / "t3.mp4"))
     s.grid.setCurrentIndex(s.model.index(row, 0))
     assert _wait(app, lambda: pv.canvas.tiles and pv.canvas.tiles[0].frames_drawn)
     # One row: the name, its facts (no folder path), and the buttons, inside the footer.
     assert pv.name.text() == "t3.mp4" and "\n" not in pv.details.text()
     assert str(talks) not in pv.details.text()
-    bar = f.controls()["context"]
-    assert pv.info_bar.geometry() == bar.toAlignedRect()
+    ctl = f.controls()
+    assert pv.info_left.geometry() == ctl["context_left"].toAlignedRect()
+    assert pv.info_right.geometry() == ctl["context_right"].toAlignedRect()
+    assert pv.info_left.isAncestorOf(pv.name) and pv.info_left.isAncestorOf(pv.details)
     for b in (pv.add_button, pv.cut_button, pv.delete_button):
-        assert b.isVisible() and pv.info_bar.isAncestorOf(b)
+        assert b.isVisible() and pv.info_right.isAncestorOf(b)
+    # No room for their names beside the controls: icons only, the name in the tooltip.
+    pv._fit_buttons(120)
+    assert pv.add_button.text() == "" and pv.add_button.toolTip() == "Add to wall"
+    assert pv.loop_button.toolTip().startswith("Loop\n\nOn: the video")
+    pv._fit_buttons(2000)
+    assert pv.add_button.text() == "Add to wall" and pv.add_button.toolTip() == ""
     # Play/pause acts on the preview, not the (paused) wall.
     pump(app, 0.4)
     assert f.has_tiles and f.playing
@@ -4284,7 +4409,8 @@ def test_footer_follows_playback_and_browse(app, window, talks):
     window.toggle_play_all()
     assert not pv.canvas.tiles[0].paused and c.tiles[0].paused
     window.set_app_mode(browse.PLAYBACK)
-    assert f.context is None and not pv.info_bar.isVisible() and "clear" in f.controls()
+    assert f.context is None and not any(w.isVisible() for w in pv.info_parts)
+    assert "clear" in f.controls()
 
 
 def test_no_speed_controls_anywhere(app, window, clips, monkeypatch):

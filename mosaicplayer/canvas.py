@@ -92,6 +92,7 @@ class Canvas(QOpenGLWidget):
         self.hovered: Tile | None = None
         self.dragging_tile: Tile | None = None  # its file is being dragged (the handle)
         self.full_width_bars = False  # Browse mode's preview: the timeline spans the video
+        self.never_crop = False  # Browse mode's preview: the whole picture, always
         self.last_hovered: Tile | None = None  # stays when the mouse leaves the wall
         self.show_hud = False
         self._seed = 0
@@ -239,7 +240,7 @@ class Canvas(QOpenGLWidget):
         entry.end_action = own
         tile = Tile(entry, self.policy, end_action, self.cfg.scaling, self,
                     background=self.cfg.background, checker=self.cfg.transparency == "checker",
-                    crop=self.cfg.max_crop > 0, master=self.master)
+                    crop=self._crop(), master=self.master)
         tile.aspect_changed.connect(lambda t=tile: self._on_aspect(t))
         tile.failed.connect(self.update)
         tile.reached_end.connect(lambda t=tile: self._on_reached_end(t))
@@ -571,7 +572,8 @@ class Canvas(QOpenGLWidget):
         # The decoder has started; give it a moment to settle, then say so if
         # hardware decoding didn't work out (plan 2.2: never silently).
         path = tile.entry.path
-        QTimer.singleShot(1500, lambda: self._check_decoder(tile, path))
+        # (Tied to the canvas: a closed window's check never runs or keeps the tile.)
+        QTimer.singleShot(1500, self, lambda: self._check_decoder(tile, path))
 
     def _check_decoder(self, tile: Tile, path: str):
         if tile not in self.tiles or tile.entry.path != path or not tile.software_fallback:
@@ -584,7 +586,12 @@ class Canvas(QOpenGLWidget):
         """Settings changed: background, transparency and cropping, in every tile."""
         for t in self.tiles:
             t.set_look(self.cfg.background, self.cfg.transparency == "checker",
-                       self.cfg.max_crop > 0)
+                       self._crop())
+
+    def _crop(self) -> bool:
+        """Tiles fill their cell by cropping ("Allow cropping"); never in Browse's
+        preview, which always shows the whole picture."""
+        return self.cfg.max_crop > 0 and not self.never_crop
 
     def _on_reached_end(self, tile: Tile):
         if tile not in self.tiles:
@@ -718,7 +725,11 @@ class Canvas(QOpenGLWidget):
         mode = "grid" if len(tiles) == 1 else c.layout_mode
         if mode in ("grid", "rows", "columns") and any(w != 1.0 for w in weights):
             mode = "puzzle"  # a tile made bigger or smaller: lay out by size
-        if self.featured in tiles and len(tiles) > 1:
+        if self.never_crop and len(tiles) == 1:
+            # Browse's preview: the tile is the whole pane (mpv letterboxes the
+            # picture in it), so a zoomed picture uses the room beside it too.
+            result = LayoutResult([Rect(0.0, 0.0, w, h)], 1.0, 1.0, 0.0)
+        elif self.featured in tiles and len(tiles) > 1:
             result = filmstrip_layout(aspects, w, h, tiles.index(self.featured), gap)
         elif mode == "grid":
             result = grid_layout(aspects, w, h, gap)
@@ -1327,7 +1338,7 @@ class Canvas(QOpenGLWidget):
         if r is None:
             return None
         x, y, w, h = zoommath.video_rect(r.x(), r.y(), r.width(), r.height(), tile.aspect,
-                                         cover=self.cfg.max_crop > 0)
+                                         cover=self._crop())
         return QRectF(x, y, w, h)
 
     def _fractions(self, tile: Tile, pos: QPointF | None) -> tuple[float, float]:
@@ -1877,7 +1888,8 @@ class Canvas(QOpenGLWidget):
         mouse toward the cursor (plan 2.9); the wall itself never moves. Alt+wheel
         makes the tile bigger or smaller on the wall. A sideways swipe scrubs.
         Over the hover bars the wheel works the control under it (volume, seek).
-        Shift+wheel seeks.
+        Shift+wheel seeks, and so does the plain wheel over the bottom third of a
+        video (the top two thirds zoom).
         """
         pos = event.position()
         tile = self._tile_under(pos)
@@ -1893,6 +1905,9 @@ class Canvas(QOpenGLWidget):
                 return  # elsewhere on the bars the wheel does nothing
         elif mods & Qt.ShiftModifier:
             action = "seek"
+        elif (not mods & (Qt.AltModifier | Qt.ControlModifier) and tile.entry.kind == VIDEO
+              and not (dx and abs(dx) > abs(dy)) and self._in_bottom_third(tile, pos)):
+            action = "seek"  # the bottom third of a video scrubs; the rest zooms
         elif dx and abs(dx) > abs(dy) and not mods & Qt.AltModifier:
             self._wheel_scrub(tile, event)
             return
@@ -1927,6 +1942,13 @@ class Canvas(QOpenGLWidget):
             self.update()
         else:
             tile.seek(5 * notches)
+
+    def _in_bottom_third(self, tile: Tile, pos: QPointF) -> bool:
+        """``pos`` is over the lowest third of the tile's picture as shown."""
+        r = self._rect_of(tile)
+        vr = self.video_rect(tile)
+        shown = r if vr is None else vr.intersected(r)
+        return not shown.isEmpty() and pos.y() >= shown.top() + shown.height() * 2 / 3
 
     def _wheel_scrub(self, tile: Tile, event):
         """A sideways touchpad swipe scrubs like a left-drag (videos only)."""

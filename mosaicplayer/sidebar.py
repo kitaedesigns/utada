@@ -19,7 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 import shiboken6
 from PySide6.QtCore import (QAbstractTableModel, QEvent, QFileSystemWatcher, QItemSelectionModel,
                             QMimeData, QModelIndex, QObject, QPoint, QPointF, QRectF, QSize, Qt, QTimer, QUrl,
-                            Signal)
+                            Signal, QEasingCurve, QVariantAnimation)
 from PySide6.QtGui import (QColor, QIcon, QFont, QFontMetrics, QKeySequence, QPainter, QPainterPath,
                            QLinearGradient, QPen, QPixmap)
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox,
@@ -1170,6 +1170,56 @@ def reveal_in_explorer(path: str):
 # --- the sidebar ------------------------------------------------------------------------
 
 
+class _SmoothWheel(QObject):
+    """The mouse wheel scrolls a file view smoothly, a little at a time: each
+    notch glides about two thirds of a row (so you can follow where you are),
+    instead of jumping three whole rows. Touchpads (pixel deltas) move it
+    directly; Ctrl/Shift/Alt+wheel are left to the view."""
+
+    DURATION_MS = 160
+
+    def __init__(self, view, row_height, parent=None):
+        super().__init__(parent)
+        self.view = view
+        self.row_height = row_height  # () -> pixels in one row now
+        self.target = None
+        self.anim = QVariantAnimation(self)
+        self.anim.setDuration(self.DURATION_MS)
+        self.anim.setEasingCurve(QEasingCurve.OutCubic)
+        self.anim.valueChanged.connect(
+            lambda v: self.view.verticalScrollBar().setValue(round(v)))
+        self.anim.finished.connect(self._done)
+
+    def _done(self):
+        self.target = None
+
+    def step(self) -> int:
+        """Pixels per notch: two thirds of a row, never more than a third of the view."""
+        return max(12, min(round(self.row_height() * 2 / 3),
+                           self.view.viewport().height() // 3))
+
+    def eventFilter(self, obj, event):
+        if event.type() != QEvent.Wheel or event.modifiers() != Qt.NoModifier:
+            return False
+        bar = self.view.verticalScrollBar()
+        pixels, angle = event.pixelDelta().y(), event.angleDelta().y()
+        if not angle and not pixels:
+            return False  # sideways
+        if pixels and not event.angleDelta().isNull() and abs(angle) % 120:
+            self.anim.stop()  # a touchpad: follow the finger
+            self.target = None
+            bar.setValue(bar.value() - pixels)
+            return True
+        start = bar.value() if self.target is None else self.target
+        self.target = max(bar.minimum(), min(bar.maximum(),
+                                             start - round(angle / 120 * self.step())))
+        self.anim.stop()
+        self.anim.setStartValue(float(bar.value()))
+        self.anim.setEndValue(float(self.target))
+        self.anim.start()
+        return True
+
+
 class _OnResize(QObject):
     def __init__(self, callback, parent=None):
         super().__init__(parent)
@@ -1294,13 +1344,14 @@ class Sidebar(QWidget):
     send_requested = Signal(list, int, bool)  # paths, destination index, copy (plan 2.11)
     move_to_folder_requested = Signal(list, str, bool)  # files dropped on a folder
     manage_destinations_requested = Signal()
+    destination_toggled = Signal(str)  # a folder: make it a destination, or stop
     current_changed = Signal(object)  # the FileItem now current (None: none), for Browse
     close_requested = Signal()  # the second pane's ✕
     width_wanted = Signal(int)  # the library would like this width (panes side by side)
     # Forwarded from the second pane, so the window hears both the same way.
     FORWARDED = ("add_requested", "play_folder_requested", "remove_from_wall_requested",
                  "delete_requested", "send_requested", "move_to_folder_requested",
-                 "manage_destinations_requested", "current_changed")
+                 "manage_destinations_requested", "destination_toggled", "current_changed")
 
     def __init__(self, config: Config, parent=None, service: ThumbService | None = None,
                  secondary=False):
@@ -1329,7 +1380,7 @@ class Sidebar(QWidget):
         self.complete = True
         self.on_wall: set[str] = set()  # normcased paths shown in tiles
         self.disk_delete = False  # Settings: "Enable delete-from-disk commands"
-        self.destinations: list[tuple[str, str]] = []  # (label, color), plan 2.11
+        self.destinations: list[tuple[str, str, str]] = []  # (label, color, path), plan 2.11
         self.tagging = None  # R22: tags and playlists (set_tagging)
         # 2.14: (paths, global pos, open_full_menu) -> shows the radial menu
         self.ring_handler = None
@@ -1569,6 +1620,15 @@ class Sidebar(QWidget):
             view.activated.connect(self._activated)
             view.installEventFilter(self._keys)
             self.stack.addWidget(view)
+        # Pixel scrolling, smoothed (a notch: part of a row, not three rows).
+        self._smooth = []
+        for view, height in ((self.grid, lambda: self.grid.gridSize().height()),
+                             (self.table, lambda: self.table.verticalHeader().defaultSectionSize())):
+            view.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
+            view.verticalScrollBar().setSingleStep(16)
+            smooth = _SmoothWheel(view, height, self)
+            view.viewport().installEventFilter(smooth)
+            self._smooth.append(smooth)
         # One selection for both views: switching views keeps it.
         self.table.setSelectionModel(self.grid.selectionModel())
         self._resized = _OnResize(self._fit_cells, self)
@@ -1921,6 +1981,7 @@ class Sidebar(QWidget):
         group.setExpanded(True)
         if self.db is not None:
             self._db_tree()
+        self._destinations_tree()
         self._this_pc()
         group = self._group("Folders")
         for path in self._roots():
@@ -1932,6 +1993,20 @@ class Sidebar(QWidget):
             self.tree.blockSignals(True)
             self.tree.setCurrentItem(item)
             self.tree.blockSignals(False)
+
+    def _destinations_tree(self):
+        """The folders Ctrl+1…9 move files to (plan 2.11), in their colours."""
+        group = self._group("Destinations", path=GROUP + "destinations")
+        for i, (label, color, path) in enumerate(self.destinations):
+            item = self._folder_item(path)
+            item.setText(0, label)
+            item.setIcon(0, tagui.swatch(color, 10))
+            item.setToolTip(0, path + (f"\nCtrl+{i + 1} moves the file here, Ctrl+Shift+{i + 1} "
+                                       "copies it" if i < 9 else ""))
+            group.addChild(item)
+        if not self.destinations:
+            self._hint(group, "Right-click a folder: Use as a destination")
+        group.setExpanded(True)
 
     def _this_pc(self):
         """Your usual folders and every drive, to browse to any folder."""
@@ -2431,10 +2506,28 @@ class Sidebar(QWidget):
         if self.pane is not None:
             self.pane.set_disk_delete(on)
 
-    def set_destinations(self, items: list[tuple[str, str]]):
+    def set_destinations(self, items: list[tuple[str, str, str]]):
+        changed = list(items) != self.destinations
         self.destinations = list(items)
         if self.pane is not None:
             self.pane.set_destinations(items)
+        if changed and not self.secondary:
+            self._load_tree()  # the Destinations section
+
+    def is_destination(self, path: str) -> bool:
+        key = _key(path)
+        return any(_key(d[2]) == key for d in self.destinations)
+
+    def _destination_action(self, menu: QMenu, folder: str):
+        """Right-click on a folder: make it a destination (Ctrl+1…9), or stop."""
+        if self.is_destination(folder):
+            menu.addAction("Remove from destinations",
+                           lambda: self.destination_toggled.emit(folder))
+        else:
+            n = len(self.destinations)
+            keys = f" (Ctrl+{n + 1})" if n < 9 else ""
+            menu.addAction(f"Use as a destination{keys}",
+                           lambda: self.destination_toggled.emit(folder))
 
     @property
     def ring_handler(self):
@@ -2555,7 +2648,7 @@ class Sidebar(QWidget):
 
     def _send_menu(self, menu: QMenu, paths: list[str], copy: bool):
         sub = menu.addMenu("Copy to" if copy else "Move to")
-        for i, (label, color) in enumerate(self.destinations):
+        for i, (label, color, _path) in enumerate(self.destinations):
             keys = f"\tCtrl+{'Shift+' if copy else ''}{i + 1}" if i < 9 else ""
             pm = QPixmap(12, 12)
             pm.fill(QColor(color))
@@ -2610,6 +2703,7 @@ class Sidebar(QWidget):
             menu.addAction(theme.icon("star", theme.MUTED),
                            "Remove from Favorites" if pinned else "Add to Favorites",
                            lambda: self.set_pinned(folders[0], not pinned))
+            self._destination_action(menu, folders[0])
             menu.addAction("Show in Explorer", lambda: reveal_in_explorer(folders[0]))
             menu.exec(where)
             return
@@ -2700,6 +2794,7 @@ class Sidebar(QWidget):
             pinned = path in self.cfg.library_pinned
             menu.addAction("Remove from Favorites" if pinned else "Add to Favorites",
                            lambda: self.set_pinned(path, not pinned))
+            self._destination_action(menu, path)
             if path in self.cfg.library_roots:
                 menu.addAction("Remove from library", lambda: self.remove_root(path))
             else:

@@ -1,7 +1,7 @@
 """Browse mode (2.14): the library fills the window as a big thumbnail grid and
-the file you pick plays on the right. Playback mode is the video wall.
+the file you pick plays on the right. Mosaic Wall mode (``PLAYBACK``) is the video wall.
 
-``ModeSwitch`` is the Playback / Browse toggle in the middle of the menu bar.
+``ModeSwitch`` is the Mosaic Wall / Browse toggle in the middle of the menu bar.
 ``PreviewPane`` plays one file with its own canvas (the same GPU path as the
 wall, so it costs one player), with its details and a few actions under it.
 """
@@ -22,16 +22,16 @@ from .playlist import Entry
 PLAYBACK = "playback"
 BROWSE = "browse"
 MODES = (PLAYBACK, BROWSE)
-LABELS = {PLAYBACK: "Playback", BROWSE: "Browse"}
+LABELS = {PLAYBACK: "Mosaic Wall", BROWSE: "Browse"}  # (renamed from "Playback", 2026-12-13)
 ICONS = {PLAYBACK: "grid", BROWSE: "image"}
 
 
 class ModeSwitch(QWidget):
-    """A two-way segmented control: Playback | Browse."""
+    """A two-way segmented control: Mosaic Wall | Browse."""
 
     changed = Signal(str)
 
-    SEG_W = 104
+    SEG_W = 118
     H = 26
 
     def __init__(self, parent=None):
@@ -126,11 +126,12 @@ class ElidedLabel(QLabel):
 
 
 class PreviewPane(QWidget):
-    """One file, playing. Its name, facts and actions are one row (``info_bar``)
+    """One file, playing. Its name and facts (``info_left``) and its actions
+    (``info_right``) go in the footer, either side of the controls
     that the window shows in the footer while browsing."""
 
     add_requested = Signal(list)
-    info_changed = Signal()  # the row's text changed (the footer re-centres it)
+    info_changed = Signal()  # the name or facts changed (the footer lays them out)
     cut_requested = Signal(str)
     delete_requested = Signal(list)
 
@@ -143,16 +144,19 @@ class PreviewPane(QWidget):
         self.config = config
         self.canvas = Canvas(config, self)
         self.canvas.full_width_bars = True  # the timeline spans the whole video
+        self.canvas.never_crop = True  # the whole picture, even with cropping on for the wall
         self.canvas.setMinimumSize(QSize(200, 150))
-        self.info_bar = QWidget()
-        self.info_bar.setObjectName("previewinfo")
-        self.info_bar.setStyleSheet(
+        self.info_left = QWidget()  # name and facts, ending next to the controls
+        self.info_right = QWidget()  # the file's buttons, after the controls
+        self.info_right.setObjectName("previewinfo")
+        self.info_right.setStyleSheet(
             "#previewinfo QPushButton { padding: 3px 10px; min-height: 16px; }")
+        self.info_parts = (self.info_left, self.info_right)
         self.name = ElidedLabel("Pick a file to preview it here", fill=False)
         bold = QFont(self.name.font())
         bold.setWeight(QFont.DemiBold)
         self.name.setFont(bold)
-        self.details = ElidedLabel("")
+        self.details = ElidedLabel("", fill=False)
         self.details.setStyleSheet(f"color: {theme.MUTED};")
         self.loop_button = QPushButton(theme.icon("repeat", theme.TEXT), "Loop")
         self.loop_button.setCheckable(True)
@@ -167,28 +171,45 @@ class PreviewPane(QWidget):
         self.delete_button = QPushButton(theme.icon("trash", theme.DANGER), "Delete")
         self.delete_button.clicked.connect(
             lambda: self.path and self.delete_requested.emit([self.path]))
-        row = QHBoxLayout(self.info_bar)
+        row = QHBoxLayout(self.info_left)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(8)
+        row.addStretch(1)
         row.addWidget(self.name)
         row.addSpacing(8)
-        row.addWidget(self.details, 1)
-        for b in (self.loop_button, self.add_button, self.cut_button, self.delete_button):
+        row.addWidget(self.details)
+        row = QHBoxLayout(self.info_right)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(8)
+        self._buttons = (self.loop_button, self.add_button, self.cut_button, self.delete_button)
+        self._labels = {b: b.text() for b in self._buttons}
+        self._tips = {b: b.toolTip() for b in self._buttons}
+        for b in self._buttons:
             row.addWidget(b)
-        self.info_bar.natural_width = self._info_width
+        row.addStretch(1)
+        self.info_right.installEventFilter(self)  # narrow: icons only (see eventFilter)
         column = QVBoxLayout(self)
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(0)
         column.addWidget(self.canvas, 1)
         self._set_buttons()
 
-    def _info_width(self) -> int:
-        """The row's width with the whole name and facts (the footer centres it)."""
-        text = sum(w.fontMetrics().horizontalAdvance(w.text()) + 2
-                   for w in (self.name, self.details))
-        buttons = sum(b.sizeHint().width() for b in (self.loop_button, self.add_button,
-                                                     self.cut_button, self.delete_button))
-        return text + buttons + 8 * 5 + 8
+    def eventFilter(self, obj, event):
+        if obj is self.info_right and event.type() == QEvent.Resize:
+            self._fit_buttons(event.size().width())
+        return False
+
+    def _fit_buttons(self, width: int):
+        """With their names when they fit beside the controls; else icons only
+        (the name moves to the tooltip)."""
+        for b in self._buttons:
+            b.setText(self._labels[b])
+        needed = sum(b.sizeHint().width() for b in self._buttons) + 8 * (len(self._buttons) - 1)
+        compact = needed > width
+        for b in self._buttons:
+            label, tip = self._labels[b], self._tips[b]
+            b.setText("" if compact else label)
+            b.setToolTip((f"{label}\n\n{tip}" if tip else label) if compact else tip)
 
     def _set_buttons(self):
         for b in (self.add_button, self.cut_button, self.delete_button):
