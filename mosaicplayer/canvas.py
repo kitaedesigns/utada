@@ -74,6 +74,7 @@ class Canvas(QOpenGLWidget):
     selection_changed = Signal()
     message = Signal(str)
     hover_changed = Signal()  # the tile under the mouse changed (the Details panel)
+    info_requested = Signal(object, object)  # middle click on a tile: (tile, global QPoint)
     solo_changed = Signal()  # a tile was focused, or the wall came back
     _layout_done = Signal(int, object)
 
@@ -1802,7 +1803,9 @@ class Canvas(QOpenGLWidget):
             else:
                 self._press_mode = "none"
         elif event.button() == Qt.MiddleButton:
-            # Middle-drag pans a zoomed tile; at fit it does nothing.
+            # Middle-drag pans a zoomed tile; a middle click (no drag) shows the
+            # file's name and facts.
+            self._middle_press = (event.position(), tile)
             if tile.zoomed:
                 self._pan = (tile, event.position())
                 self.setCursor(Qt.ClosedHandCursor)
@@ -1815,6 +1818,10 @@ class Canvas(QOpenGLWidget):
             return
         if event.button() == Qt.MiddleButton:
             self._end_pan()
+            press, self._middle_press = getattr(self, "_middle_press", None), None
+            if press is not None and (event.position() - press[0]).manhattanLength() \
+                    < QApplication.startDragDistance() and press[1] in self.tiles:
+                self.info_requested.emit(press[1], event.globalPosition().toPoint())
             return
         if event.button() != Qt.LeftButton or not self._press:
             return

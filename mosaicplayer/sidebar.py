@@ -22,9 +22,9 @@ from PySide6.QtCore import (QAbstractTableModel, QEvent, QFileSystemWatcher, QIt
                             Signal, QEasingCurve, QVariantAnimation)
 from PySide6.QtGui import (QColor, QDrag, QIcon, QFont, QFontMetrics, QKeySequence, QPainter,
                            QPainterPath, QLinearGradient, QPen, QPixmap)
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup,
                                QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel,
-                               QFrame, QLineEdit, QListView, QMenu, QSlider, QSplitter, QStackedWidget,
+                               QFrame, QLineEdit, QListView, QMenu, QSizePolicy, QSlider, QSplitter, QStackedWidget,
                                QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTableView, QToolButton, QToolTip,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
@@ -1134,6 +1134,25 @@ def _drop_label(event, folder: str) -> str:
     return "Copy here" if drop_copies(paths, folder) else "Move here"
 
 
+class _Elided(QLabel):
+    """A title that ends in "…" when the pane is narrow (it can shrink to nothing)."""
+
+    def __init__(self, text="", **kwargs):
+        super().__init__(text, **kwargs)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+
+    def minimumSizeHint(self):
+        return QSize(0, super().minimumSizeHint().height())
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setPen(self.palette().color(self.foregroundRole()))
+        p.setFont(self.font())
+        text = self.fontMetrics().elidedText(self.text(), Qt.ElideMiddle, self.width())
+        p.drawText(self.rect(), Qt.AlignVCenter | Qt.AlignLeft, text)
+        p.end()
+
+
 class _FileDrag:
     """For the library's file views (grid and list): a small drag picture beside
     the pointer, and the folder a drop would land in highlighted."""
@@ -1542,6 +1561,9 @@ class Sidebar(QWidget):
         self.secondary = secondary  # the second pane (opened with the split button)
         self.pane: Sidebar | None = None  # the second pane, once opened
         self.host = self  # the first pane, which arranges both (set on the second)
+        self.active = self  # the pane Places drives: the one you used last
+        if not secondary and QApplication.instance() is not None:
+            QApplication.instance().focusChanged.connect(self._focus_moved)
         self._width_alone: int | None = None  # the library's width before panes sat side by side
         self.setObjectName("library")
         self.setAttribute(Qt.WA_StyledBackground)
@@ -1637,31 +1659,33 @@ class Sidebar(QWidget):
 
         files_panel = QWidget()
         column = QVBoxLayout(files_panel)
-        column.setContentsMargins(10, 10, 8, 8)
-        column.setSpacing(8)
+        column.setContentsMargins(8, 6, 6, 6)
+        column.setSpacing(4)
 
+        # The top: Back and Up, then where this pane is (its folder, playlist or
+        # tag), which is also the handle to drag the pane by when there are two.
         head = QHBoxLayout()
-        self.title = QLabel("Library", objectName="title")
-        # With two panes, drag a pane by its title to an edge of the other.
+        head.setSpacing(2)
+        self.back_button = _tool("Back", "Back (mouse Back button)", icon="chevron-left")
+        self.back_button.clicked.connect(self.go_back)
+        self.up_button = _tool("Up", "Up to the folder it is in", icon="chevron-up")
+        self.up_button.clicked.connect(self.go_up)
+        head.addWidget(self.back_button)
+        head.addWidget(self.up_button)
+        self.title = _Elided("Library", objectName="title")
         self._grab = _PaneGrab(self)
         self.title.installEventFilter(self._grab)
-        head.addWidget(self.title)
-        # A tag or playlist on show: its name in a pill; ✕ goes back to where you were.
-        self.close_view_button = _tool("", "Close: back to the folder you were in")
+        head.addSpacing(4)
+        head.addWidget(self.title, 1)
+        # A tag or playlist on show: ✕ beside its name goes back to the folder.
+        self.close_view_button = _tool("✕", "Close: back to the folder you were in")
         self.close_view_button.setStyleSheet(
             "QToolButton { background: rgba(76,141,255,0.28); border-radius: 9px; "
-            "padding: 1px 8px; }")
+            "padding: 1px 6px; }")
         self.close_view_button.clicked.connect(self.close_view)
         self.close_view_button.hide()
         head.addWidget(self.close_view_button)
-        if self.secondary:  # no Places column here: Back and Up instead
-            self.back_button = _tool("Back", "Back (mouse Back button)", icon="chevron-left")
-            self.back_button.clicked.connect(self.go_back)
-            self.up_button = _tool("Up", "Up to the folder it is in", icon="chevron-up")
-            self.up_button.clicked.connect(self.go_up)
-            head.addWidget(self.back_button)
-            head.addWidget(self.up_button)
-        head.addStretch(1)
+        head.addSpacing(6)
         self.open_button = self.add_folder_button  # (in the tree column's header)
         self.view_buttons = QButtonGroup(self)
         self.grid_button = _tool("Grid", "Grid (Ctrl+Shift+G)", checkable=True,
@@ -1699,11 +1723,20 @@ class Sidebar(QWidget):
         self.split.addWidget(files_panel)
 
         files_col = column
-        files_col.setSpacing(6)
+        # Row 1: search, and the tag filter beside it.
+        find = QHBoxLayout()
+        find.setSpacing(4)
         self.search = QLineEdit(placeholderText="Search names", clearButtonEnabled=True)
         self.search.textChanged.connect(self._filters_changed)
-        files_col.addWidget(self.search)
+        find.addWidget(self.search, 1)
+        self.tag_button = _tool("Tags", "Show only files with these tags", icon="tag",
+                                beside=True)
+        self.tag_button.clicked.connect(self._tag_filter_menu)
+        self.tag_button.hide()
+        find.addWidget(self.tag_button)
+        files_col.addLayout(find)
 
+        # Row 2: what kind, then sort, its order and subfolders.
         kinds = QHBoxLayout()
         kinds.setSpacing(2)
         self.kind_buttons = QButtonGroup(self)
@@ -1717,19 +1750,10 @@ class Sidebar(QWidget):
             self._kind_button[key] = b
             kinds.addWidget(b)
         kinds.addStretch(1)
-        files_col.addLayout(kinds)
-
-        self.tag_row = QHBoxLayout()  # R22: the tag filter, as pills
-        self.tag_row.setSpacing(4)
-        self.tag_button = _tool("Tags ▾", "")
-        self.tag_button.clicked.connect(self._tag_filter_menu)
-        self.tag_row.addWidget(self.tag_button)
-        self.tag_row.addStretch(1)
-        self.tag_button.hide()
-        files_col.addLayout(self.tag_row)
-
-        sorting = QHBoxLayout()
         self.sort_box = QComboBox()
+        self.sort_box.setToolTip("Sort by")
+        self.sort_box.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.sort_box.setMinimumContentsLength(8)
         for key, label in SORT_FIELDS.items():
             self.sort_box.addItem(label, key)
         self.sort_box.activated.connect(lambda _i: self.set_sort(self.sort_box.currentData(),
@@ -1737,23 +1761,28 @@ class Sidebar(QWidget):
         self.order_button = _tool("↑", "Ascending", icon="sort-up")
         self.order_button.clicked.connect(lambda: self.set_sort(self.cfg.library_sort,
                                                                 not self.cfg.library_sort_desc))
-        sorting.addWidget(QLabel("Sort"))
-        sorting.addWidget(self.sort_box, 1)
-        sorting.addWidget(self.order_button)
-        files_col.addLayout(sorting)
-
-        options = QHBoxLayout()
-        self.subfolders = QCheckBox("Include subfolders")
+        kinds.addWidget(self.sort_box)
+        kinds.addWidget(self.order_button)
+        self.subfolders = _tool("Include subfolders", "Include subfolders", checkable=True,
+                                icon="layers")
         self.subfolders.toggled.connect(self.set_subfolders)
-        options.addWidget(self.subfolders)
-        options.addStretch(1)
+        kinds.addWidget(self.subfolders)
+        files_col.addLayout(kinds)
+
+        # The tag filter's pills: a row only while some are on (R22).
+        self.tag_bar = QWidget()
+        self.tag_row = QHBoxLayout(self.tag_bar)
+        self.tag_row.setContentsMargins(0, 0, 0, 0)
+        self.tag_row.setSpacing(4)
+        self.tag_row.addStretch(1)
+        self.tag_bar.hide()
+        files_col.addWidget(self.tag_bar)
+
         self.size_slider = QSlider(Qt.Horizontal, minimum=72, maximum=360, singleStep=8,
                                    pageStep=24)
-        self.size_slider.setFixedWidth(90)
+        self.size_slider.setFixedWidth(80)
         self.size_slider.setToolTip("Thumbnail size")
         self.size_slider.valueChanged.connect(self.set_thumb_size)
-        options.addWidget(self.size_slider)
-        files_col.addLayout(options)
 
         self.stack = QStackedWidget()
         self.grid = _FileGrid()
@@ -1831,20 +1860,21 @@ class Sidebar(QWidget):
         files_col.addWidget(self.stack, 1)
 
         actions = QHBoxLayout()
-        self.add_all_button = _tool("Add all", "", icon="plus",
-                                    beside=True)
+        self.add_all_button = _tool("Add all", "Add all", icon="plus")
         self.add_all_button.clicked.connect(self.add_all)
-        self.play_button = _tool("Play folder in a tile",
-                                 "",
-                                 icon="playlist", beside=True)
+        self.play_button = _tool("Play folder in a tile", "Play folder in a tile",
+                                 icon="playlist")
         self.play_button.clicked.connect(self.play_folder)
+        # The bottom row: how many files, what to do with them, thumbnail size.
+        self.status = QLabel()
+        self.status.setStyleSheet(f"color: {theme.MUTED};")
+        self.status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        actions.setSpacing(2)
+        actions.addWidget(self.status, 1)
         actions.addWidget(self.add_all_button)
         actions.addWidget(self.play_button)
-        actions.addStretch(1)
+        actions.addWidget(self.size_slider)
         files_col.addLayout(actions)
-        self.status = QLabel()
-        self.status.setWordWrap(True)
-        files_col.addWidget(self.status)
 
         self.split.setStretchFactor(0, 0)
         self.split.setStretchFactor(1, 1)
@@ -1891,6 +1921,8 @@ class Sidebar(QWidget):
             self.add_all_button.setText("Open playlist on the wall" if what == "playlist"
                                         else "Add all")
             self.play_button.setText(f"Play {what} in a tile")
+        for b in (self.add_all_button, self.play_button):  # icons; the words in the tip
+            b.setToolTip(b.text())
         self._fit_cells()
         hidden = set(c.library_hidden_columns)
         for n, name in enumerate(COLUMNS):
@@ -2021,6 +2053,8 @@ class Sidebar(QWidget):
         (your view, thumbnail size and width, asked for 2026-12-14); only its keys
         differ (``_Keys.BROWSE_KEYS``)."""
         self.browsing = on
+        if self.pane is not None:
+            self.pane.set_browse(on)  # every pane alike
 
     def set_thumb_size(self, px: int):
         self.cfg.library_thumb = px
@@ -2256,7 +2290,10 @@ class Sidebar(QWidget):
             return
         path = item.data(0, ROLE_PATH)
         if path and not path.startswith(GROUP):
-            self.show_location(path, from_tree=True)
+            if self.active is not self and self.pane is not None and self.pane.isVisible():
+                self.active.show_location(path)  # the second pane is the current one
+            else:
+                self.show_location(path, from_tree=True)
 
     def show_location(self, path: str, from_tree=False):
         """Show a folder (or This PC, a playlist or a tag) in the file pane."""
@@ -2267,18 +2304,49 @@ class Sidebar(QWidget):
         self.location = path
         self.cfg.library_folder = path
         self._save.start()
-        if not from_tree:
-            items = self._items_for(path)
-            self.tree.blockSignals(True)
-            if items:
-                self.tree.setCurrentItem(items[0])
-            else:  # a folder not in the tree: nothing there is "where we are"
-                self.tree.setCurrentItem(None)
-                self.tree.clearSelection()
-            self.tree.blockSignals(False)
+        host = self.host if self.secondary else self
+        if not from_tree and host is not None and host.active is self:
+            host._mark_in_tree(path)  # Places shows where the current pane is
         self._apply_view()
         self._sync_close_view()
         self._list()
+
+    def _mark_in_tree(self, path: str):
+        items = self._items_for(path)
+        self.tree.blockSignals(True)
+        if items:
+            self.tree.setCurrentItem(items[0])
+        else:  # a folder not in the tree: nothing there is "where we are"
+            self.tree.setCurrentItem(None)
+            self.tree.clearSelection()
+        self.tree.blockSignals(False)
+
+    # With two panes, Places drives the one you used last (the "current" pane).
+
+    def _focus_moved(self, _old, new):
+        if new is None or not shiboken6.isValid(self):
+            return
+        pane = self.pane if self.pane is not None and shiboken6.isValid(self.pane) else None
+        if pane is not None and pane.isVisible() and pane.isAncestorOf(new):
+            self.set_active(pane)
+        elif self.isAncestorOf(new) and not self.tree_panel.isAncestorOf(new):
+            self.set_active(self)
+
+    def set_active(self, pane):
+        """``pane`` (this one or the second) is the one Places opens folders in;
+        its name is in the accent colour while there are two."""
+        if pane is self.active:
+            return
+        self.active = pane
+        self._show_active()
+        self._mark_in_tree(pane.location or "")
+
+    def _show_active(self):
+        two = self.pane is not None and self.pane.isVisible()
+        for p in (self, self.pane):
+            if p is not None:
+                p.title.setStyleSheet(f"color: {theme.ACCENT};" if two and p is self.active
+                                      else "")
 
     def close_view(self):
         """Leave the tag or playlist on show: back to the last folder (or This PC)."""
@@ -2289,15 +2357,26 @@ class Sidebar(QWidget):
         self.show_location(back)
 
     def _sync_close_view(self):
-        ref = _ref(self.location) if self.db is not None else None
+        """The top: where this pane is (its name; the path in the tooltip), the
+        ✕ for a tag or playlist, and Back only when there is somewhere to go."""
+        loc = self.location
+        ref = _ref(loc) if self.db is not None else None
         name = ""
         if ref is not None and ref[0] == "tag":
-            name = next((t.name for t in self.db.tags() if t.id == ref[1]), "")
+            fav = librarydb.tag_key(librarydb.FAVORITE)
+            name = next(("Favorite files" if librarydb.tag_key(t.name) == fav else t.name
+                         for t in self.db.tags() if t.id == ref[1]), "")
         elif ref is not None:
             info = self.db.playlist(ref[1])
             name = info.name if info is not None else ""
-        self.close_view_button.setText(f"{name}  ✕")
         self.close_view_button.setVisible(bool(name))
+        if not name:
+            name = ("This PC" if loc == THIS_PC else "Library" if not loc
+                    else os.path.basename(loc.rstrip("\\/")) or loc)
+        self.title.setText(name)
+        self.title.setToolTip(loc if loc and loc != THIS_PC and ref is None else "")
+        self.back_button.setEnabled(bool(self._back))
+        self.up_button.setEnabled(bool(loc) and loc != THIS_PC)
 
     def go_back(self):
         """The folder shown before this one (the mouse's Back button)."""
@@ -2554,8 +2633,9 @@ class Sidebar(QWidget):
                                "border-radius: 9px; padding: 1px 8px; }")
             pill.clicked.connect(lambda _=False, name=name: self.set_tag_filter(
                 [x for x in self.cfg.library_tag_filter if x != name]))
-            self.tag_row.insertWidget(1 + n, pill)
+            self.tag_row.insertWidget(n, pill)
             self._pills.append(pill)
+        self.tag_bar.setVisible(bool(self._pills))
 
     def set_tag_filter(self, names: list[str]):
         """Show only files that have every one of these tags (with the type
@@ -2721,6 +2801,7 @@ class Sidebar(QWidget):
             pane.ring_handler = self.ring_handler
             pane.set_disk_delete(self.disk_delete)
             pane.set_destinations(self.destinations)
+            pane.set_browse(self.browsing)
             pane.on_wall = self.on_wall
             pane.delegate.on_wall = pane.name_delegate.on_wall = self.on_wall
             if self.tagging is not None:
@@ -2731,6 +2812,9 @@ class Sidebar(QWidget):
                                save=False)
         if self.pane is not None:
             self.pane.setVisible(on)
+        if not on:
+            self.active = self
+        self._show_active()
         if bool(on) != was_open and not self.panes.orientation() == Qt.Vertical:
             self._side_by_side_width(bool(on))
         for title in (self.title, self.pane.title if self.pane else None):

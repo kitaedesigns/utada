@@ -3267,6 +3267,41 @@ def test_browse_preview_never_crops_and_zooms_into_the_whole_pane(app, window, c
     window.set_app_mode(browse.PLAYBACK)
 
 
+def test_a_middle_click_on_a_video_shows_its_name_and_facts(app, window, clips, monkeypatch):
+    from PySide6.QtWidgets import QLabel
+    from mosaicplayer import browse
+    cards = []
+    monkeypatch.setattr(type(window.sidebar), "_show_card",
+                        staticmethod(lambda card, at: cards.append(card)))
+    c = window.canvas
+    path = str(clips / "c0.mp4")
+    window.load([path])
+    assert _wait(app, lambda: c.tiles and c.tiles[0].frames_drawn)
+    t = c.tiles[0]
+    window.library_db.edit_tags([path], add=["keynote"])
+    at = c.video_rect(t).center()
+
+    def middle_click(canvas, point, move=QPointF(0, 0)):
+        _mouse(canvas, "press", point, Qt.MiddleButton, Qt.MiddleButton)
+        _mouse(canvas, "release", point + move, Qt.NoButton, Qt.MiddleButton)
+    middle_click(c, at)
+    assert len(cards) == 1
+    card = cards[0]
+    texts = " ".join(w.text() for w in card.findChildren(QLabel))
+    assert "c0.mp4" in texts and "keynote" in texts and "Format" in texts
+    middle_click(c, at, QPointF(40, 0))  # a middle-drag (panning): no card
+    assert len(cards) == 1
+    # In Browse, the preview does the same.
+    window.set_app_mode(browse.BROWSE)
+    pv = window.preview
+    pv.show_file(path)
+    assert _wait(app, lambda: pv.canvas.tiles and pv.canvas.tiles[0].frames_drawn)
+    pump(app, 0.3)
+    middle_click(pv.canvas, pv.canvas.video_rect(pv.canvas.tiles[0]).center())
+    assert len(cards) == 2
+    window.set_app_mode(browse.PLAYBACK)
+
+
 def test_bookmarks_flip_per_file_and_keys_follow_the_mouse(app, window, talks, tmp_path):
     from PySide6.QtCore import QPoint
     long = tmp_path / "long.mp4"  # long enough to jump about in
@@ -3547,6 +3582,26 @@ def test_second_library_pane_moves_and_copies_by_drag(app, window, talks, tmp_pa
     assert pane.location == str(other)
     assert _wait(app, lambda: pane.status.text() == "0 files")
     assert s.location == str(talks) and window.cfg.library_folder == str(talks)
+    # Each pane's top says where it is (in place of "Library"), with Back beside it.
+    assert pane.title.text() == os.path.basename(str(other))
+    assert s.title.text() == os.path.basename(str(talks))
+    assert pane.back_button.isVisible() and s.back_button.isVisible()
+    # Places opens folders in the pane you used last; that pane's name is in the accent.
+    s.set_active(pane)
+    assert "color" in pane.title.styleSheet() and not s.title.styleSheet()
+    folders_group = s.tree.topLevelItem(s.tree.topLevelItemCount() - 1)
+    talks_row = next(folders_group.child(i) for i in range(folders_group.childCount())
+                     if folders_group.child(i).data(0, Qt.UserRole + 1) == str(talks))
+    s.tree.setCurrentItem(talks_row)
+    assert pane.location == str(talks) and s.location == str(talks)
+    pane.go_back()
+    assert pane.location == str(other)
+    s.set_active(s)
+    assert "color" in s.title.styleSheet() and not pane.title.styleSheet()
+    # Browse gives every pane the same keys.
+    s.set_browse(True)
+    assert pane.browsing
+    s.set_browse(False)
     # Files dragged from the first pane onto the second pane's files move there.
     data = s.model.mimeData([s.model.index(s.model.row_of_path(str(talks / "t1.mp4")), 0)])
     m = pane.model
@@ -3946,7 +4001,7 @@ def test_favorite_in_the_ring_tags_the_file(app, window, talks):
     fav_row = s.tree.topLevelItem(0).child(0)  # (the tree was rebuilt)
     s.tree.setCurrentItem(fav_row)
     assert _wait(app, lambda: [os.path.basename(r.path) for r in s.model.rows] == ["t3.mp4"])
-    assert s.close_view_button.isVisible() and s.close_view_button.text().startswith("Favorite")
+    assert s.close_view_button.isVisible() and s.title.text() == "Favorite files"
     s.close_view_button.click()
     assert s.location == str(talks) and not s.close_view_button.isVisible()
     assert _wait(app, lambda: len(s.model.rows) == 10)

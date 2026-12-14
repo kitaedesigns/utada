@@ -157,6 +157,7 @@ class MainWindow(QMainWindow):
         self.preview.cut_requested.connect(self.open_in_losslesscut)
         self.preview.delete_requested.connect(self.delete_files)
         self.preview.canvas.message.connect(self.toast)
+        self.preview.canvas.info_requested.connect(self.show_tile_card)
         self.body.addWidget(self.preview)
         # The Details panel (2.14) right of the wall: the current file, its
         # actions, Send to, hotkeys and the last moves.
@@ -225,6 +226,7 @@ class MainWindow(QMainWindow):
         self.canvas.tiles_changed.connect(
             lambda: self.sidebar.set_open_paths([t.entry.path for t in self.canvas.tiles]))
         self.canvas.message.connect(self.toast)
+        self.canvas.info_requested.connect(self.show_tile_card)
         # Plan 2.10: closing tiles (X, Del, Clear all) can be undone; one history
         # for every undoable action (2.11's moves join it).
         self.history = UndoStack()
@@ -696,6 +698,19 @@ class MainWindow(QMainWindow):
             menu.addAction(f"Delete all {len(tile.bookmarks)} bookmarks",
                            lambda: on.remove_bookmark(tile))
         return menu
+
+    def show_tile_card(self, tile: Tile, where):
+        """Middle click on a video (the wall or Browse's preview): its name and facts,
+        the same card as a middle click in the library."""
+        rows = details.tile_facts(tile)
+        if "://" not in tile.entry.path:
+            tags = self.library_db.tags_of(tile.entry.path)
+            if tags:
+                rows.append(("Tags", ", ".join(tags)))
+            if tile.bookmarks:
+                rows.append(("Bookmarks", "  ".join(hoverbar._fmt(b) for b in tile.bookmarks)))
+        name = os.path.basename(tile.entry.path) or tile.entry.path
+        self.sidebar._show_card(details.InfoCard(name, rows, None, self), where)
 
     def tile_ring(self, tile: Tile, where):
         """The radial menu for ``tile`` (and the selection it belongs to)."""

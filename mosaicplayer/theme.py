@@ -441,6 +441,10 @@ def draw_icon(p: QPainter, name: str, box: QRectF, color: QColor) -> None:
         for y in (4.0, 8.0, 12.0):
             p.drawPoint(QPointF(2.5, y))
             p.drawLine(QPointF(5.5, y), QPointF(14, y))
+    elif name == "layers":  # lucide layers: subfolders included
+        p.drawPolygon([QPointF(8, 1.75), QPointF(14.25, 5), QPointF(8, 8.25), QPointF(1.75, 5)])
+        p.drawPolyline([QPointF(1.75, 8.25), QPointF(8, 11.5), QPointF(14.25, 8.25)])
+        p.drawPolyline([QPointF(1.75, 11.25), QPointF(8, 14.5), QPointF(14.25, 11.25)])
     elif name == "sort-up":
         p.drawLine(QPointF(8, 13), QPointF(8, 3))
         p.drawPolyline([QPointF(4.5, 6.5), QPointF(8, 3), QPointF(11.5, 6.5)])
