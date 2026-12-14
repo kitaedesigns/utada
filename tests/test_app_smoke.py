@@ -4307,6 +4307,46 @@ def test_videos_dragged_from_the_library_land_on_the_wall(app, window, talks):
     assert os.path.exists(talks / "t2.mp4")  # added, never moved
 
 
+def test_browse_footer_volume_reaches_the_preview_and_subfolders_show_when_on(app, window,
+                                                                             talks):
+    from mosaicplayer import browse
+    s, f = window.sidebar, window.footer
+    window.resize(1600, 900)
+    (talks / "Inner").mkdir()
+    shutil.copy(talks / "t1.mp4", talks / "Inner" / "deep.mp4")
+    s.add_root(str(talks))
+    s.show_location(str(talks))
+    assert _wait(app, lambda: len(s.model.rows) == 11)
+    window.set_app_mode(browse.BROWSE)
+    s.grid.setCurrentIndex(s.model.index(s.model.row_of_path(str(talks / "t3.mp4")), 0))
+    pv = window.preview
+    assert _wait(app, lambda: pv.path == str(talks / "t3.mp4") and pv.canvas.tiles)
+    tile = pv.canvas.tiles[0]
+    # The footer's volume slider, clicked a quarter of the way along: the preview's level.
+    r = f.controls()["volume"].adjusted(4, 0, -4, 0)
+    at = QPointF(r.left() + r.width() * 0.25, r.center().y())
+    _mouse(f, "press", at, Qt.LeftButton, Qt.LeftButton)
+    _mouse(f, "release", at, Qt.NoButton, Qt.LeftButton)
+    assert abs(pv.canvas.master.volume - 0.25) < 0.05
+    assert abs(tile._effective_volume() - window.canvas.master.volume * tile.entry.volume) < 0.01
+    mute = f.controls()["mute"].center()
+    _mouse(f, "press", mute, Qt.LeftButton, Qt.LeftButton)
+    assert pv.canvas.master.muted and tile._silent()
+    _mouse(f, "press", mute, Qt.LeftButton, Qt.LeftButton)
+    assert not pv.canvas.master.muted
+    window.canvas.master.set_volume(1.0)
+    window.set_app_mode(browse.PLAYBACK)
+    # Include subfolders: when on, the status and the button say so.
+    s.subfolders.click()
+    assert window.cfg.library_subfolders
+    assert _wait(app, lambda: any(i.name == "deep.mp4" for i in s.model.rows))
+    assert "subfolders" in s.status.text() and "only this folder" in s.subfolders.toolTip()
+    s.subfolders.click()
+    assert not window.cfg.library_subfolders
+    assert _wait(app, lambda: not any(i.name == "deep.mp4" for i in s.model.rows))
+    assert "subfolders" not in s.status.text()
+
+
 def _columns(p):
     """How many thumbnails the pane's grid really shows across."""
     g, m = p.grid, p.model

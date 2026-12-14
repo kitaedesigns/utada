@@ -1922,6 +1922,12 @@ class Sidebar(QWidget):
         self.subfolders.blockSignals(True)
         self.subfolders.setChecked(c.library_subfolders)
         self.subfolders.blockSignals(False)
+        # On, it must be plain to see: the files of every subfolder are mixed in.
+        self.subfolders.setIcon(theme.icon("layers", theme.ACCENT if c.library_subfolders
+                                           else theme.TEXT))
+        self.subfolders.setToolTip("Showing files in subfolders too: click to show only "
+                                   "this folder's" if c.library_subfolders
+                                   else "Include subfolders: show their files here too")
         self.subfolders.setEnabled(_is_folder(self.location) and _ref(self.location) is None)
         if not self.secondary:
             self.split_button.setChecked(self.pane is not None and not self.pane.isHidden())
@@ -2030,6 +2036,7 @@ class Sidebar(QWidget):
     def set_subfolders(self, on: bool):
         self.cfg.library_subfolders = on
         self._save.start()
+        self._apply_view()  # the button's colour and tip
         self._list()
 
     def _fit_cells(self):
@@ -3188,6 +3195,8 @@ class Sidebar(QWidget):
             parts.append("This PC")
         else:
             parts.append(f"{n} file{'s' * (n != 1)}")
+            if self.cfg.library_subfolders and _ref(self.location) is None:
+                parts[-1] += " (with subfolders)"
             if not self.complete:
                 parts.append(f"listing stopped at {library.SCAN_LIMIT:,}")
             waiting = self.model.waiting_for_details()

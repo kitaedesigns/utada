@@ -2786,6 +2786,10 @@ class MainWindow(QMainWindow):
 
     def _master_changed(self):
         master = self.canvas.master
+        # The footer's volume is for both modes: Browse's preview follows it.
+        preview = self.preview.canvas.master
+        preview.set_volume(master.volume)
+        preview.set_muted(master.muted)
         self.cfg.master_volume = master.volume
         self.cfg.master_muted = master.muted
         self._save_audio.start()
