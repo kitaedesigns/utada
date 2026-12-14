@@ -4366,6 +4366,7 @@ def test_browse_drags_library_files_into_folders_and_across_panes(app, window, t
     assert _wait(app, lambda: len(s.model.rows) == 12)
     window.set_app_mode(browse.BROWSE)
     m = s.model
+    s._watcher.blockSignals(True)  # a drive that sends no change notices (network, some USB)
 
     def pick(name):  # Browse plays it in the preview
         index = m.index(m.row_of_path(str(talks / name)), 0)
@@ -4387,8 +4388,10 @@ def test_browse_drags_library_files_into_folders_and_across_panes(app, window, t
     assert _wait(app, lambda: (talks / "Keep" / "t1.mp4").exists()
                  and not (talks / "t1.mp4").exists())
     assert _wait(app, lambda: window._job is None)
+    assert _wait(app, lambda: "t1.mp4" not in [i.name for i in m.rows])  # gone from its folder
     s.split_button.click()
     pane = s.pane
+    pane._watcher.blockSignals(True)
     pane.show_location(str(other))
     assert _wait(app, lambda: pane.status.text() == "0 files")
     vp = pane.grid.viewport()
@@ -4396,6 +4399,13 @@ def test_browse_drags_library_files_into_folders_and_across_panes(app, window, t
     assert _wait(app, lambda: (other / "t2.mp4").exists() and not (talks / "t2.mp4").exists())
     assert _wait(app, lambda: [i.name for i in pane.model.rows] == ["t2.mp4"])
     assert _wait(app, lambda: window._job is None)
+    assert _wait(app, lambda: "t2.mp4" not in [i.name for i in m.rows])
+    window.undo()  # put back: listed where it was again
+    assert _wait(app, lambda: (talks / "t2.mp4").exists() and window._job is None)
+    assert _wait(app, lambda: "t2.mp4" in [i.name for i in m.rows]
+                 and not pane.model.rows)
+    s._watcher.blockSignals(False)
+    pane._watcher.blockSignals(False)
     s.split_button.click()
     window.set_app_mode(browse.PLAYBACK)
     settings_file.write_section("recent_moves", {})

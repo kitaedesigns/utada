@@ -1428,7 +1428,8 @@ class MainWindow(QMainWindow):
             lines.append(f"Sent {done} file{'s' * (done > 1)} to the Recycle Bin "
                          "(restore it from there in Explorer).")
         lines += [f"Not deleted: {os.path.basename(p)}: {why}" for p, why in failed + refused]
-        self.toast("\n".join(lines), NOTICE_MS)  # the library relists by itself
+        self.toast("\n".join(lines), NOTICE_MS)
+        self.sidebar.files_changed()
 
     def _confirm_disk_delete(self, paths: list[str], refused) -> bool:
         box = QMessageBox(self)
@@ -1646,6 +1647,7 @@ class MainWindow(QMainWindow):
             del self.tasks[tasks.KEEP:]
             self.task_card.hide()
             self.footer.set_tasks(-1)
+            self.sidebar.files_changed()  # moved files leave their old folder's list
             on_done(results)
 
         job.progress.connect(progress)

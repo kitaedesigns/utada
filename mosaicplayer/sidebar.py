@@ -2595,6 +2595,14 @@ class Sidebar(QWidget):
             self.select_paths(self._keep_selection)
         self._update_status()
 
+    def files_changed(self):
+        """Files were moved, copied, put back or deleted: every pane lists its
+        place again. Windows' change notices alone missed some drives (network
+        and some external ones), leaving moved files showing where they were."""
+        for p in (self, self.pane):
+            if p is not None:
+                p._relist.start()
+
     def _on_watched(self, gen: int, folders):
         if gen != self._listing_gen:
             return
