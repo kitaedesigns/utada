@@ -287,3 +287,14 @@ def test_favorite_is_built_in_and_first(db, files):
     assert db.tags_of(files[1]) == ["Favorite"]
     db.undo(change)
     assert db.tags_of(files[1]) == [] and db.tag_id("Favorite") == fav  # the tag stays
+
+
+def test_a_copy_gets_the_flip_and_bookmarks(db, files, tmp_path):
+    copy = str(tmp_path / "copy.mp4")
+    assert not db.copied(files[0], copy)  # nothing to carry over
+    assert db.media_info(copy) == (None, [])
+    db.set_bookmarks(files[0], [4.0, 2.0])
+    assert db.copied(files[0], copy)
+    assert db.media_info(copy) == (None, [2.0, 4.0])  # flip never set: still not set
+    db.set_bookmarks(copy, [9.0])
+    assert db.media_info(files[0]) == (None, [2.0, 4.0])  # each its own from then on

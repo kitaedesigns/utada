@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QFileDialog, QInputDialog, QL
                                QVBoxLayout, QWidget)
 
 from . import (APP_NAME, __version__, browse, destinations, details, fileops, hoverbar, librarydb, sendto, settings_file,
-               losslesscut, quickopen, radial, tagui, tasks, theme, trash, winmode)
+               losslesscut, notices, quickopen, radial, tagui, tasks, theme, trash, winmode)
 from .canvas import FREE_TILES, MAX_TILES, TILE_MIME, WALL_FULL_TEXT, Canvas
 from .undo import Step, UndoStack
 from .zoom import KEY_STEP as ZOOM_KEY_STEP
@@ -294,6 +294,20 @@ class MainWindow(QMainWindow):
         self._toast_action.clicked.connect(self._run_toast_action)
         self._toast_timer = QTimer(self, singleShot=True)
         self._toast_timer.timeout.connect(self._hide_toast)
+        # ✕ on the notice: off the screen (it stays in the bell's list).
+        self._toast_close = QPushButton(self)
+        self._toast_close.setIcon(theme.icon("x", theme.MUTED))
+        self._toast_close.setToolTip("Close (it stays in Notifications, in the footer)")
+        self._toast_close.setCursor(Qt.PointingHandCursor)
+        self._toast_close.setStyleSheet(
+            f"QPushButton {{ background: {theme.RAISED}; border: 1px solid {theme.BORDER};"
+            " border-radius: 8px; padding: 6px; }"
+            f"QPushButton:hover {{ background: {theme.FIELD_HOVER}; }}")
+        self._toast_close.clicked.connect(self._hide_toast)
+        self._toast_close.hide()
+        # Every notice also goes in the footer bell's list, until you close it there.
+        self.notices: list[notices.Notice] = []
+        self.footer.notices_clicked.connect(self.show_notices)
         # File tasks (copying, moving): a card at the bottom right while one runs;
         # minimized, the footer's Tasks button lists them.
         self.tasks: list[tasks.Task] = []
@@ -1717,7 +1731,8 @@ class MainWindow(QMainWindow):
             else:
                 failed.append((p, r))
         new_paths = {_key(m.source): m.target for m in moves}
-        self._db_follow([(m.source, m.target) for m in moves if not m.copy])
+        self._db_follow([(m.source, m.target) for m in moves if not m.copy],
+                        [(m.source, m.target) for m in moves if m.copy])
         left = self._place_tiles(states, new_paths, self.cfg.after_move == "keep")
         self._keep_advanced(moves, advanced)
         self._put_back_advanced(advanced, {_key(p) for p, _ in failed} | {_key(p) for p in skipped})
@@ -1744,8 +1759,11 @@ class MainWindow(QMainWindow):
                   if why != "cancelled"]
         self.toast("\n".join(lines), NOTICE_MS, action=("Undo", self.undo) if moves else None)
 
-    def _db_follow(self, pairs):
-        """Files the app moved keep their tags and playlists (R22)."""
+    def _db_follow(self, pairs, copies=()):
+        """Files the app moved keep their tags and playlists (R22); copies get the
+        original's flip and bookmarks."""
+        for source, copy in copies:
+            self.library_db.copied(source, copy)
         changed = [self.library_db.moved(old, new) for old, new in pairs]
         if any(changed):
             self.tagging.changed.emit()
@@ -1834,7 +1852,8 @@ class MainWindow(QMainWindow):
             for m in ok:
                 m.undone = False
             destinations.save_recent(self.recent_moves)
-            self._db_follow([(m.source, m.target) for m in ok if not m.copy])
+            self._db_follow([(m.source, m.target) for m in ok if not m.copy],
+                            [(m.source, m.target) for m in ok if m.copy])
             left = self._place_tiles(closed, {_key(m.source): m.target for m in ok},
                                      self.cfg.after_move == "keep")
             self._keep_states(ok, left)
@@ -2819,34 +2838,87 @@ class MainWindow(QMainWindow):
             "License: GPL-3.0-or-later.</p>")
 
     def toast(self, text: str, ms: int = 3500, action: tuple[str, object] | None = None):
-        """A notice near the bottom; ``action``: (button text, callback), e.g. Undo."""
+        """A notice at the bottom left, above the footer, with a ✕ (and ``action``:
+        (button text, callback), e.g. Undo). It also goes in the footer bell's
+        list, where it stays until you close it."""
+        if self.notices and self.notices[0].text == text and action is None:
+            self.notices[0].at = notices.Notice(text).at  # the same again: one entry
+        else:
+            notice = notices.Notice(text, action)
+            if action is not None and action[1] == self.undo:
+                # From the list later, Undo only while this is still the last step.
+                step = self.history.last()
+                notice.valid = lambda: step is not None and self.history.last() is step
+            self.notices.insert(0, notice)
+            del self.notices[notices.KEEP:]
+        self.footer.set_notices(len(self.notices))
         self._toast.setText(text)
         self._toast.adjustSize()
-        button = self._toast_action
+        button, close = self._toast_action, self._toast_close
         self._toast_action_slot = action[1] if action else None
-        extra = 0
-        if action:
-            button.setText(action[0])
-            button.adjustSize()
-            button.setFixedHeight(self._toast.height())
-            extra = button.width() + 8
-        x = (self.width() - self._toast.width() - extra) // 2
-        y = self.height() - self._toast.height() - 40
+        h = self._toast.height()
+        x = 16
+        top = (self.footer.mapTo(self, QPoint(0, 0)).y() if self.footer.isVisible()
+               else self.height())
+        y = top - h - 12
         self._toast.move(x, y)
         self._toast.show()
         self._toast.raise_()
+        right = x + self._toast.width() + 8
         if action:
-            button.move(x + self._toast.width() + 8, y)
+            button.setText(action[0])
+            button.adjustSize()
+            button.setFixedHeight(h)
+            button.move(right, y)
             button.show()
             button.raise_()
+            right += button.width() + 8
         else:
             button.hide()
+        close.setFixedSize(h, h)
+        close.move(right, y)
+        close.show()
+        close.raise_()
         self._toast_timer.start(ms)
 
     def _hide_toast(self):
         self._toast.hide()
         self._toast_action.hide()
+        self._toast_close.hide()
         self._toast_action_slot = None
+
+    # --- notifications: the footer bell's list ----------------------------------------
+
+    def notices_panel(self) -> notices.NoticePanel:
+        panel = notices.NoticePanel(self.notices, self)
+        panel.closed_one.connect(self.close_notice)
+        panel.clear_all.connect(self.clear_notices)
+        panel.acted.connect(self._notice_action)
+        return panel
+
+    def show_notices(self):
+        panel = self.notices_panel()
+        r = self.footer.controls()["notices"]
+        at = self.footer.mapToGlobal(r.topLeft().toPoint())
+        panel.adjustSize()
+        panel.move(at - QPoint(0, panel.sizeHint().height() + 6))  # above the bell
+        panel.show()
+
+    def close_notice(self, notice):
+        self.notices = [n for n in self.notices if n is not notice]
+        self.footer.set_notices(len(self.notices))
+
+    def clear_notices(self):
+        self.notices = []
+        self.footer.set_notices(0)
+        self._hide_toast()
+
+    def _notice_action(self, notice):
+        """A notice's button from the list (Undo…): runs once, then the notice goes."""
+        if notice.can_act():
+            slot = notice.action[1]
+            self.close_notice(notice)
+            slot()
 
     def _run_toast_action(self):
         slot = self._toast_action_slot

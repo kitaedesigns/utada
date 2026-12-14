@@ -2174,6 +2174,59 @@ def test_a_file_task_shows_bottom_right_and_minimizes_into_the_footer(app, windo
     window.set_tasks_minimized(False)
 
 
+def test_a_copy_keeps_the_bookmarks_and_flip(app, window, sendwall):
+    s, db = sendwall, window.library_db
+    src = str(s.src / "s1.mp4")
+    db.set_bookmarks(src, [1.25, 0.5])
+    db.set_flip(src, True)
+    window.send_paths([src], 0, True)  # Ctrl+Shift+1: copy to Keep
+    target = str(s.out / "s1.mp4")
+    assert _wait(app, lambda: window._job is None and os.path.exists(target))
+    assert db.media_info(target) == (True, [0.5, 1.25])
+    assert db.media_info(src) == (True, [0.5, 1.25])  # the original keeps its own
+    assert db.tags_of(target) == []  # (tags stay the original's)
+
+
+def test_notices_show_bottom_left_and_stay_in_the_bells_list(app, window, clips):
+    from PySide6.QtWidgets import QPushButton, QToolButton
+    window.resize(1400, 800)
+    window.load([str(clips / "c0.mp4"), str(clips / "c1.mp4")])
+    c = window.canvas
+    assert _wait(app, lambda: len(c.tiles) == 2)
+    f = window.footer
+    window.clear_notices()
+    window.toast("First notice")
+    t = window._toast
+    assert t.isVisible() and t.x() < 40  # bottom left
+    assert 0 < f.mapTo(window, QPoint(0, 0)).y() - t.geometry().bottom() < 30
+    assert window._toast_close.isVisible()
+    window._toast_close.click()  # off the screen, still in the list
+    assert not t.isVisible() and [n.text for n in window.notices] == ["First notice"]
+    assert f.notices == 1 and "notices" in f.controls()
+    window.remove_tiles([c.tiles[0]])  # "Closed …" with Undo
+    assert len(window.notices) == 2 and window.notices[0].can_act()
+    panel = window.notices_panel()
+    undo = [b for b in panel.findChildren(QPushButton) if b.text() == "Undo"]
+    assert len(undo) == 1
+    undo[0].click()  # from the list: undone, and the notice goes
+    assert _wait(app, lambda: len(c.tiles) == 2)
+    texts = [n.text for n in window.notices]
+    assert texts[0].startswith("Undone") and texts[1:] == ["First notice"]  # its own went
+    # An Undo whose step isn't the last any more has no button in the list.
+    window.remove_tiles([c.tiles[0]])
+    stale = window.notices[0]
+    window.remove_tiles([c.tiles[0]])
+    assert not stale.can_act() and window.notices[0].can_act()
+    panel = window.notices_panel()
+    assert len([b for b in panel.findChildren(QPushButton) if b.text() == "Undo"]) == 1
+    # Close one with its ✕; Clear all.
+    n = len(window.notices)
+    next(b for b in panel.findChildren(QToolButton) if b.toolTip() == "Close").click()
+    assert len(window.notices) == n - 1 and f.notices == n - 1
+    panel.clear_button.click()
+    assert window.notices == [] and f.notices == 0
+
+
 def test_chip_moves_a_playing_file_and_ctrl_z_puts_it_back(app, window, sendwall):
     s, c = sendwall, sendwall.c
     ring = _ring_pick(app, window, _tile_for(c, "s0.mp4"), "dest0")  # first destination

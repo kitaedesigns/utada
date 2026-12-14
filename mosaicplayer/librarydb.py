@@ -490,6 +490,18 @@ class LibraryDB:
     def set_bookmarks(self, path: str, seconds):
         self._set_media(path, bookmarks=json.dumps(sorted(round(float(t), 3) for t in seconds)))
 
+    def copied(self, source: str, copy: str) -> bool:
+        """The app copied a file: the copy gets the original's flip and bookmarks
+        (its tags and playlists stay the original's own)."""
+        flip, marks = self.media_info(source)
+        if flip is None and not marks:
+            return False
+        values = {"bookmarks": json.dumps(marks)}
+        if flip is not None:
+            values["flip"] = int(flip)
+        self._set_media(copy, **values)
+        return True
+
     def _set_media(self, path: str, **values):
         with self._lock:
             media = self.media_id(path)

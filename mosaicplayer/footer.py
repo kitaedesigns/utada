@@ -14,7 +14,7 @@ the group, the file's buttons to its right, and play/pause acts on the preview."
 from __future__ import annotations
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPen
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QToolTip, QWidget
 
 from . import hoverbar
@@ -44,6 +44,7 @@ TIPS = {  # short; the volume slider and Close all say what they are
     "clear": "",
     "mode": "At the end of each file",
     "tasks": "Tasks: copying and moving files",
+    "notices": "Notifications",
 }
 CLEAR_LABEL = "Close all"
 ACTIVE_TIPS = {
@@ -70,6 +71,7 @@ class Footer(QWidget):
     mode_clicked = Signal()  # cycle the end mode for all tiles (plan 2.13)
     play_clicked = Signal()  # pause every tile, or play them all if all are paused
     tasks_clicked = Signal()  # the Tasks button: the list of file tasks
+    notices_clicked = Signal()  # the bell at the far left: the notifications
 
     def __init__(self, master: MasterAudio, parent=None):
         super().__init__(parent)
@@ -85,9 +87,10 @@ class Footer(QWidget):
         # The Tasks button, after Details: None (no tasks this session), else the
         # running task's fraction (0-1), or -1 when they have all finished.
         self.tasks: float | None = None
+        self.notices = 0  # notifications in the bell's list (its badge)
         self.setFixedHeight(HEIGHT)
         # Never so narrow that the controls overlap.
-        self.setMinimumWidth(int(self._group_width() + 2 * PAD))
+        self.setMinimumWidth(int(self._group_width() + 2 * PAD + 2 * (BTN + GROUP_GAP)))
         self.setMouseTracking(True)
         self.setAttribute(Qt.WA_OpaquePaintEvent)
         self._hot: str | None = None
@@ -148,7 +151,8 @@ class Footer(QWidget):
         (Browse) the same places, without "mode" and "clear", and
         "context_left" / "context_right" filling the room on either side."""
         y = (HEIGHT - BTN) / 2
-        x = max(PAD, (self.width() - self._group_width()) / 2)
+        bell = QRectF(PAD, y, BTN, BTN)  # the notifications, at the far left
+        x = max(bell.right() + GROUP_GAP, (self.width() - self._group_width()) / 2)
         library = QRectF(x, y, BTN, BTN)
         mode = QRectF(library.right() + 8, y, self._mode_width(), BTN)
         play = QRectF(mode.right() + GROUP_GAP, (HEIGHT - PLAY) / 2, PLAY, PLAY)
@@ -167,11 +171,13 @@ class Footer(QWidget):
         out = {"details": details, "library": library, "mode": mode, "clear": clear, "play": play,
                "mute": mute, "volume": volume, "level": level, "maximize": maximize,
                "fullscreen": fullscreen}
+        out["notices"] = bell
         if tasks is not None:
             out["tasks"] = tasks
         if self.context is not None:
             del out["mode"], out["clear"]
-            out["context_left"] = QRectF(PAD, 4, max(0.0, library.left() - GROUP_GAP - PAD),
+            left = bell.right() + 8
+            out["context_left"] = QRectF(left, 4, max(0.0, library.left() - GROUP_GAP - left),
                                          HEIGHT - 8)
             right = end + GROUP_GAP
             out["context_right"] = QRectF(right, 4, max(0.0, self.width() - PAD - right),
@@ -183,6 +189,11 @@ class Footer(QWidget):
             if stats.left() >= end + GROUP_GAP:
                 out["stats"] = stats
         return out
+
+    def set_notices(self, count: int):
+        if count != self.notices:
+            self.notices = count
+            self.update()
 
     def set_tasks(self, value: float | None):
         """None: no Tasks button; a fraction: a task runs; -1: all finished."""
@@ -277,7 +288,7 @@ class Footer(QWidget):
             p.fillRect(QRectF(x, (HEIGHT - 16) / 2, 1, 16), EDGE)
         self._paint_play(p, c["play"])
         for name in ("library", "mute", "mode", "clear", "maximize", "fullscreen", "details",
-                     "tasks"):
+                     "tasks", "notices"):
             if name not in c:
                 continue
             fill = (ACTIVE if self._is_active(name)
@@ -299,6 +310,7 @@ class Footer(QWidget):
         p.drawText(c["level"], Qt.AlignVCenter | Qt.AlignLeft, self.level_text())
         if "tasks" in c:
             _tasks_icon(p, c["tasks"], self.tasks)
+        _bell_icon(p, c["notices"], self.notices)
         if "stats" in c:
             p.setFont(self._stats_font())
             p.setPen(hoverbar.MUTED)
@@ -369,6 +381,8 @@ class Footer(QWidget):
             self.fullscreen_clicked.emit()
         elif name == "tasks":
             self.tasks_clicked.emit()
+        elif name == "notices":
+            self.notices_clicked.emit()
 
     def mouseMoveEvent(self, event):
         pos = event.position()
@@ -448,4 +462,36 @@ def _tasks_icon(p: QPainter, r: QRectF, value: float | None):
         c = box.center()
         p.drawLine(QPointF(c.x() - 3.5, c.y()), QPointF(c.x() - 1, c.y() + 2.5))
         p.drawLine(QPointF(c.x() - 1, c.y() + 2.5), QPointF(c.x() + 3.5, c.y() - 2.5))
+    p.restore()
+
+
+def _bell_icon(p: QPainter, r: QRectF, count: int):
+    """A bell; with notifications, their number in an accent badge."""
+    p.save()
+    c = r.center()
+    p.setPen(QPen(hoverbar.TEXT if count else hoverbar.MUTED, 1.4))
+    p.setBrush(Qt.NoBrush)
+    path = QPainterPath()
+    path.moveTo(c.x() - 5.5, c.y() + 3.5)
+    path.lineTo(c.x() + 5.5, c.y() + 3.5)
+    path.lineTo(c.x() + 4.2, c.y() + 1.5)
+    path.lineTo(c.x() + 4.2, c.y() - 1.5)
+    path.cubicTo(c.x() + 4.2, c.y() - 7.0, c.x() - 4.2, c.y() - 7.0, c.x() - 4.2, c.y() - 1.5)
+    path.lineTo(c.x() - 4.2, c.y() + 1.5)
+    path.closeSubpath()
+    p.drawPath(path)
+    p.drawLine(QPointF(c.x() - 1.5, c.y() + 6), QPointF(c.x() + 1.5, c.y() + 6))
+    if count:
+        text = str(count) if count < 100 else "99+"
+        font = QFont(p.font())
+        font.setPixelSize(9)
+        font.setBold(True)
+        p.setFont(font)
+        w = max(14.0, QFontMetricsF(font).horizontalAdvance(text) + 6)
+        badge = QRectF(r.right() - w + 2, r.top() + 1, w, 14)
+        p.setPen(Qt.NoPen)
+        p.setBrush(hoverbar.ACCENT_COLOR)
+        p.drawRoundedRect(badge, 7, 7)
+        p.setPen(QColor("#fff"))
+        p.drawText(badge, Qt.AlignCenter, text)
     p.restore()

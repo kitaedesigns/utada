@@ -45,6 +45,10 @@ class UndoStack:
         self._done.append(step)
         return step
 
+    def last(self) -> Step | None:
+        """The step Undo would undo now."""
+        return self._done[-1] if self._done else None
+
     def can_undo(self) -> bool:
         return bool(self._done)
 
