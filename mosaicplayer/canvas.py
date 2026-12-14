@@ -22,7 +22,7 @@ from PySide6.QtOpenGL import QOpenGLTextureBlitter
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import QApplication, QToolTip
 
-from . import hoverbar, settings_file, tilequeue
+from . import dropwork, hoverbar, settings_file, tilequeue
 from . import zoom as zoommath
 from .audio import MasterAudio
 from .config import Config
@@ -1680,7 +1680,8 @@ class Canvas(QOpenGLWidget):
         try:
             # Copy only: Explorer must never take the file away from a playing
             # tile; the library decides to move by itself (safely, undoably).
-            drag.exec(Qt.CopyAction, Qt.CopyAction)
+            with dropwork.dragging():
+                drag.exec(Qt.CopyAction, Qt.CopyAction)
         finally:
             self.dragging_tile = None
         self.update()

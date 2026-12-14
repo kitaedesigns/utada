@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup,
                                QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTableView, QToolButton, QToolTip,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from . import details, library, librarydb, tagui, theme
+from . import details, dropwork, library, librarydb, tagui, theme
 from .config import Config
 from .librarydb import MANUAL, SMART
 from .library import (KIND_BADGES, KIND_FILTERS, KIND_LABELS, PROBED_FIELDS,
@@ -1180,7 +1180,8 @@ class _FileDrag:
         drag.setPixmap(drag_picture(model.thumbnail(first) if first is not None else None,
                                     len(rows), self.devicePixelRatioF()))
         drag.setHotSpot(DRAG_OFFSET)
-        drag.exec(actions, self.defaultDropAction())
+        with dropwork.dragging():  # what the drop sets off waits for the drag to end
+            drag.exec(actions, self.defaultDropAction())
         self._set_drop_target(None)
 
     def _set_drop_target(self, target):
@@ -1266,7 +1267,8 @@ class _Tree(QTreeWidget):
     def startDrag(self, actions):
         item = self.currentItem()
         if item is not None and _is_folder(item.data(0, ROLE_PATH)):
-            super().startDrag(Qt.CopyAction)  # never a move: the tree stays as it is
+            with dropwork.dragging():
+                super().startDrag(Qt.CopyAction)  # never a move: the tree stays as it is
 
     def star_at(self, pos) -> str | None:
         item = self.itemAt(pos)

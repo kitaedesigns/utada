@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QFileDialog, QInputDialog, QL
                                QMainWindow, QMenu, QMessageBox, QPushButton,
                                QVBoxLayout, QWidget)
 
-from . import (APP_NAME, __version__, browse, destinations, details, fileops, hoverbar, librarydb, sendto, settings_file,
+from . import (APP_NAME, __version__, browse, destinations, details, dropwork, fileops, hoverbar, librarydb, sendto, settings_file,
                losslesscut, notices, quickopen, radial, tagui, tasks, theme, trash, winmode)
 from .canvas import FREE_TILES, MAX_TILES, TILE_MIME, WALL_FULL_TEXT, Canvas
 from .undo import Step, UndoStack
@@ -816,7 +816,9 @@ class MainWindow(QMainWindow):
         safely and undoably, like Send to."""
         if paths:
             label = os.path.basename(folder.rstrip("\\/")) or folder
-            self.send_paths(paths, -1, copy, dest=destinations.Destination(label, folder))
+            # After the drag: inside Windows' drag loop this crashed (dropwork).
+            dropwork.later(lambda: self.send_paths(paths, -1, copy,
+                                                   dest=destinations.Destination(label, folder)))
 
     def send_to_folder(self, paths: list[str], copy: bool = False):
         """Move (or copy) to a folder picked now, not one of the destinations."""
@@ -1966,7 +1968,7 @@ class MainWindow(QMainWindow):
             path = self._preview_drop(event)
             if path:
                 event.acceptProposedAction()
-                self.preview.show_file(path, os.path.dirname(path))
+                dropwork.later(lambda: self.preview.show_file(path, os.path.dirname(path)))
             else:
                 event.ignore()
             return
@@ -1976,7 +1978,7 @@ class MainWindow(QMainWindow):
         if source is not None:
             if target is not None and target is not source:
                 event.acceptProposedAction()
-                self.canvas.swap(source, target)
+                dropwork.later(lambda: self.canvas.swap(source, target))
             else:
                 event.ignore()
             return
@@ -1986,7 +1988,7 @@ class MainWindow(QMainWindow):
                        key=lambda p: natural_key(Path(p).name))
         if paths:
             event.acceptProposedAction()
-            self.load(paths, target=target)
+            dropwork.later(lambda: self.load(paths, target=target))
 
     def _tile_under(self, event) -> Tile | None:
         c = self.canvas
