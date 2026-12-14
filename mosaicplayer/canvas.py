@@ -94,6 +94,7 @@ class Canvas(QOpenGLWidget):
         self.dragging_tile: Tile | None = None  # its file is being dragged (the handle)
         self.full_width_bars = False  # Browse mode's preview: the timeline spans the video
         self.never_crop = False  # Browse mode's preview: the whole picture, always
+        self.name_tile: Tile | None = None  # the mouse is over this tile's top centre
         self.last_hovered: Tile | None = None  # stays when the mouse leaves the wall
         self.show_hud = False
         self._seed = 0
@@ -1000,6 +1001,7 @@ class Canvas(QOpenGLWidget):
                                     self.solo is bar_tile, self._overlay_font(),
                                     overridden=self._overridden(bar_tile))
         self._paint_zoom_badges(p, bar_tile)
+        self._paint_name(p)
         self._paint_enhance_badges(p)
         self._paint_selection(p)
         if self._scrub is not None:
@@ -1262,6 +1264,47 @@ class Canvas(QOpenGLWidget):
                 p.drawRect(QRectF(r.right() - 17, r.top() + 13, 4, 12))
             if self.cfg.titles == "always":
                 self._paint_info_bar(p, tile, r, full=False)
+
+    NAME_ZONE = 50  # px: hovering this much of a picture's top centre shows its name
+
+    def _in_name_zone(self, tile: Tile, pos: QPointF) -> bool:
+        """On the Mosaic Wall: the mouse is over the top 50 px of the picture, away
+        from its corners (the drag handle, Expand)."""
+        if self.full_width_bars:  # Browse's preview: its name is in the footer
+            return False
+        r = self._rect_of(tile)
+        vr = self.video_rect(tile)
+        shown = r if vr is None else vr.intersected(r)
+        side = hoverbar.BAR_H + 2 * hoverbar.INSET
+        return (not shown.isEmpty() and shown.top() <= pos.y() < shown.top() + self.NAME_ZONE
+                and shown.left() + side <= pos.x() <= shown.right() - side)
+
+    def _paint_name(self, p: QPainter):
+        """The file's name in a pill at the top centre of the picture."""
+        tile = self.name_tile
+        if tile is None or tile not in self.tiles:
+            return
+        r = self._rect_of(tile)
+        vr = self.video_rect(tile)
+        shown = r if vr is None else vr.intersected(r)
+        side = hoverbar.BAR_H + 2 * hoverbar.INSET
+        room = shown.width() - 2 * side
+        if room < 40:
+            return
+        p.save()
+        p.setFont(self._overlay_font())
+        fm = p.fontMetrics()
+        name = os.path.basename(tile.entry.path) or tile.title
+        text = fm.elidedText(name, Qt.ElideMiddle, int(room - 20))
+        w = fm.horizontalAdvance(text) + 20
+        pill = QRectF(shown.center().x() - w / 2, shown.top() + hoverbar.INSET, w, 26)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(QPen(hoverbar.BAR_EDGE, 1))
+        p.setBrush(hoverbar.BAR_COLOR)
+        p.drawRoundedRect(pill, pill.height() / 2, pill.height() / 2)
+        p.setPen(hoverbar.TEXT)
+        p.drawText(pill, Qt.AlignCenter, text)
+        p.restore()
 
     def _paint_info_bar(self, p: QPainter, tile: Tile, r: QRectF, full: bool):
         if self.cfg.titles == "never" and not full:
@@ -1709,10 +1752,15 @@ class Canvas(QOpenGLWidget):
             self.update()
             self.hover_changed.emit()
         self._bar_hover(pos, event.globalPosition().toPoint())
+        named = tile if tile is not None and self._in_name_zone(tile, pos) else None
+        if named is not self.name_tile:
+            self.name_tile = named
+            self.update()
         self._sync_overlay_timer()
 
     def leaveEvent(self, event):
         # The controls stay for the idle time, then fade (plan 2.4).
+        self.name_tile = None
         if self.hovered is not None:
             self.hovered = None
             self.hover_changed.emit()

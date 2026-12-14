@@ -234,6 +234,29 @@ def test_wheel_acts_once_per_notch(app, window, clips):
     assert tile.entry.size_weight == 1.0
 
 
+def test_the_top_centre_of_a_video_shows_its_name(app, window, clips):
+    c = window.canvas
+    window.resize(1400, 800)
+    window.load([str(clips / "c0.mp4"), str(clips / "c2.mp4")])
+    assert _wait(app, lambda: len(c.tiles) == 2 and all(t.frames_drawn for t in c.tiles))
+    for x in c.tiles:
+        x.set_paused(True)
+    pump(app, 0.5)
+    t = c.tiles[0]
+    vr = c.video_rect(t)
+    at = (QPointF(vr.center().x(), vr.top() + 8 + 3) * c.devicePixelRatioF()).toPoint()
+    _mouse(c, "move", QPointF(vr.center().x(), vr.top() + 80))  # lower: no name
+    assert c.name_tile is None
+    pump(app, 0.2)
+    plain = c.grabFramebuffer().pixelColor(at)
+    _mouse(c, "move", QPointF(vr.center().x(), vr.top() + 20))  # the top 50 px, centre
+    assert c.name_tile is t
+    pump(app, 0.2)
+    assert c.grabFramebuffer().pixelColor(at) != plain  # the name's pill is drawn there
+    _mouse(c, "move", QPointF(vr.left() + 10, vr.top() + 20))  # the corner (the handle)
+    assert c.name_tile is None
+
+
 def test_wheel_zooms_the_top_and_scrubs_the_bottom_third(app, window, clips):
     from PySide6.QtCore import QPoint, QPointF, Qt
     from PySide6.QtGui import QWheelEvent
@@ -2043,7 +2066,7 @@ def test_disk_delete_is_off_by_default_and_safe_when_on(app, window, six, tmp_pa
     other = tmp_path / "other.mp4"
     other.write_bytes(b"x")
     window.delete_from_disk([str(other)])
-    assert "not a file the app opened" in window._toast.text() and other.exists()
+    assert "not shown in the app" in window._toast.text() and other.exists()
     window.cfg.allow_disk_delete = False
     window._settings_changed()
 
@@ -2513,6 +2536,48 @@ def test_next_mode_ctrl_1_moves_and_shows_the_next_file(app, window, mixed, tmp_
     finally:
         settings_file.write_section("destinations", {})
         settings_file.write_section("recent_moves", {})
+
+
+def test_library_files_can_be_deleted_without_being_opened(app, window, talks, monkeypatch):
+    """A file listed in either library pane (or Browse's preview) can go to the
+    Recycle Bin, though it was never played."""
+    from PySide6.QtWidgets import QMessageBox
+    from mosaicplayer import browse, trash
+    gone = []
+    monkeypatch.setattr(trash, "recycle", lambda p: gone.append(os.path.basename(p)))
+    monkeypatch.setattr(QMessageBox, "exec", lambda self: QMessageBox.Yes)
+    window.cfg.allow_disk_delete = True
+    window._settings_changed()
+    s = window.sidebar
+    window.resize(1500, 800)
+    sub = talks / "sub"
+    sub.mkdir()
+    shutil.copy(talks / "t0.mp4", sub / "only-here.mp4")
+    try:
+        s.add_root(str(talks))
+        s.show_location(str(talks))
+        assert _wait(app, lambda: len([r for r in s.model.rows if r.kind == "video"]) == 10)
+        assert not window.canvas.tiles
+        window.delete_files([str(talks / "t3.mp4")])  # the first pane
+        assert gone == ["t3.mp4"], window._toast.text()
+        s.set_split(True)
+        s.pane.show_location(str(sub))  # only the second pane lists it
+        assert _wait(app, lambda: [r.name for r in s.pane.model.rows] == ["only-here.mp4"])
+        window.delete_files([str(sub / "only-here.mp4")])
+        assert gone[-1] == "only-here.mp4", window._toast.text()
+        s.set_split(False)
+        # Browse: the file in the preview (dropped there, not listed)
+        window.set_app_mode(browse.BROWSE)
+        dropped = talks / "sub" / "dropped.mp4"
+        shutil.copy(talks / "t1.mp4", dropped)
+        s.show_location(str(talks))
+        window.preview.show_file(str(dropped))
+        window.delete_files([str(dropped)])
+        assert _wait(app, lambda: gone[-1] == "dropped.mp4"), window._toast.text()
+        window.set_app_mode(browse.PLAYBACK)
+    finally:
+        window.cfg.allow_disk_delete = False
+        window._settings_changed()
 
 
 def test_next_mode_delete_shows_the_next_file(app, window, mixed, monkeypatch):
@@ -4157,17 +4222,14 @@ def test_library_wheel_glides_part_of_a_row_per_notch(app, window, tmp_path, cli
                                       Qt.NoScrollPhase, False))
     start = bar.value()
     notch()
-    seen = []
-    for _ in range(30):
-        pump(app, 0.01)
-        seen.append(bar.value())
+    target = s._smooth[0].target
+    assert target is not None and bar.value() < target  # it hasn't jumped: it glides there
+    assert _wait(app, lambda: bar.value() == target)  # (later if thumbnails keep the UI busy)
     moved = bar.value() - start
     assert 0 < moved < row  # part of a row, not three rows
-    assert any(start < v < start + moved for v in seen)  # it glides there
     notch()
     notch()  # quick notches add up
-    pump(app, 0.4)
-    assert abs(bar.value() - start - 3 * moved) <= 2
+    assert _wait(app, lambda: abs(bar.value() - start - 3 * moved) <= 2)
     window.set_app_mode(browse.PLAYBACK)
 
 

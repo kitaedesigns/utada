@@ -36,7 +36,7 @@ def test_delete_refuses_what_the_app_did_not_open(tmp_path):
     key = lambda p: os.path.normcase(os.path.abspath(p))  # noqa: E731
     opened = {key(video), key(text)}
     assert trash.check(str(video), opened) is None
-    assert trash.check(str(video), set()) == "not a file the app opened"
+    assert trash.check(str(video), set()).startswith("not shown in the app")
     assert trash.check(str(text), opened) == "not a video, GIF or image"
     gone = tmp_path / "gone.mp4"
     assert trash.check(str(gone), {key(gone)}) == "the file is gone"

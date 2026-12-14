@@ -47,12 +47,12 @@ def _inside(path: str, folder: str) -> bool:
 def check(path: str, opened: set[str]) -> str | None:
     """Why ``path`` must not be deleted, or None if it may go to the Recycle Bin.
 
-    ``opened``: normcased paths of files the app itself opened (tiles, the
-    library's listed files). Anything else is refused.
+    ``opened``: normcased paths of files the app shows (tiles, Browse's
+    preview, the files listed in the library). Anything else is refused.
     """
     key = os.path.normcase(os.path.abspath(path))
     if key not in opened:
-        return "not a file the app opened"
+        return "not shown in the app (only files on the wall or in the library can be deleted)"
     if not is_media(path):
         return "not a video, GIF or image"
     if any(_inside(path, folder) for folder in _system_folders()):

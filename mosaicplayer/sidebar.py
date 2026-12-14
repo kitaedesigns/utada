@@ -13,13 +13,14 @@ import logging
 import os
 import subprocess
 import sys
+import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 
 import shiboken6
 from PySide6.QtCore import (QAbstractTableModel, QEvent, QFileSystemWatcher, QItemSelectionModel,
                             QMimeData, QModelIndex, QObject, QPoint, QPointF, QRectF, QSize, Qt, QTimer, QUrl,
-                            Signal, QEasingCurve, QVariantAnimation)
+                            Signal)
 from PySide6.QtGui import (QColor, QDrag, QIcon, QFont, QFontMetrics, QKeySequence, QPainter,
                            QPainterPath, QLinearGradient, QPen, QPixmap)
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup,
@@ -1385,15 +1386,22 @@ class _SmoothWheel(QObject):
         self.view = view
         self.row_height = row_height  # () -> pixels in one row now
         self.target = None
-        self.anim = QVariantAnimation(self)
-        self.anim.setDuration(self.DURATION_MS)
-        self.anim.setEasingCurve(QEasingCurve.OutCubic)
-        self.anim.valueChanged.connect(
-            lambda v: self.view.verticalScrollBar().setValue(round(v)))
-        self.anim.finished.connect(self._done)
+        self._from, self._t0 = 0, 0.0
+        # Timed by the clock, not by ticks: it lands on time even if ticks come late.
+        self._timer = QTimer(self, interval=12)
+        self._timer.timeout.connect(self._tick)
 
-    def _done(self):
-        self.target = None
+    def _tick(self):
+        bar = self.view.verticalScrollBar()
+        if self.target is None:
+            self._timer.stop()
+            return
+        f = min(1.0, (time.monotonic() - self._t0) * 1000 / self.DURATION_MS)
+        eased = 1 - (1 - f) ** 3  # out-cubic
+        bar.setValue(round(self._from + (self.target - self._from) * eased))
+        if f >= 1.0:
+            self._timer.stop()
+            self.target = None
 
     def step(self) -> int:
         """Pixels per notch: two thirds of a row, never more than a third of the view."""
@@ -1408,17 +1416,15 @@ class _SmoothWheel(QObject):
         if not angle and not pixels:
             return False  # sideways
         if pixels and not event.angleDelta().isNull() and abs(angle) % 120:
-            self.anim.stop()  # a touchpad: follow the finger
+            self._timer.stop()  # a touchpad: follow the finger
             self.target = None
             bar.setValue(bar.value() - pixels)
             return True
         start = bar.value() if self.target is None else self.target
         self.target = max(bar.minimum(), min(bar.maximum(),
                                              start - round(angle / 120 * self.step())))
-        self.anim.stop()
-        self.anim.setStartValue(float(bar.value()))
-        self.anim.setEndValue(float(self.target))
-        self.anim.start()
+        self._from, self._t0 = bar.value(), time.monotonic()
+        self._timer.start()
         return True
 
 

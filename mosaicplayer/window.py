@@ -1352,9 +1352,14 @@ class MainWindow(QMainWindow):
             self.delete_from_disk([t.entry.path for t in self.canvas.targets])
 
     def _opened_paths(self) -> set[str]:
-        """Files the app opened itself: on the wall or listed in the library."""
-        paths = {t.entry.path for t in self.canvas.tiles} | set(self.sidebar.shown_paths())
-        return {os.path.normcase(os.path.abspath(p)) for p in paths}
+        """Files the app shows: on the wall, in Browse's preview, or listed in
+        either library pane (played or not). Only these can be deleted."""
+        paths = {t.entry.path for t in self.canvas.tiles + self.preview.canvas.tiles}
+        paths |= set(self.sidebar.shown_paths())
+        pane = self.sidebar.pane
+        if pane is not None and shiboken6.isValid(pane) and pane.isVisible():
+            paths |= set(pane.shown_paths())
+        return {os.path.normcase(os.path.abspath(p)) for p in paths if "://" not in p}
 
     def delete_files(self, paths: list[str]):
         """The Delete buttons (ring, Details panel, Browse): while deleting is off
