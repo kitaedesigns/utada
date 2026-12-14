@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QFileDialog, QInputDialog, QL
                                QVBoxLayout, QWidget)
 
 from . import (APP_NAME, __version__, browse, destinations, details, fileops, hoverbar, librarydb, sendto, settings_file,
-               losslesscut, quickopen, radial, tagui, theme, trash, winmode)
+               losslesscut, quickopen, radial, tagui, tasks, theme, trash, winmode)
 from .canvas import FREE_TILES, MAX_TILES, TILE_MIME, WALL_FULL_TEXT, Canvas
 from .undo import Step, UndoStack
 from .zoom import KEY_STEP as ZOOM_KEY_STEP
@@ -294,6 +294,15 @@ class MainWindow(QMainWindow):
         self._toast_action.clicked.connect(self._run_toast_action)
         self._toast_timer = QTimer(self, singleShot=True)
         self._toast_timer.timeout.connect(self._hide_toast)
+        # File tasks (copying, moving): a card at the bottom right while one runs;
+        # minimized, the footer's Tasks button lists them.
+        self.tasks: list[tasks.Task] = []
+        self._tasks_minimized = False
+        self.task_card = tasks.TaskCard(self)
+        self.task_card.minimize_clicked.connect(lambda: self.set_tasks_minimized(True))
+        self.task_card.cancel_clicked.connect(self.cancel_task)
+        self.footer.tasks_clicked.connect(self.show_tasks_menu)
+        self.footer.installEventFilter(self)  # the card stays above it
 
         self._empty = QLabel(
             "Drag videos here\n\n"
@@ -1574,19 +1583,35 @@ class MainWindow(QMainWindow):
         keys = {_key(p) for p in paths}
         return [t for t in self.canvas.tiles if _key(t.entry.path) in keys]
 
-    def _run_job(self, tasks, verb: str, on_done):
-        job = self._job = sendto.Worker(tasks, self)
-        count = len(tasks)
+    def _run_job(self, work, verb: str, on_done):
+        job = self._job = sendto.Worker(work, self)
+        count = len(work)
+        task = tasks.Task(verb, count, name=work[0][0] if work else "", cancel=job.cancel)
+        self.tasks.insert(0, task)
+        self._show_task(task)
 
         def progress(i, n, fraction, name):
             if job.cancelled or self._job is not job:
                 return
-            what = f"{verb} {i + 1} of {n}: {name}" if n > 1 else f"{verb} {name}"
-            self.toast(f"{what} — {int(fraction * 100)}%", 60000, action=("Cancel", job.cancel))
+            task.index, task.count, task.fraction, task.name = i, n, fraction, name
+            self._show_task(task)
 
         def done(results):
             self._job = None
-            self._hide_toast()
+            task.cancel = None
+            failed = [r for r in results if isinstance(r, str) and r != "cancelled"]
+            ok = sum(1 for r in results if not isinstance(r, str))
+            task.state = (tasks.CANCELLED if job.cancelled else tasks.FAILED if failed and not ok
+                          else tasks.DONE)
+            past = {"Copying": "Copied", "Moving": "Moved", "Putting back": "Put back"}.get(
+                verb, "Done:")
+            task.summary = (f"{past} {ok} file{'s' * (ok != 1)}"
+                            + (f", {len(failed)} failed" if failed else "")
+                            + (" (cancelled)" if job.cancelled else ""))
+            task.fraction = 1.0
+            del self.tasks[tasks.KEEP:]
+            self.task_card.hide()
+            self.footer.set_tasks(-1)
             on_done(results)
 
         job.progress.connect(progress)
@@ -1595,6 +1620,73 @@ class MainWindow(QMainWindow):
             job.start()
         else:
             done([])
+
+    # --- file tasks: the card and the footer's Tasks list ------------------------------
+
+    def _show_task(self, task):
+        self.footer.set_tasks(task.fraction)
+        if self._tasks_minimized:
+            return
+        self.task_card.show_task(task)
+        self._place_task_card()
+        self.task_card.show()
+        self.task_card.raise_()
+
+    def _place_task_card(self):
+        card, foot = self.task_card, self.footer
+        top = foot.mapTo(self, QPoint(0, 0)).y() if foot.isVisible() else self.height()
+        card.move(self.width() - card.width() - 16, top - card.height() - 12)
+
+    def _running_task(self):
+        return next((t for t in self.tasks if t.state == tasks.RUNNING), None)
+
+    def set_tasks_minimized(self, on: bool):
+        """Minimized: the card goes into the footer's Tasks button (and stays there
+        for the next tasks until you show it again)."""
+        self._tasks_minimized = on
+        running = self._running_task()
+        if on or running is None:
+            self.task_card.hide()
+        else:
+            self._show_task(running)
+
+    def cancel_task(self):
+        running = self._running_task()
+        if running is not None and running.cancel is not None:
+            running.cancel()
+
+    def tasks_menu(self) -> QMenu:
+        """The footer's Tasks button: the running task (show it, cancel it), then
+        the finished ones, newest first."""
+        menu = QMenu(self)
+        running = self._running_task()
+        if running is not None:
+            menu.addAction(running.line(), lambda: self.set_tasks_minimized(False))
+            menu.addAction(theme.icon("x", theme.DANGER), "Cancel", self.cancel_task)
+        finished = [t for t in self.tasks if t.state != tasks.RUNNING]
+        if finished:
+            if running is not None:
+                menu.addSeparator()
+            for t in finished:
+                act = menu.addAction(theme.icon("check" if t.state == tasks.DONE else "x",
+                                                theme.MUTED), t.line())
+                act.setEnabled(False)
+            menu.addSeparator()
+            menu.addAction("Clear finished", self.clear_finished_tasks)
+        return menu
+
+    def show_tasks_menu(self):
+        menu = self.tasks_menu()
+        r = self.footer.controls().get("tasks")
+        if r is None:
+            return
+        at = self.footer.mapToGlobal(r.topLeft().toPoint())
+        menu.exec(at - QPoint(0, menu.sizeHint().height() + 4))  # above the button
+
+    def clear_finished_tasks(self):
+        self.tasks = [t for t in self.tasks if t.state == tasks.RUNNING]
+        running = self._running_task()
+        self.footer.set_tasks(running.fraction if running is not None else None)
 
     def _place_tiles(self, states, new_paths: dict, follow: bool) -> list:
         """After files moved: tiles whose file didn't move come back where they
@@ -2435,6 +2527,8 @@ class MainWindow(QMainWindow):
         elif obj is self.canvas and event.type() in (QEvent.Resize, QEvent.Show):
             self.library_tab.place()
             self.details_tab.place()
+        elif obj is self.footer and event.type() in (QEvent.Resize, QEvent.Move):
+            self._place_task_card()
         return super().eventFilter(obj, event)
 
     def showEvent(self, event):

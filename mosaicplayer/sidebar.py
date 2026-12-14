@@ -20,8 +20,8 @@ import shiboken6
 from PySide6.QtCore import (QAbstractTableModel, QEvent, QFileSystemWatcher, QItemSelectionModel,
                             QMimeData, QModelIndex, QObject, QPoint, QPointF, QRectF, QSize, Qt, QTimer, QUrl,
                             Signal, QEasingCurve, QVariantAnimation)
-from PySide6.QtGui import (QColor, QIcon, QFont, QFontMetrics, QKeySequence, QPainter, QPainterPath,
-                           QLinearGradient, QPen, QPixmap)
+from PySide6.QtGui import (QColor, QDrag, QIcon, QFont, QFontMetrics, QKeySequence, QPainter,
+                           QPainterPath, QLinearGradient, QPen, QPixmap)
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox,
                                QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel,
                                QFrame, QLineEdit, QListView, QMenu, QSlider, QSplitter, QStackedWidget,
@@ -1050,6 +1050,162 @@ class _TreeDelegate(QStyledItemDelegate):
             p.restore()
 
 
+DRAG_THUMB = QSize(96, 60)
+DRAG_OFFSET = QPoint(-18, -14)  # the drag's picture sits below right of the pointer
+
+
+def drag_picture(pixmap: QPixmap | None, count: int, dpr: float = 1.0) -> QPixmap:
+    """A small picture of what is dragged (its thumbnail; a count for several),
+    drawn beside the pointer, so the folder under it stays in view."""
+    w, h = DRAG_THUMB.width(), DRAG_THUMB.height()
+    out = QPixmap(round((w + 12) * dpr), round((h + 12) * dpr))
+    out.setDevicePixelRatio(dpr)
+    out.fill(Qt.transparent)
+    p = QPainter(out)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setRenderHint(QPainter.SmoothPixmapTransform)
+    p.setOpacity(0.9)
+    box = QRectF(2, 2, w, h)
+    path = QPainterPath()
+    path.addRoundedRect(box, 5, 5)
+    p.fillPath(path, QColor(42, 42, 44))
+    if pixmap is not None and not pixmap.isNull():
+        src = QRectF(pixmap.rect())
+        scale = max(w / src.width(), h / src.height())
+        cut = QRectF(0, 0, w / scale, h / scale)
+        cut.moveCenter(src.center())
+        p.save()
+        p.setClipPath(path)
+        p.drawPixmap(box, pixmap, cut)
+        p.restore()
+    p.setPen(QPen(QColor(255, 255, 255, 120), 1))
+    p.setBrush(Qt.NoBrush)
+    p.drawPath(path)
+    if count > 1:
+        p.setOpacity(1.0)
+        font = QFont()
+        font.setPixelSize(11)
+        font.setBold(True)
+        p.setFont(font)
+        text = str(count)
+        bw = max(20, QFontMetrics(font).horizontalAdvance(text) + 10)
+        badge = QRectF(box.right() - bw + 6, box.top() - 2, bw, 18)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(theme.ACCENT))
+        p.drawRoundedRect(badge, 9, 9)
+        p.setPen(QColor("#fff"))
+        p.drawText(badge, Qt.AlignCenter, text)
+    p.end()
+    return out
+
+
+def paint_drop_target(p: QPainter, rect: QRectF, label: str):
+    """The folder a drop would land in: filled and outlined in the accent colour,
+    with what will happen ("Move here", "Copy here")."""
+    p.save()
+    p.setRenderHint(QPainter.Antialiasing)
+    accent = QColor(theme.ACCENT)
+    fill = QColor(accent)
+    fill.setAlpha(70)
+    p.setPen(QPen(accent, 2))
+    p.setBrush(fill)
+    r = rect.adjusted(2, 2, -2, -2)
+    p.drawRoundedRect(r, 6, 6)
+    if label:
+        font = QFont(p.font())
+        font.setPixelSize(11)
+        font.setBold(True)
+        p.setFont(font)
+        tw = QFontMetrics(font).horizontalAdvance(label) + 14
+        if r.height() >= 40:  # a grid cell: a pill in the middle
+            pill = QRectF(r.center().x() - tw / 2, r.center().y() - 10, tw, 20)
+        else:  # a row: at its right end
+            pill = QRectF(r.right() - tw - 4, r.center().y() - 9, tw, 18)
+        p.setPen(Qt.NoPen)
+        p.setBrush(accent)
+        p.drawRoundedRect(pill, pill.height() / 2, pill.height() / 2)
+        p.setPen(QColor("#fff"))
+        p.drawText(pill, Qt.AlignCenter, label)
+    p.restore()
+
+
+def _drop_label(event, folder: str) -> str:
+    paths = [u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile()]
+    return "Copy here" if drop_copies(paths, folder) else "Move here"
+
+
+class _FileDrag:
+    """For the library's file views (grid and list): a small drag picture beside
+    the pointer, and the folder a drop would land in highlighted."""
+
+    def _init_drag(self):
+        self.drop_target: tuple[int, str] | None = None  # (row, label)
+
+    def startDrag(self, actions):
+        model = self.model()
+        rows = sorted({i.row() for i in self.selectionModel().selectedIndexes()})
+        if not rows:
+            return
+        items = [model.item(r) for r in rows]
+        data = model.mimeData([model.index(r, 0) for r in rows])
+        drag = QDrag(self)
+        drag.setMimeData(data)
+        first = next((i for i in items if i is not None and i.kind != FOLDER), None)
+        drag.setPixmap(drag_picture(model.thumbnail(first) if first is not None else None,
+                                    len(rows), self.devicePixelRatioF()))
+        drag.setHotSpot(DRAG_OFFSET)
+        drag.exec(actions, self.defaultDropAction())
+        self._set_drop_target(None)
+
+    def _set_drop_target(self, target):
+        if target != self.drop_target:
+            self.drop_target = target
+            self.setDropIndicatorShown(target is None)  # the highlight says it instead
+            self.viewport().update()
+
+    def dragMoveEvent(self, event):
+        super().dragMoveEvent(event)
+        target = None
+        index = self.indexAt(event.position().toPoint())
+        item = self.model().item(index.row()) if index.isValid() else None
+        if event.isAccepted() and item is not None and item.kind == FOLDER:
+            target = (index.row(), _drop_label(event, item.path))
+        self._set_drop_target(target)
+
+    def dragLeaveEvent(self, event):
+        super().dragLeaveEvent(event)
+        self._set_drop_target(None)
+
+    def dropEvent(self, event):
+        super().dropEvent(event)
+        self._set_drop_target(None)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self.drop_target is None:
+            return
+        row, label = self.drop_target
+        rect = self.visualRect(self.model().index(row, 0))
+        if isinstance(self, QTableView):  # the whole row
+            last = self.model().index(row, self.model().columnCount() - 1)
+            rect = rect.united(self.visualRect(last))
+        p = QPainter(self.viewport())
+        paint_drop_target(p, QRectF(rect), label)
+        p.end()
+
+
+class _FileGrid(_FileDrag, QListView):
+    def __init__(self):
+        super().__init__()
+        self._init_drag()
+
+
+class _FileTable(_FileDrag, QTableView):
+    def __init__(self):
+        super().__init__()
+        self._init_drag()
+
+
 class _Tree(QTreeWidget):
     """The folder tree; files dropped on a playlist are added to it, on a tag get
     it. A click on a folder's star makes it a favourite (or not)."""
@@ -1063,6 +1219,7 @@ class _Tree(QTreeWidget):
         self.setDragEnabled(True)  # a folder dragged onto the wall adds its media
         self.setDragDropMode(QAbstractItemView.DragDrop)
         self.setDefaultDropAction(Qt.CopyAction)
+        self.setDropIndicatorShown(False)  # the target is highlighted instead (paintEvent)
         self.setMouseTracking(True)
         self.setIndentation(14)
         self.setIconSize(QSize(16, 16))
@@ -1121,12 +1278,38 @@ class _Tree(QTreeWidget):
             event.ignore()
 
     def dragMoveEvent(self, event):
-        if event.mimeData().hasUrls() and self._target(event):
+        target = self._target(event) if event.mimeData().hasUrls() else None
+        if target:
             event.acceptProposedAction()
+            item = self.itemAt(event.position().toPoint())
+            ref = _ref(target)
+            label = (_drop_label(event, target) if ref is None
+                     else "Add" if ref[0] == "playlist" else "Tag")
+            self._set_drop_item((item, label))
         else:
             event.ignore()
+            self._set_drop_item(None)
+
+    def _set_drop_item(self, target):
+        if target != getattr(self, "drop_item", None):
+            self.drop_item = target
+            self.viewport().update()
+
+    def dragLeaveEvent(self, event):
+        super().dragLeaveEvent(event)
+        self._set_drop_item(None)
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        target = getattr(self, "drop_item", None)
+        if target is not None:
+            item, label = target
+            p = QPainter(self.viewport())
+            paint_drop_target(p, QRectF(self.visualItemRect(item)), label)
+            p.end()
 
     def dropEvent(self, event):
+        self._set_drop_item(None)
         location = self._target(event)
         paths = [u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile()]
         paths = [p for p in paths if librarydb.is_media(p)]
@@ -1384,7 +1567,7 @@ class Sidebar(QWidget):
         self.tagging = None  # R22: tags and playlists (set_tagging)
         # 2.14: (paths, global pos, open_full_menu) -> shows the radial menu
         self.ring_handler = None
-        self.browsing = False  # Browse mode: big thumbnails (set_browse)
+        self.browsing = False  # Browse mode (set_browse): the playing keys pass the grid
         self._kept_view = ("grid", 100)
         self.db = None
         self._tag_keys: set[str] | None = None
@@ -1573,7 +1756,7 @@ class Sidebar(QWidget):
         files_col.addLayout(options)
 
         self.stack = QStackedWidget()
-        self.grid = QListView()
+        self.grid = _FileGrid()
         # List mode wrapped left to right looks like icon mode, but with uniform
         # sizes it lays out 5,000 items at once in a few ms; icon mode took ~1 s.
         self.grid.setViewMode(QListView.ListMode)
@@ -1592,7 +1775,7 @@ class Sidebar(QWidget):
         # Re-sorts and refreshes keep the place you scrolled to.
         self.model.layoutAboutToBeChanged.connect(self._keep_scroll)
         self.model.layoutChanged.connect(self._restore_scroll)
-        self.table = QTableView()
+        self.table = _FileTable()
         self.table.verticalHeader().hide()
         self.table.verticalHeader().setDefaultSectionSize(30)
         self.table.setShowGrid(False)
@@ -1804,13 +1987,8 @@ class Sidebar(QWidget):
         self._list()
 
     def _fit_cells(self):
-        """Thumbnail cells at the chosen size; in Browse mode they stretch so the
-        columns fill the width (no empty strip at the right)."""
+        """Thumbnail cells at the chosen size (the same in both modes)."""
         size = self.cfg.library_thumb
-        if self.browsing:
-            avail = self.grid.viewport().width() - 2
-            columns = max(1, avail // (size + 12))
-            size = max(72, avail // columns - 12)
         if size != self.delegate.size or self.grid.gridSize() != self.delegate.cell_size():
             self.delegate.size = size
             self.grid.setGridSize(self.delegate.cell_size())
@@ -1839,19 +2017,10 @@ class Sidebar(QWidget):
         return True
 
     def set_browse(self, on: bool):
-        """Browse mode (2.14): big thumbnails in the grid; back to your library's
-        own view and size after. The two sizes are kept apart."""
-        c = self.cfg
-        if on == self.browsing:
-            return
+        """Browse mode (2.14). The library looks the same as on the Mosaic Wall
+        (your view, thumbnail size and width, asked for 2026-12-14); only its keys
+        differ (``_Keys.BROWSE_KEYS``)."""
         self.browsing = on
-        if on:
-            self._kept_view = (c.library_view, c.library_thumb)
-            c.library_view, c.library_thumb = "grid", c.browse_thumb
-        else:
-            c.browse_thumb = c.library_thumb
-            c.library_view, c.library_thumb = self._kept_view
-        self._changed()
 
     def set_thumb_size(self, px: int):
         self.cfg.library_thumb = px

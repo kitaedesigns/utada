@@ -43,6 +43,7 @@ TIPS = {  # short; the volume slider and Close all say what they are
     "fullscreen": "Full screen (F11)",
     "clear": "",
     "mode": "At the end of each file",
+    "tasks": "Tasks: copying and moving files",
 }
 CLEAR_LABEL = "Close all"
 ACTIVE_TIPS = {
@@ -68,6 +69,7 @@ class Footer(QWidget):
     clear_clicked = Signal()
     mode_clicked = Signal()  # cycle the end mode for all tiles (plan 2.13)
     play_clicked = Signal()  # pause every tile, or play them all if all are paused
+    tasks_clicked = Signal()  # the Tasks button: the list of file tasks
 
     def __init__(self, master: MasterAudio, parent=None):
         super().__init__(parent)
@@ -80,6 +82,9 @@ class Footer(QWidget):
         self.end_mode = hoverbar.LOOP
         self.context: tuple[QWidget, QWidget] | None = None  # Browse: the preview's info
         self.stats = ""  # Playback: the performance readout at the right
+        # The Tasks button, after Details: None (no tasks this session), else the
+        # running task's fraction (0-1), or -1 when they have all finished.
+        self.tasks: float | None = None
         self.setFixedHeight(HEIGHT)
         # Never so narrow that the controls overlap.
         self.setMinimumWidth(int(self._group_width() + 2 * PAD))
@@ -154,23 +159,38 @@ class Footer(QWidget):
         maximize = QRectF(clear.right() + 8, y, BTN, BTN)
         fullscreen = QRectF(maximize.right() + 4, y, BTN, BTN)
         details = QRectF(fullscreen.right() + 8, y, BTN, BTN)
+        end = details.right()
+        tasks = None
+        if self.tasks is not None:
+            tasks = QRectF(details.right() + 8, y, BTN, BTN)
+            end = tasks.right()
         out = {"details": details, "library": library, "mode": mode, "clear": clear, "play": play,
                "mute": mute, "volume": volume, "level": level, "maximize": maximize,
                "fullscreen": fullscreen}
+        if tasks is not None:
+            out["tasks"] = tasks
         if self.context is not None:
             del out["mode"], out["clear"]
             out["context_left"] = QRectF(PAD, 4, max(0.0, library.left() - GROUP_GAP - PAD),
                                          HEIGHT - 8)
-            right = details.right() + GROUP_GAP
+            right = end + GROUP_GAP
             out["context_right"] = QRectF(right, 4, max(0.0, self.width() - PAD - right),
                                           HEIGHT - 8)
             return out
         if self.stats:  # bottom right, if there's room beside the controls
             w = QFontMetricsF(self._stats_font()).horizontalAdvance(self.stats) + 2
             stats = QRectF(self.width() - PAD - w, y, w, BTN)
-            if stats.left() >= details.right() + GROUP_GAP:
+            if stats.left() >= end + GROUP_GAP:
                 out["stats"] = stats
         return out
+
+    def set_tasks(self, value: float | None):
+        """None: no Tasks button; a fraction: a task runs; -1: all finished."""
+        if value != self.tasks:
+            self.tasks = value
+            self._hot = None
+            self._place_context()
+            self.update()
 
     def set_stats(self, text: str):
         """The performance readout at the right (Playback); "" hides it."""
@@ -256,7 +276,8 @@ class Footer(QWidget):
             x = round((c[a].right() + c[b].left()) / 2) + 0.5
             p.fillRect(QRectF(x, (HEIGHT - 16) / 2, 1, 16), EDGE)
         self._paint_play(p, c["play"])
-        for name in ("library", "mute", "mode", "clear", "maximize", "fullscreen", "details"):
+        for name in ("library", "mute", "mode", "clear", "maximize", "fullscreen", "details",
+                     "tasks"):
             if name not in c:
                 continue
             fill = (ACTIVE if self._is_active(name)
@@ -276,6 +297,8 @@ class Footer(QWidget):
                          hoverbar.MUTED if self.master.muted else hoverbar.ACCENT_COLOR)
         p.setPen(hoverbar.MUTED if self.master.muted else hoverbar.TEXT)
         p.drawText(c["level"], Qt.AlignVCenter | Qt.AlignLeft, self.level_text())
+        if "tasks" in c:
+            _tasks_icon(p, c["tasks"], self.tasks)
         if "stats" in c:
             p.setFont(self._stats_font())
             p.setPen(hoverbar.MUTED)
@@ -344,6 +367,8 @@ class Footer(QWidget):
             self.maximize_clicked.emit()
         elif name == "fullscreen":
             self.fullscreen_clicked.emit()
+        elif name == "tasks":
+            self.tasks_clicked.emit()
 
     def mouseMoveEvent(self, event):
         pos = event.position()
@@ -406,3 +431,21 @@ def _maximize_icon(p: QPainter, box: QRectF, restore: bool):
         p.drawRect(QRectF(x - 5.5, y - 2.5, 8, 8))
     else:
         p.drawRect(QRectF(x - 5.5, y - 5.5, 11, 11))
+
+
+def _tasks_icon(p: QPainter, r: QRectF, value: float | None):
+    """A ring that fills as the running task goes on; a tick when all are done."""
+    p.save()
+    box = r.adjusted(7, 7, -7, -7)
+    p.setBrush(Qt.NoBrush)
+    p.setPen(QPen(QColor(255, 255, 255, 60), 2))
+    p.drawEllipse(box)
+    if value is not None and value >= 0:
+        p.setPen(QPen(hoverbar.ACCENT_COLOR, 2, Qt.SolidLine, Qt.RoundCap))
+        p.drawArc(box, 90 * 16, -round(360 * 16 * max(0.02, min(value, 1.0))))
+    else:
+        p.setPen(QPen(hoverbar.TEXT, 1.6, Qt.SolidLine, Qt.RoundCap))
+        c = box.center()
+        p.drawLine(QPointF(c.x() - 3.5, c.y()), QPointF(c.x() - 1, c.y() + 2.5))
+        p.drawLine(QPointF(c.x() - 1, c.y() + 2.5), QPointF(c.x() + 3.5, c.y() - 2.5))
+    p.restore()

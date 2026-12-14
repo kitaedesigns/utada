@@ -2136,6 +2136,44 @@ def _run(window, key):
     return next(a for a in window.actions() if key in [k.toString() for k in a.shortcuts()])
 
 
+def test_a_file_task_shows_bottom_right_and_minimizes_into_the_footer(app, window):
+    import time as _time
+    window.resize(1400, 800)
+    pump(app, 0.2)
+    gate = {"go": False}
+
+    def slow(report):
+        for step in range(1, 5):
+            while not gate["go"] and step == 3:
+                _time.sleep(0.02)  # holds at half way until the test lets it go
+            _time.sleep(0.15)  # (progress is reported at most every 0.1 s)
+            report(step * 25, 100)
+        return True  # (a str would be an error message)
+    finished = []
+    window._run_job([("clip.mp4", slow)], "Copying", finished.append)
+    card, f = window.task_card, window.footer
+    assert _wait(app, lambda: card.isVisible() and window.tasks[0].fraction >= 0.5)
+    # Bottom right, just above the footer.
+    g = card.geometry()
+    assert window.width() - g.right() < 30 and g.left() > window.width() / 2
+    assert 0 < f.mapTo(window, QPoint(0, 0)).y() - g.bottom() < 30
+    assert card.title.text() == "Copying" and "clip.mp4" in card.name.text()
+    assert "50%" in card.percent.text()
+    # Minimize: into the footer's Tasks button (a ring), and its list.
+    card.minimize_button.click()
+    assert not card.isVisible() and 0 < f.tasks < 1 and "tasks" in f.controls()
+    texts = [a.text() for a in window.tasks_menu().actions()]
+    assert texts[0].startswith("Copying clip.mp4") and texts[1] == "Cancel"
+    gate["go"] = True
+    assert _wait(app, lambda: finished)
+    assert window.footer.tasks == -1 and not card.isVisible()
+    texts = [a.text() for a in window.tasks_menu().actions() if a.text()]
+    assert texts == ["Copied 1 file", "Clear finished"]
+    window.clear_finished_tasks()
+    assert window.footer.tasks is None and "tasks" not in f.controls()
+    window.set_tasks_minimized(False)
+
+
 def test_chip_moves_a_playing_file_and_ctrl_z_puts_it_back(app, window, sendwall):
     s, c = sendwall, sendwall.c
     ring = _ring_pick(app, window, _tile_for(c, "s0.mp4"), "dest0")  # first destination
@@ -2146,6 +2184,9 @@ def test_chip_moves_a_playing_file_and_ctrl_z_puts_it_back(app, window, sendwall
     assert "Moved “s0.mp4” to Keep" in window._toast.text()
     assert window._toast_action.text() == "Undo"
     assert window.recent_moves[0].target == str(s.out / "s0.mp4")
+    # The task is in the footer's Tasks list, finished; its card has gone.
+    assert window.tasks[0].state == "done" and window.tasks[0].line() == "Moved 1 file"
+    assert window.footer.tasks == -1 and not window.task_card.isVisible()
     window.undo()  # Ctrl+Z
     assert _wait(app, lambda: window._job is None and (s.src / "s0.mp4").exists())
     assert not (s.out / "s0.mp4").exists()
@@ -3045,7 +3086,8 @@ def test_browse_mode_previews_the_chosen_file_and_pauses_the_wall(app, window, t
     c.tiles[1].set_paused(True)  # one was paused already: it stays paused after
     s.add_root(str(talks))
     assert _wait(app, lambda: len(s.model.rows) == 10)
-    thumb = window.cfg.library_thumb
+    thumb, view, cell = window.cfg.library_thumb, window.cfg.library_view, s.grid.gridSize()
+    width = s.width()
     window.mode_switch.mousePressEvent(QMouseEvent(
         QEvent.MouseButtonPress, QPointF(window.mode_switch.width() - 10, 10),
         window.mode_switch.mapToGlobal(QPointF(window.mode_switch.width() - 10, 10)),
@@ -3054,11 +3096,9 @@ def test_browse_mode_previews_the_chosen_file_and_pauses_the_wall(app, window, t
     assert not c.isVisible() and pv.isVisible() and s.isVisible()
     assert window.browse_action.isChecked() and all(t.paused for t in c.tiles)
     pump(app, 0.3)
-    # Big thumbnails that fill the width (no strip left over at the right).
-    assert window.cfg.library_view == "grid" and window.cfg.library_thumb == 220
-    cell = s.grid.gridSize().width()
-    width = s.grid.viewport().width()
-    assert cell >= 220 and width - (width // cell) * cell < cell / 2
+    # The library looks just as it did on the Mosaic Wall: view, size, width.
+    assert window.cfg.library_view == view and window.cfg.library_thumb == thumb
+    assert s.grid.gridSize() == cell and abs(s.width() - width) < 4
     # The current file plays on the right; another one reuses the player.
     row = s.model.row_of_path(str(talks / "t3.mp4"))
     s.grid.setCurrentIndex(s.model.index(row, 0))
@@ -4007,6 +4047,80 @@ def test_library_wheel_glides_part_of_a_row_per_notch(app, window, tmp_path, cli
     pump(app, 0.4)
     assert abs(bar.value() - start - 3 * moved) <= 2
     window.set_app_mode(browse.PLAYBACK)
+
+
+def test_a_drag_highlights_the_folder_it_would_land_in(app, window, talks):
+    from PySide6.QtGui import QDragEnterEvent, QDragLeaveEvent, QDragMoveEvent
+    from mosaicplayer.sidebar import DRAG_THUMB, drag_picture
+    s = window.sidebar
+    window.resize(1400, 800)
+    (talks / "sorted").mkdir()
+    s.add_root(str(talks))
+    s.show_location(str(talks))
+    assert _wait(app, lambda: {"folder", "video"} <= {r.kind for r in s.model.rows})
+    pump(app, 0.5)
+    rows = s.model.rows
+    folder = next(i for i, r in enumerate(rows) if r.kind == "folder")
+    video = next(i for i, r in enumerate(rows) if r.kind == "video")
+    mime = s.model.mimeData([s.model.index(video, 0)])
+    vp = s.grid.viewport()
+    over = QPointF(s.grid.visualRect(s.model.index(folder, 0)).center())
+    away = QPointF(s.grid.visualRect(s.model.index(video, 0)).center())
+
+    def move(view, at):
+        vp = view.viewport()
+        app.sendEvent(vp, QDragEnterEvent(at.toPoint(), Qt.CopyAction | Qt.MoveAction, mime,
+                                          Qt.LeftButton, Qt.NoModifier))
+        app.sendEvent(vp, QDragMoveEvent(at.toPoint(), Qt.CopyAction | Qt.MoveAction, mime,
+                                         Qt.LeftButton, Qt.NoModifier))
+    move(s.grid, over)
+    assert s.grid.drop_target == (folder, "Move here")  # same drive: a move
+    assert not s.grid.showDropIndicator()  # the highlight instead of Qt's outline
+    image = vp.grab().toImage()
+    corner = s.grid.visualRect(s.model.index(folder, 0)).topLeft() + QPoint(6, 6)
+    tint = image.pixelColor(corner * vp.devicePixelRatioF())
+    assert tint.blue() > tint.red() + 40  # filled with the accent
+    move(s.grid, away)  # over a file: no folder to land in
+    assert s.grid.drop_target is None
+    move(s.grid, over)
+    app.sendEvent(vp, QDragLeaveEvent())
+    assert s.grid.drop_target is None
+    # The tree's folders light up the same way.
+    tree = s.tree
+    row = next(it for it in (tree.topLevelItem(tree.topLevelItemCount() - 1).child(i)
+                             for i in range(tree.topLevelItem(tree.topLevelItemCount() - 1)
+                                            .childCount()))
+               if it.data(0, Qt.UserRole + 1) == str(talks / "sorted")
+               or it.data(0, Qt.UserRole + 1) == str(talks))
+    move(tree, QPointF(tree.visualItemRect(row).center()))
+    assert tree.drop_item is not None and tree.drop_item[0] is row
+    app.sendEvent(tree.viewport(), QDragLeaveEvent())
+    assert tree.drop_item is None
+    # The drag's own picture is small (it sits beside the pointer), with a count.
+    pic = drag_picture(None, 3)
+    assert pic.width() <= DRAG_THUMB.width() + 12 and pic.height() <= DRAG_THUMB.height() + 12
+
+
+def test_videos_dragged_from_the_library_land_on_the_wall(app, window, talks):
+    from PySide6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent
+    s, c = window.sidebar, window.canvas
+    window.resize(1400, 800)
+    s.add_root(str(talks))
+    s.show_location(str(talks))
+    assert _wait(app, lambda: len(s.model.rows) == 10)
+    rows = [s.model.row_of_path(str(talks / n)) for n in ("t2.mp4", "t5.mp4")]
+    mime = s.model.mimeData([s.model.index(r, 0) for r in rows])  # what the library's drag carries
+    at = c.mapTo(window, c.rect().center())  # over the wall (the window takes the drop)
+    actions = Qt.CopyAction | Qt.MoveAction
+    enter = QDragEnterEvent(at, actions, mime, Qt.LeftButton, Qt.NoModifier)
+    app.sendEvent(window, enter)
+    move = QDragMoveEvent(at, actions, mime, Qt.LeftButton, Qt.NoModifier)
+    app.sendEvent(window, move)
+    assert enter.isAccepted() and move.isAccepted()
+    app.sendEvent(window, QDropEvent(QPointF(at), actions, mime, Qt.LeftButton, Qt.NoModifier))
+    assert _wait(app, lambda: sorted(os.path.basename(t.entry.path) for t in c.tiles)
+                 == ["t2.mp4", "t5.mp4"])
+    assert os.path.exists(talks / "t2.mp4")  # added, never moved
 
 
 def test_off_screen_thumbnails_are_made_in_the_background(app, window, tmp_path, clips):

@@ -215,7 +215,7 @@ class Config:
     library_hidden_columns: list = field(default_factory=lambda: ["created"])
     library_column_widths: list = field(default_factory=list)
     library_column_order: list = field(default_factory=list)  # List view, by name; drag headers
-    browse_thumb: int = 220  # Browse mode's thumbnail size (the library keeps its own)
+    browse_thumb: int = 220  # unused since 2026-12-14 (Browse keeps the library's own size)
     browse_loop: bool = True  # Browse's preview loops its video (off: stops at the end)
     app_mode: str = "playback"  # "playback" (the wall) or "browse" (2.14)
     losslesscut_path: str = ""  # LosslessCut.exe, found or chosen once (radial menu)
