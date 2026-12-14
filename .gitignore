@@ -13,3 +13,14 @@ testmedia/
 *.log
 # libmpv and archive tool fetched by tools/get_libmpv.ps1 (not committed)
 vendor/
+
+# The app's own data lives in %APPDATA% / %LOCALAPPDATA%; never commit a copy
+# (tags, playlists, bookmarks, settings, sessions, thumbnails, logs).
+library.db
+library.*.db
+library.v*.bak
+settings.json
+settings.corrupt-*.json
+*.gpls
+thumbs/
+logs/
