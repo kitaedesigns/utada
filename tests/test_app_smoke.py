@@ -4350,6 +4350,29 @@ def test_browse_footer_volume_reaches_the_preview_and_subfolders_show_when_on(ap
     assert "subfolders" not in s.status.text()
 
 
+def test_searching_looks_in_subfolders_without_the_button(app, window, talks):
+    from mosaicplayer import library
+    s = window.sidebar
+    (talks / "Inner" / "Deeper").mkdir(parents=True)
+    shutil.copy(talks / "t1.mp4", talks / "Inner" / "Deeper" / "deep clip.mp4")
+    s.add_root(str(talks))
+    s.show_location(str(talks))
+    assert _wait(app, lambda: len(s.model.rows) == 11)
+    assert not window.cfg.library_subfolders
+    s.search.setText("clip deep")  # every word, any order, two folders down
+    assert _wait(app, lambda: [i.name for i in s.model.rows if i.kind != library.FOLDER]
+                 == ["deep clip.mp4"])
+    assert "subfolders" in s.status.text() and not window.cfg.library_subfolders
+    s.search.setText("clip dee")  # typing on only filters: no new listing
+    gen = s._listing_gen
+    app.processEvents()
+    assert s._listing_gen == gen
+    s.search.clear()  # back to this folder's own files
+    assert _wait(app, lambda: len(s.model.rows) == 11
+                 and not any(i.name == "deep clip.mp4" for i in s.model.rows))
+    assert "subfolders" not in s.status.text()
+
+
 def test_closing_after_browse_ends_the_app_cleanly(tmp_path, clips):
     """Closing used to end the app in a Qt fatal error ("QThread: Destroyed while
     thread is still running": Browse's render threads were never stopped),

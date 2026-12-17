@@ -1739,9 +1739,11 @@ class Sidebar(QWidget):
         # Row 1: search, and the tag filter beside it.
         find = QHBoxLayout()
         find.setSpacing(4)
+        self._listed_with_subfolders = False  # how the folder was last listed
         self.search = QLineEdit(placeholderText="Search names", clearButtonEnabled=True)
-        self.search.setToolTip('Finds names holding every word, in any order. '
-                               'Put words in "quotes" to find them side by side.')
+        self.search.setToolTip('Finds names holding every word, in any order, in this '
+                               'folder and its subfolders. Put words in "quotes" to find '
+                               'them side by side.')
         self.search.textChanged.connect(self._filters_changed)
         find.addWidget(self.search, 1)
         self.tag_button = _tool("Tags", "Show only files with these tags", icon="tag",
@@ -2149,6 +2151,16 @@ class Sidebar(QWidget):
 
     def _filters_changed(self, _text=""):
         self._configure_model()
+        # Searching looks in the subfolders too: list again when that changes
+        # (typing more of a search only filters what is already listed).
+        if (self.location not in (None, THIS_PC) and _ref(self.location) is None
+                and self._with_subfolders() != self._listed_with_subfolders):
+            self._list(keep=True)
+
+    def _with_subfolders(self) -> bool:
+        """Folders are listed with their subfolders when the button is on, or
+        while searching."""
+        return self.cfg.library_subfolders or bool(self.search.text().strip())
 
     def _remember_columns(self):
         self.cfg.library_column_widths = [self.table.columnWidth(n) for n in range(len(COLUMNS))]
@@ -2546,7 +2558,8 @@ class Sidebar(QWidget):
             self._listing_gen = self.lister.list([], False)  # (drops stale listings)
             self.model.set_folders(this_pc_folders())
             return
-        folders, recursive = [self.location], self.cfg.library_subfolders
+        folders, recursive = [self.location], self._with_subfolders()
+        self._listed_with_subfolders = recursive
         self._keep_selection = self.selected_paths() if keep else []
         self.status.setText("Listing…")
         if not keep:
@@ -3198,7 +3211,7 @@ class Sidebar(QWidget):
             parts.append("This PC")
         else:
             parts.append(f"{n} file{'s' * (n != 1)}")
-            if self.cfg.library_subfolders and _ref(self.location) is None:
+            if self._with_subfolders() and _ref(self.location) is None:
                 parts[-1] += " (with subfolders)"
             if not self.complete:
                 parts.append(f"listing stopped at {library.SCAN_LIMIT:,}")
