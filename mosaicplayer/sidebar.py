@@ -181,9 +181,9 @@ class FileListModel(QAbstractTableModel):
         """Filter and sort again (keeps the views' selection by file)."""
         self.layoutAboutToBeChanged.emit()
         rows = library.filter_items(self.items, self.kind, self.text, self.since)
-        text = self.text.strip().casefold()
+        terms = library.search_terms(self.text)
         folders = [f for f in self.folders
-                   if self.tag_keys is None and (not text or text in f.name.casefold())]
+                   if self.tag_keys is None and library.name_matches(f.name, terms)]
         if self.tag_keys is not None:
             rows = [i for i in rows if _key(i.path) in self.tag_keys]
         if self.sort_field in PROBED_FIELDS:
@@ -1740,6 +1740,8 @@ class Sidebar(QWidget):
         find = QHBoxLayout()
         find.setSpacing(4)
         self.search = QLineEdit(placeholderText="Search names", clearButtonEnabled=True)
+        self.search.setToolTip('Finds names holding every word, in any order. '
+                               'Put words in "quotes" to find them side by side.')
         self.search.textChanged.connect(self._filters_changed)
         find.addWidget(self.search, 1)
         self.tag_button = _tool("Tags", "Show only files with these tags", icon="tag",

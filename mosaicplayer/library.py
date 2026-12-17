@@ -8,6 +8,7 @@ Scanning runs on a background thread; nothing here touches Qt.
 from __future__ import annotations
 
 import os
+import re
 import time
 from dataclasses import dataclass
 
@@ -234,13 +235,25 @@ def subfolder_entries(folder: str) -> list[tuple[str, float, float]]:
     return sorted(out, key=lambda t: natural_key(os.path.basename(t[0])))
 
 
+def search_terms(text: str) -> list[str]:
+    """The words of a search, any case; "quoted words" stay one phrase."""
+    return [t.casefold() for quoted, word in re.findall(r'"([^"]*)"?|(\S+)', text)
+            for t in [quoted.strip() if quoted else word] if t]
+
+
+def name_matches(name: str, terms: list[str]) -> bool:
+    """Whether the name holds every term, in any order and any case."""
+    name = name.casefold()
+    return all(t in name for t in terms)
+
+
 def filter_items(items: list[FileItem], kind="all", text="", since: float | None = None):
-    """Items of ``kind`` ("all" or VIDEO/GIF/IMAGE) whose name contains ``text``
-    (any case), modified at or after ``since``."""
-    needle = text.strip().casefold()
+    """Items of ``kind`` ("all" or VIDEO/GIF/IMAGE) whose name holds every word
+    of ``text`` (any order, any case), modified at or after ``since``."""
+    terms = search_terms(text)
     return [i for i in items
             if (kind == "all" or i.kind == kind)
-            and (not needle or needle in i.name.casefold())
+            and name_matches(i.name, terms)
             and (since is None or i.modified >= since)]
 
 

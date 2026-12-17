@@ -115,6 +115,18 @@ def test_filters():
     assert [i.name for i in filter_items(items, since=40.0)] == ["Holiday.mp4", "work.gif"]
 
 
+def test_search_finds_every_word_in_any_order():
+    items = [_item("Beach trip 2024.mp4"), _item("2024_beach-sunset.mp4"),
+             _item("beach.mp4"), _item("Trip home.mp4")]
+    names = lambda text: [i.name for i in filter_items(items, text=text)]
+    assert names("beach 2024") == ["Beach trip 2024.mp4", "2024_beach-sunset.mp4"]
+    assert names("  2024   BEACH ") == ["Beach trip 2024.mp4", "2024_beach-sunset.mp4"]
+    assert names('"beach trip"') == ["Beach trip 2024.mp4"]
+    assert names('"beach trip') == ["Beach trip 2024.mp4"]  # an unclosed quote still counts
+    assert names("beach nowhere") == []
+    assert names('""') == names("") == [i.name for i in items]
+
+
 def test_folders_sort_with_the_files():
     def folder(name, modified):
         return FileItem("/x/" + name, name, "folder", 0, modified, modified)
