@@ -93,6 +93,9 @@ class Canvas(QOpenGLWidget):
         self.hovered: Tile | None = None
         self.dragging_tile: Tile | None = None  # its file is being dragged (the handle)
         self.full_width_bars = False  # Browse mode's preview: the timeline spans the video
+        # Browse mode's preview: the controls stay up, at the bottom centre of the
+        # preview (not of the picture), since only one video plays there.
+        self.sticky_bars = False
         self.never_crop = False  # Browse mode's preview: the whole picture, always
         self.name_tile: Tile | None = None  # the mouse is over this tile's top centre
         self.last_hovered: Tile | None = None  # stays when the mouse leaves the wall
@@ -1489,7 +1492,10 @@ class Canvas(QOpenGLWidget):
                                     full_width=self.full_width_bars, expand=expand)
 
     def _bars_frame(self, tile: Tile, r: QRectF) -> QRectF:
-        """The pill sits over the bottom centre of the picture (not the letterbox)."""
+        """The pill sits over the bottom centre of the picture (not the letterbox);
+        with sticky bars, of the whole tile."""
+        if self.sticky_bars:
+            return r
         vr = self.video_rect(tile)
         picture = r if vr is None else vr.intersected(r)
         return r if picture.isEmpty() else picture
@@ -1530,6 +1536,8 @@ class Canvas(QOpenGLWidget):
         self._sync_overlay_timer()
 
     def hide_bar(self):
+        if self.sticky_bars and self._bar_tile in self.tiles:
+            return  # Browse's preview: always shown
         self._fade_bar(0.0)
 
     def _fade_bar(self, to: float):

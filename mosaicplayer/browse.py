@@ -145,6 +145,7 @@ class PreviewPane(QWidget):
         self.canvas = Canvas(config, self)
         self.canvas.full_width_bars = True  # the timeline spans the whole video
         self.canvas.never_crop = True  # the whole picture, even with cropping on for the wall
+        self.canvas.sticky_bars = True  # its controls stay at the bottom centre
         self.canvas.setMinimumSize(QSize(200, 150))
         self.info_left = QWidget()  # name and facts, ending next to the controls
         self.info_right = QWidget()  # the file's buttons, after the controls
@@ -237,6 +238,8 @@ class PreviewPane(QWidget):
                 # Heard, like a new tile (unless new tiles start muted).
                 c.add_entries([Entry(path, muted=self.config.autoplay_audio == "none")])
             self._apply_loop()
+            if c.tiles:
+                c.show_bar(c.tiles[0])  # and stay up (sticky_bars)
         self._set_buttons()
         self.info_changed.emit()
 

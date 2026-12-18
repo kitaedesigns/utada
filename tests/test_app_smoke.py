@@ -3334,6 +3334,24 @@ def test_browse_preview_never_crops_and_zooms_into_the_whole_pane(app, window, c
     window.set_app_mode(browse.PLAYBACK)
 
 
+def test_browse_preview_controls_stay_at_the_bottom_centre(app, window, clips):
+    from mosaicplayer import browse, hoverbar
+    window.resize(1400, 800)
+    window.set_app_mode(browse.BROWSE)
+    pv = window.preview
+    pv.show_file(str(clips / "c1.mp4"))  # a tall video: its picture is narrower than the pane
+    assert _wait(app, lambda: pv.canvas.tiles and pv.canvas.tiles[0].frames_drawn)
+    c, t = pv.canvas, pv.canvas.tiles[0]
+    bars = c._bars_for(t)
+    assert bars is not None
+    assert abs(bars.bottom.center().x() - c.width() / 2) < 2  # the pane's centre
+    assert abs(bars.bottom.bottom() - (c.height() - hoverbar.INSET)) < 2  # its bottom
+    c.hide_bar()  # the mouse leaves, the idle time passes: they stay
+    pump(app, hoverbar.FADE_S + 0.3)
+    assert c._bars_shown() and c._bar_opacity == 1.0
+    window.set_app_mode(browse.PLAYBACK)
+
+
 def test_a_middle_click_on_a_video_shows_its_name_and_facts(app, window, clips, monkeypatch):
     from PySide6.QtWidgets import QLabel
     from mosaicplayer import browse
