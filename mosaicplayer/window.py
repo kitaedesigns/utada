@@ -12,7 +12,7 @@ from pathlib import Path
 import shiboken6
 from PySide6.QtCore import QByteArray, QEvent, QPoint, QPointF, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QActionGroup, QCursor, QDesktopServices, QKeySequence
-from PySide6.QtWidgets import (QCheckBox, QDialog, QFileDialog, QInputDialog, QLabel,
+from PySide6.QtWidgets import (QCheckBox, QDialog, QFileDialog, QInputDialog, QLabel, QLineEdit,
                                QMainWindow, QMenu, QMessageBox, QPushButton,
                                QVBoxLayout, QWidget)
 
@@ -1785,8 +1785,28 @@ class MainWindow(QMainWindow):
                       "Renaming", lambda results: self._rename_done(path, results, closed))
 
     def _ask_name(self, title: str, label: str, text: str) -> tuple[str, bool]:
-        """(one place, so tests can answer without a dialog)"""
-        return QInputDialog.getText(self, title, label, text=text)
+        """A name box twice the usual width, showing the start of the name (the
+        cursor at the beginning, nothing selected), so a long file name reads
+        from its first word. (One place, so tests can answer without a dialog.)"""
+        dlg = QInputDialog(self)
+        dlg.setInputMode(QInputDialog.TextInput)
+        dlg.setWindowTitle(title)
+        dlg.setLabelText(label)
+        dlg.setTextValue(text)
+        width = 2 * dlg.sizeHint().width()
+        dlg.setMinimumWidth(width)
+        dlg.resize(width, dlg.sizeHint().height())
+        edit = dlg.findChild(QLineEdit)
+
+        def to_start():
+            if edit is not None:
+                edit.deselect()
+                edit.setCursorPosition(0)
+        QTimer.singleShot(0, to_start)  # after Qt selects it all on showing
+        ok = dlg.exec() == QDialog.Accepted
+        name = dlg.textValue()
+        dlg.deleteLater()
+        return name, ok
 
     def _rename_done(self, path, results, closed):
         r = results[0] if results else "cancelled"
