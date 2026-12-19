@@ -4377,9 +4377,12 @@ def test_browse_footer_volume_reaches_the_preview_and_subfolders_show_when_on(ap
     assert "subfolders" not in s.status.text()
 
 
-def test_the_dice_adds_four_random_videos_from_the_library(app, window, talks):
+def test_the_dice_adds_one_to_four_random_videos_from_the_library(app, window, talks,
+                                                                  monkeypatch):
     from mosaicplayer import browse
     c, s, f = window.canvas, window.sidebar, window.footer
+    menus = []
+    monkeypatch.setattr(window, "_show_menu", lambda menu, where: menus.append(menu))
     s.add_root(str(talks))
     s.show_location(str(talks))
     assert _wait(app, lambda: len(s.model.rows) == 10)
@@ -4388,8 +4391,15 @@ def test_the_dice_adds_four_random_videos_from_the_library(app, window, talks):
     assert k["mode"].right() < k["play"].left()  # next to Loop, in the centre group
     window.set_app_mode(browse.BROWSE)
     point = k["dice"].center()
-    _mouse(f, "press", point, Qt.LeftButton, Qt.LeftButton)  # from Browse: back to the wall
+    _mouse(f, "press", point, Qt.LeftButton, Qt.LeftButton)  # a menu: how many
+    assert [a.text() for a in menus[-1].actions()] == [
+        "1 random video", "2 random videos", "3 random videos", "4 random videos"]
+    menus[-1].actions()[1].trigger()  # two, from Browse: back to the wall
     assert window.app_mode == browse.PLAYBACK
+    assert _wait(app, lambda: len(c.tiles) == 2)
+    c.remove_tiles(list(c.tiles))
+    _mouse(f, "press", point, Qt.LeftButton, Qt.LeftButton)
+    menus[-1].actions()[3].trigger()
     assert _wait(app, lambda: len(c.tiles) == 4)
     first = {t.entry.path for t in c.tiles}
     assert first <= {str(talks / n) for n in os.listdir(talks)}

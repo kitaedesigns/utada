@@ -262,7 +262,7 @@ class MainWindow(QMainWindow):
                 "The tags and playlists file was damaged, so a new one was started. "
                 f"The old one was kept as {self.library_db.recovered_from}.", 15000))
         self.footer.mode_clicked.connect(self.cycle_all_end_action)
-        self.footer.dice_clicked.connect(self.feeling_lucky)
+        self.footer.dice_clicked.connect(self.dice_menu)
         self.footer.play_clicked.connect(self.toggle_play_all)
         # Ctrl+K: search files, tags, playlists, folders and commands.
         self.file_index = quickopen.FileIndex(self)
@@ -2746,6 +2746,17 @@ class MainWindow(QMainWindow):
         self._applied_end_action = action
         self.footer.set_end_mode(action)
         self.cfg.save()
+
+    def dice_menu(self):
+        """The footer's dice: how many random videos to add (1 to 4), in a menu
+        that opens above the button."""
+        menu = QMenu(self)
+        for n in range(1, 5):
+            menu.addAction(f"{n} random video{'s' * (n != 1)}",
+                           lambda n=n: self.feeling_lucky(n))
+        r = self.footer.controls()["dice"]
+        at = self.footer.mapToGlobal(r.topLeft().toPoint())
+        self._show_menu(menu, at - QPoint(0, menu.sizeHint().height() + 4))
 
     def feeling_lucky(self, count: int = 4):
         """The footer's dice: ``count`` random videos from the library's list (the

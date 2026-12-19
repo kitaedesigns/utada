@@ -1,8 +1,8 @@
 """The footer strip under the wall (plan 2.14).
 
 Left: the Library button, then the performance readout. Centre, under the
-viewport (the wall, or Browse's preview), not the whole window: the dice (four
-random videos from the library's list onto the wall), the end mode (an icon:
+viewport (the wall, or Browse's preview), not the whole window: the dice (a menu
+of 1 to 4 random videos from the library's list onto the wall), the end mode (an icon:
 Loop / Next / Stop), play/pause, and the volume button, which opens a
 vertical slider above it (``VolumePopup``). Right: Close all, the Tasks button
 while there are tasks, Details, Full screen and, at the far right, the
@@ -43,7 +43,7 @@ TIPS = {  # short; Close all says what it is
     "clear": "",
     "tasks": "Tasks: copying and moving files",
     "notices": "Notifications",
-    "dice": "Feeling lucky: 4 random videos",
+    "dice": "Feeling lucky: 1 to 4 random videos",
 }
 CLEAR_LABEL = "Close all"
 ACTIVE_TIPS = {
