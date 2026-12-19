@@ -2920,7 +2920,7 @@ def test_footer_play_pauses_and_plays_every_tile(app, window, clips):
     play = f.controls()["play"]
     # Library at the left, the bell at the right, play under the wall's middle.
     k = f.controls()
-    order = ["library", "layout", "dice", "mode", "play", "volume", "tags", "clear", "details",
+    order = ["library", "layout", "mode", "play", "volume", "tags", "clear", "details",
              "fullscreen", "notices"]
     assert all(k[a].right() < k[b].left() for a, b in zip(order, order[1:]))
     assert k["library"].left() < 20 and f.width() - k["notices"].right() < 20
@@ -3487,7 +3487,7 @@ def test_bookmarks_flip_per_file_and_keys_follow_the_mouse(app, window, talks, t
     ctl = f.controls()
     # Either side of the centre group, which sits under the preview's middle.
     assert ctl["library"].right() < ctl["context_left"].left()
-    assert ctl["context_left"].right() < ctl["dice"].left()
+    assert ctl["context_left"].right() < ctl["layout"].left()
     assert ctl["volume"].right() < ctl["context_right"].left()
     assert ctl["context_right"].right() < ctl["details"].left()
     window.set_app_mode("playback")
@@ -4378,27 +4378,25 @@ def test_browse_footer_volume_reaches_the_preview_and_subfolders_show_when_on(ap
 
 
 def test_the_dice_adds_one_to_four_random_videos_from_the_library(app, window, talks,
-                                                                  monkeypatch):
-    from mosaicplayer import browse
+                                                                  tmp_path, monkeypatch):
+    from mosaicplayer import browse, sidebar as sidebar_module
     c, s, f = window.canvas, window.sidebar, window.footer
     menus = []
-    monkeypatch.setattr(window, "_show_menu", lambda menu, where: menus.append(menu))
+    monkeypatch.setattr(sidebar_module.Sidebar, "_show_menu",
+                        lambda self, menu, where: menus.append(menu))
     s.add_root(str(talks))
     s.show_location(str(talks))
     assert _wait(app, lambda: len(s.model.rows) == 10)
-    k = f.controls()
-    assert k["library"].right() < k["dice"].left() < k["dice"].right() < k["mode"].left()
-    assert k["mode"].right() < k["play"].left()  # next to Loop, in the centre group
+    assert "dice" not in f.controls()  # not in the dock: at the bottom of each pane
     window.set_app_mode(browse.BROWSE)
-    point = k["dice"].center()
-    _mouse(f, "press", point, Qt.LeftButton, Qt.LeftButton)  # a menu: how many
+    s.dice_button.click()  # a menu: how many
     assert [a.text() for a in menus[-1].actions()] == [
         "1 random video", "2 random videos", "3 random videos", "4 random videos"]
     menus[-1].actions()[1].trigger()  # two, from Browse: back to the wall
     assert window.app_mode == browse.PLAYBACK
     assert _wait(app, lambda: len(c.tiles) == 2)
     c.remove_tiles(list(c.tiles))
-    _mouse(f, "press", point, Qt.LeftButton, Qt.LeftButton)
+    s.dice_button.click()
     menus[-1].actions()[3].trigger()
     assert _wait(app, lambda: len(c.tiles) == 4)
     first = {t.entry.path for t in c.tiles}
@@ -4407,6 +4405,20 @@ def test_the_dice_adds_one_to_four_random_videos_from_the_library(app, window, t
     assert len(picks) == 4 and not set(picks) & first
     assert _wait(app, lambda: len(c.tiles) == 8)
     c.remove_tiles(list(c.tiles))  # (Close all would ask first)
+    # The second pane's dice picks from that pane's folder, not the first's.
+    other = tmp_path / "other"
+    other.mkdir()
+    shutil.copy(talks / "t0.mp4", other / "x0.mp4")
+    shutil.copy(talks / "t1.mp4", other / "x1.mp4")
+    s.set_split(True)
+    s.pane.show_location(str(other))
+    assert _wait(app, lambda: len(s.pane.model.rows) == 2)
+    s.pane.dice_button.click()
+    menus[-1].actions()[3].trigger()  # four asked, two there
+    assert _wait(app, lambda: len(c.tiles) == 2)
+    assert {t.entry.path for t in c.tiles} == {str(other / "x0.mp4"), str(other / "x1.mp4")}
+    c.remove_tiles(list(c.tiles))
+    s.set_split(False)
 
 
 def test_footer_tags_button_shows_and_ticks_the_current_files_tags(app, window, talks):
@@ -4514,8 +4526,7 @@ def test_adding_videos_and_the_dice_are_undoable(app, window, talks, monkeypatch
     window.undo()  # the roll goes; the two from before stay
     assert len(c.tiles) == 2
     assert "Ctrl+Shift+Z" in [s.toString() for s in window.redo_action.shortcuts()]
-    k = window.footer.controls()
-    assert k["layout"].right() < k["dice"].left()
+    assert "dice" not in window.footer.controls()  # it lives in the library now
     menus = []
     monkeypatch.setattr(window, "_show_menu", lambda menu, where: menus.append(menu))
     window.show_layout_menu()
@@ -5397,7 +5408,7 @@ def test_footer_shows_performance_at_the_left(app, window, talks):
     assert "fps" in text and "GPU" in text and "/2" in text and "dropped" in text and "GB" in text
     r = f.controls()["stats"]
     k = f.controls()
-    assert k["library"].right() < r.left() and r.right() < k["dice"].left()  # bottom left
+    assert k["library"].right() < r.left() and r.right() < k["layout"].left()  # bottom left
     assert f._control_at(r.center()) is None  # just a readout
     window.set_app_mode(browse.BROWSE)
     window._update_stats()

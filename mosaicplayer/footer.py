@@ -2,8 +2,7 @@
 
 Left: the Library button, then the performance readout. Centre, under the
 viewport (the wall, or Browse's preview), not the whole window: the layout
-button (the Layout menu), the dice (a menu
-of 1 to 4 random videos from the library's list onto the wall), the end mode (an icon:
+button (the Layout menu), the end mode (an icon:
 Loop / Next / Stop), play/pause, and the volume button, which opens a
 vertical slider above it (``VolumePopup``). Right: the Tags button (a tag
 icon and the current file's tags; a click opens ``tagui.TagPicker``), Close
@@ -46,7 +45,6 @@ TIPS = {  # short; Close all says what it is
     "clear": "",
     "tasks": "Tasks: copying and moving files",
     "notices": "Notifications",
-    "dice": "Feeling lucky: 1 to 4 random videos",
     "tags": "Tags of the current file",
     "layout": "Layout",
 }
@@ -75,7 +73,6 @@ class Footer(QWidget):
     play_clicked = Signal()  # pause every tile, or play them all if all are paused
     tasks_clicked = Signal()  # the Tasks button: the list of file tasks
     notices_clicked = Signal()  # the bell at the far right: the notifications
-    dice_clicked = Signal()  # feeling lucky: random videos from the library onto the wall
     tags_clicked = Signal()  # the current file's tags: the checklist
     layout_clicked = Signal()  # the Layout menu (modes, puzzle sizes, reshuffle)
 
@@ -118,7 +115,7 @@ class Footer(QWidget):
 
     def _centre_left(self) -> float:
         """From play's middle to the layout button's left edge."""
-        return PLAY / 2 + CENTRE_GAP + BTN + 4 + BTN + 4 + BTN
+        return PLAY / 2 + CENTRE_GAP + BTN + 4 + BTN
 
     def _centre_right(self) -> float:
         """From play's middle to the volume button's right edge."""
@@ -176,7 +173,7 @@ class Footer(QWidget):
 
     def controls(self) -> dict[str, QRectF]:
         """name -> rect. Left: "library", then "stats" (the readout, Playback,
-        if it fits). Centre, under the viewport: "layout", "dice", "mode", "play", "volume" (the
+        if it fits). Centre, under the viewport: "layout", "mode", "play", "volume" (the
         button that opens the slider). Right: "tags" (the current file's tags),
         "clear" (the wall only), "tasks"
         (if any), "details", "fullscreen", "notices" (far right). With a context
@@ -210,8 +207,7 @@ class Footer(QWidget):
         mid = max(lo, min(mid, hi)) if lo <= hi else (lo + hi) / 2
         play = QRectF(mid - PLAY / 2, (HEIGHT - PLAY) / 2, PLAY, PLAY)
         out["mode"] = QRectF(play.left() - CENTRE_GAP - BTN, y, BTN, BTN)
-        out["dice"] = QRectF(out["mode"].left() - 4 - BTN, y, BTN, BTN)
-        out["layout"] = QRectF(out["dice"].left() - 4 - BTN, y, BTN, BTN)
+        out["layout"] = QRectF(out["mode"].left() - 4 - BTN, y, BTN, BTN)
         out["play"] = play
         out["volume"] = QRectF(play.right() + CENTRE_GAP, y, BTN, BTN)
         if self.context is not None:
@@ -350,7 +346,7 @@ class Footer(QWidget):
         p.setFont(self._font())
         c = self.controls()
         self._paint_play(p, c["play"])
-        for name in ("library", "layout", "dice", "mode", "volume", "tags", "clear", "fullscreen", "details", "tasks",
+        for name in ("library", "layout", "mode", "volume", "tags", "clear", "fullscreen", "details", "tasks",
                      "notices"):
             if name not in c:
                 continue
@@ -369,7 +365,6 @@ class Footer(QWidget):
             mode = self.end_mode if self.end_mode in hoverbar.MODES else hoverbar.LOOP
         hoverbar._icon(p, mode, c["mode"])
         _library_icon(p, c["library"])
-        _dice_icon(p, c["dice"])
         from . import theme
         r = c["layout"]
         theme.draw_icon(p, "grid", QRectF(r.center().x() - 8, r.center().y() - 8, 16, 16),
@@ -470,8 +465,6 @@ class Footer(QWidget):
             self.tasks_clicked.emit()
         elif name == "notices":
             self.notices_clicked.emit()
-        elif name == "dice":
-            self.dice_clicked.emit()
         elif name == "tags":
             self.tags_clicked.emit()
         elif name == "layout":
@@ -611,21 +604,6 @@ def _library_icon(p: QPainter, box: QRectF, right=False):
     p.drawRoundedRect(QRectF(x - 7, y - 5.5, 14, 11), 2, 2)
     bar = x + 2.5 if right else x - 2.5
     p.drawLine(QPointF(bar, y - 5.5), QPointF(bar, y + 5.5))
-
-
-def _dice_icon(p: QPainter, box: QRectF):
-    """A die showing four (the four videos it picks)."""
-    p.save()
-    c = box.center()
-    p.setPen(QPen(hoverbar.TEXT, 1.4))
-    p.setBrush(Qt.NoBrush)
-    p.drawRoundedRect(QRectF(c.x() - 7, c.y() - 7, 14, 14), 3, 3)
-    p.setPen(Qt.NoPen)
-    p.setBrush(hoverbar.TEXT)
-    for dx in (-3.2, 3.2):
-        for dy in (-3.2, 3.2):
-            p.drawEllipse(QPointF(c.x() + dx, c.y() + dy), 1.4, 1.4)
-    p.restore()
 
 
 def _tasks_icon(p: QPainter, r: QRectF, value: float | None):

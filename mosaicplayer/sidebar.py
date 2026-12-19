@@ -1655,6 +1655,7 @@ class Sidebar(QWidget):
     wall_action = Signal(str, str)  # saved walls: (open | save | update | rename | delete, path)
     favorite_requested = Signal(list, bool)  # paths, on (the Favorite tag)
     cut_requested = Signal(str)  # open in LosslessCut
+    lucky_requested = Signal(list, int)  # the dice: this pane's videos, how many to add
     other_folder_requested = Signal(list, bool)  # paths, copy: to a folder picked now
     send_requested = Signal(list, int, bool)  # paths, destination index, copy (plan 2.11)
     move_to_folder_requested = Signal(list, str, bool)  # files dropped on a folder
@@ -1667,7 +1668,7 @@ class Sidebar(QWidget):
     FORWARDED = ("add_requested", "play_folder_requested", "remove_from_wall_requested",
                  "delete_requested", "rename_requested", "send_requested",
                  "move_to_folder_requested", "favorite_requested", "cut_requested",
-                 "other_folder_requested",
+                 "other_folder_requested", "lucky_requested",
                  "manage_destinations_requested", "destination_toggled", "current_changed")
 
     def __init__(self, config: Config, parent=None, service: ThumbService | None = None,
@@ -1999,12 +2000,16 @@ class Sidebar(QWidget):
         self.play_button = _tool("Play folder in a tile", "Play folder in a tile",
                                  icon="playlist")
         self.play_button.clicked.connect(self.play_folder)
+        self.dice_button = _tool("Feeling lucky", "Feeling lucky: add 1 to 4 random videos "
+                                 "from here to the wall", icon="dice")
+        self.dice_button.clicked.connect(self.dice_menu)
         # The bottom row: how many files, what to do with them, thumbnail size.
         self.status = QLabel()
         self.status.setStyleSheet(f"color: {theme.MUTED};")
         self.status.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         actions.setSpacing(2)
         actions.addWidget(self.status, 1)
+        actions.addWidget(self.dice_button)
         actions.addWidget(self.add_all_button)
         actions.addWidget(self.play_button)
         actions.addWidget(self.size_slider)
@@ -3044,6 +3049,20 @@ class Sidebar(QWidget):
     def add_all(self):
         if self.model.rows:
             self.add_requested.emit(self.shown_paths())
+
+    def dice_menu(self):
+        """The dice at the bottom of this pane: how many random videos (1 to 4)
+        from this pane's list to add to the wall, in a menu above the button."""
+        menu = QMenu(self)
+        for n in range(1, 5):
+            menu.addAction(f"{n} random video{'s' * (n != 1)}", lambda n=n: self.feeling_lucky(n))
+        b = self.dice_button
+        self._show_menu(menu, b.mapToGlobal(QPoint(0, -menu.sizeHint().height() - 4)))
+
+    def feeling_lucky(self, count: int):
+        """Ask the window for ``count`` random videos from this pane's list (the
+        folder, playlist or tag shown, as filtered)."""
+        self.lucky_requested.emit([i.path for i in self.model.rows if i.kind == VIDEO], count)
 
     def play_folder(self):
         if self.model.rows:

@@ -136,6 +136,7 @@ class MainWindow(QMainWindow):
         self.sidebar = Sidebar(config, self, service=service)
         self.sidebar.setMinimumWidth(180)
         self.sidebar.add_requested.connect(self._add_from_preview)
+        self.sidebar.lucky_requested.connect(lambda paths, n: self.feeling_lucky(n, paths))
         self.sidebar.play_folder_requested.connect(self.play_queue)
         self.sidebar.remove_from_wall_requested.connect(self._remove_path_from_wall)
         self.sidebar.delete_requested.connect(self.delete_files)
@@ -267,7 +268,6 @@ class MainWindow(QMainWindow):
                 "The tags and playlists file was damaged, so a new one was started. "
                 f"The old one was kept as {self.library_db.recovered_from}.", 15000))
         self.footer.mode_clicked.connect(self.cycle_all_end_action)
-        self.footer.dice_clicked.connect(self.dice_menu)
         self.footer.layout_clicked.connect(self.show_layout_menu)
         self._sync_layout_button()
         self.footer.play_clicked.connect(self.toggle_play_all)
@@ -2964,24 +2964,15 @@ class MainWindow(QMainWindow):
         self.footer.set_end_mode(action)
         self.cfg.save()
 
-    def dice_menu(self):
-        """The footer's dice: how many random videos to add (1 to 4), in a menu
-        that opens above the button."""
-        menu = QMenu(self)
-        for n in range(1, 5):
-            menu.addAction(f"{n} random video{'s' * (n != 1)}",
-                           lambda n=n: self.feeling_lucky(n))
-        r = self.footer.controls()["dice"]
-        at = self.footer.mapToGlobal(r.topLeft().toPoint())
-        self._show_menu(menu, at - QPoint(0, menu.sizeHint().height() + 4))
-
-    def feeling_lucky(self, count: int = 4):
-        """The footer's dice: ``count`` random videos from the library's list (the
-        folder, playlist or tag shown, as filtered; not ones already on the wall)
-        are added to the wall. From Browse, it goes back to the wall first."""
+    def feeling_lucky(self, count: int = 4, paths=None):
+        """The library's dice (at the bottom of each pane): ``count`` random videos
+        from ``paths`` (that pane's list, as filtered; by default the first
+        pane's), not ones already on the wall, are added to the wall. From
+        Browse, it goes back to the wall first."""
         shown = {os.path.normcase(t.entry.path) for t in self.canvas.tiles}
-        videos = [i.path for i in self.sidebar.model.rows
-                  if i.kind == VIDEO and os.path.normcase(i.path) not in shown]
+        if paths is None:
+            paths = [i.path for i in self.sidebar.model.rows if i.kind == VIDEO]
+        videos = [p for p in paths if os.path.normcase(p) not in shown]
         if not videos:
             self.toast("No videos to pick from: open a folder in the library first.")
             return []

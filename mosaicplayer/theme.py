@@ -559,6 +559,13 @@ def draw_icon(p: QPainter, name: str, box: QRectF, color: QColor) -> None:
         d = -1 if name == "chevron-up" else 1
         p.drawPolyline([QPointF(3.5, 8 - 2.5 * d), QPointF(8, 8 + 2.5 * d),
                         QPointF(12.5, 8 - 2.5 * d)])
+    elif name == "dice":  # a die showing four (lucky: random videos)
+        p.drawRoundedRect(QRectF(2, 2, 12, 12), 2.5, 2.5)
+        p.setPen(Qt.NoPen)
+        p.setBrush(color)
+        for x in (5.4, 10.6):
+            for y in (5.4, 10.6):
+                p.drawEllipse(QPointF(x, y), 1.1, 1.1)
     elif name == "dots":
         p.setBrush(color)
         for x in (3.5, 8, 12.5):
