@@ -4,9 +4,10 @@ Left: the Library button, then the performance readout. Centre, under the
 viewport (the wall, or Browse's preview), not the whole window: the dice (a menu
 of 1 to 4 random videos from the library's list onto the wall), the end mode (an icon:
 Loop / Next / Stop), play/pause, and the volume button, which opens a
-vertical slider above it (``VolumePopup``). Right: Close all, the Tasks button
-while there are tasks, Details, Full screen and, at the far right, the
-notifications bell.
+vertical slider above it (``VolumePopup``). Right: the Tags button (a tag
+icon and the current file's tags; a click opens ``tagui.TagPicker``), Close
+all, the Tasks button while there are tasks, Details, Full screen and, at the
+far right, the notifications bell.
 
 It follows the mode: in Browse, the window gives it the preview's info, in two
 parts (``set_context``): the name and facts between the Library button and the
@@ -30,6 +31,7 @@ BTN = 28.0
 PLAY = 32.0  # the round play/pause button in the middle
 CENTRE_GAP = 10.0  # between mode, play and volume
 GROUP_GAP = 22.0  # between the groups
+TAGS_W = 170.0  # the Tags button: a tag icon and the current file's tags
 BACKGROUND = QColor(20, 20, 23)  # theme.PANEL
 EDGE = QColor(255, 255, 255, 20)
 ACTIVE = QColor(76, 141, 255, 70)  # the accent, as a soft tint behind an active toggle
@@ -44,6 +46,7 @@ TIPS = {  # short; Close all says what it is
     "tasks": "Tasks: copying and moving files",
     "notices": "Notifications",
     "dice": "Feeling lucky: 1 to 4 random videos",
+    "tags": "Tags of the current file",
 }
 CLEAR_LABEL = "Close all"
 ACTIVE_TIPS = {
@@ -71,6 +74,7 @@ class Footer(QWidget):
     tasks_clicked = Signal()  # the Tasks button: the list of file tasks
     notices_clicked = Signal()  # the bell at the far right: the notifications
     dice_clicked = Signal()  # feeling lucky: random videos from the library onto the wall
+    tags_clicked = Signal()  # the current file's tags: the checklist
 
     def __init__(self, master: MasterAudio, parent=None):
         super().__init__(parent)
@@ -88,6 +92,7 @@ class Footer(QWidget):
         # fraction (0-1), or -1 when they have all finished.
         self.tasks: float | None = None
         self.notices = 0  # notifications in the bell's list (its badge)
+        self.tag_names: list[str] | None = None  # the current file's tags; None: no file
         # The viewport's left and right edges in this widget's coordinates (the
         # window keeps them up to date); None: the whole width.
         self.span: tuple[float, float] | None = None
@@ -120,7 +125,7 @@ class Footer(QWidget):
 
     def _right_width(self) -> float:
         """Close all (on the wall), Tasks (if any), Details, Full screen, the bell."""
-        w = 3 * BTN + 2 * 4 + 8
+        w = 3 * BTN + 2 * 4 + 8 + TAGS_W + 8
         if self.context is None:
             w += self._clear_width() + 8
         if self.tasks is not None:
@@ -168,7 +173,8 @@ class Footer(QWidget):
     def controls(self) -> dict[str, QRectF]:
         """name -> rect. Left: "library", then "stats" (the readout, Playback,
         if it fits). Centre, under the viewport: "dice", "mode", "play", "volume" (the
-        button that opens the slider). Right: "clear" (the wall only), "tasks"
+        button that opens the slider). Right: "tags" (the current file's tags),
+        "clear" (the wall only), "tasks"
         (if any), "details", "fullscreen", "notices" (far right). With a context
         (Browse): "context_left" / "context_right" fill the room either side of
         the centre."""
@@ -188,6 +194,8 @@ class Footer(QWidget):
         if self.context is None:
             x -= 8 + self._clear_width()
             out["clear"] = QRectF(x, y, self._clear_width(), BTN)
+        x -= 8 + TAGS_W
+        out["tags"] = QRectF(x, y, TAGS_W, BTN)
         right_start = x
         # The centre group: play under the middle of the viewport, as far as the
         # other groups let it.
@@ -256,6 +264,18 @@ class Footer(QWidget):
             self.end_mode = mode
             self.update()
 
+    def set_tags(self, names: list[str] | None):
+        """The current file's tags (None: there is no current file)."""
+        names = list(names) if names is not None else None
+        if names != self.tag_names:
+            self.tag_names = names
+            self.update()
+
+    def tags_text(self) -> str:
+        if self.tag_names is None:
+            return "Tags"
+        return ", ".join(self.tag_names) if self.tag_names else "No tags"
+
     def set_browse_loop(self, on: bool):
         if on != self.browse_loop:
             self.browse_loop = on
@@ -300,6 +320,8 @@ class Footer(QWidget):
     def tip(self, name: str) -> str:
         if name == "volume":
             return f"Volume {self.level_text()}"
+        if name == "tags" and self.tag_names:
+            return "Tags: " + ", ".join(self.tag_names)
         if self.context is not None and name in BROWSE_TIPS:
             return BROWSE_TIPS[name][self._is_active(name)]
         if name == "mode":
@@ -321,7 +343,7 @@ class Footer(QWidget):
         p.setFont(self._font())
         c = self.controls()
         self._paint_play(p, c["play"])
-        for name in ("library", "dice", "mode", "volume", "clear", "fullscreen", "details", "tasks",
+        for name in ("library", "dice", "mode", "volume", "tags", "clear", "fullscreen", "details", "tasks",
                      "notices"):
             if name not in c:
                 continue
@@ -333,6 +355,7 @@ class Footer(QWidget):
                 p.drawRoundedRect(c[name], 6, 6)
         if "clear" in c:
             self._paint_clear(p, c["clear"])
+        self._paint_tags(p, c["tags"])
         if self.context is not None:
             mode = hoverbar.LOOP
         else:
@@ -351,6 +374,19 @@ class Footer(QWidget):
             p.setPen(hoverbar.MUTED)
             p.drawText(c["stats"], Qt.AlignVCenter | Qt.AlignLeft, self.stats)
         p.end()
+
+    def _paint_tags(self, p: QPainter, r: QRectF):
+        """A tag icon, then the current file's tags (muted when there are none)."""
+        from . import theme
+        some = bool(self.tag_names)
+        color = hoverbar.TEXT if some else hoverbar.MUTED
+        theme.draw_icon(p, "tag", QRectF(r.left() + 6, r.center().y() - 8, 16, 16), color)
+        text_box = r.adjusted(28, 0, -6, 0)
+        p.setPen(color)
+        p.setFont(self._font())
+        p.drawText(text_box, Qt.AlignVCenter | Qt.AlignLeft,
+                   QFontMetricsF(self._font()).elidedText(self.tags_text(), Qt.ElideRight,
+                                                          text_box.width()))
 
     def _paint_clear(self, p: QPainter, r: QRectF):
         """Close all (Mosaic Wall only)."""
@@ -425,6 +461,8 @@ class Footer(QWidget):
             self.notices_clicked.emit()
         elif name == "dice":
             self.dice_clicked.emit()
+        elif name == "tags":
+            self.tags_clicked.emit()
 
     def mouseMoveEvent(self, event):
         hot = self._control_at(event.position())

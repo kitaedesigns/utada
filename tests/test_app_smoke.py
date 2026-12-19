@@ -4409,6 +4409,42 @@ def test_the_dice_adds_one_to_four_random_videos_from_the_library(app, window, t
     c.remove_tiles(list(c.tiles))  # (Close all would ask first)
 
 
+def test_footer_tags_button_shows_and_ticks_the_current_files_tags(app, window, talks):
+    from PySide6.QtCore import Qt as _Qt
+    from mosaicplayer import tagui
+    c, f, db = window.canvas, window.footer, window.library_db
+    path = str(talks / "t0.mp4")
+    db.edit_tags([str(talks / "t1.mp4")], add=["panel"])  # a tag in the library
+    window.load([path])
+    assert _wait(app, lambda: c.tiles and c.tiles[0].frames_drawn)
+    window._make_current(("tile", c.tiles[0]))
+    assert f.tag_names == [] and f.tags_text() == "No tags"
+    k = f.controls()
+    assert k["volume"].right() < k["tags"].left() < k["tags"].right() < k["clear"].left()
+    window.tagging.add_tags([path], ["keynote"])
+    assert f.tag_names == ["keynote"]  # follows the change
+    # The checklist (not shown): every tag, the file's own ticked first.
+    picker = tagui.TagPicker(window.tagging, window._tag_paths())
+    rows = {picker.list.item(i).text(): picker.list.item(i) for i in range(picker.list.count())}
+    assert picker.list.item(0).text() == "keynote"
+    assert rows["keynote"].checkState() == _Qt.Checked
+    assert rows["panel"].checkState() == _Qt.Unchecked
+    rows["panel"].setCheckState(_Qt.Checked)  # a tick applies at once
+    assert sorted(f.tag_names) == ["keynote", "panel"]
+    rows["keynote"].setCheckState(_Qt.Unchecked)
+    assert f.tag_names == ["panel"]
+    picker.entry.setText("brand new")
+    picker.add_from_entry()  # a new tag, made and ticked
+    assert sorted(f.tag_names) == ["brand new", "panel"]
+    window.undo()  # each tick was one step
+    assert f.tag_names == ["panel"]
+    picker.deleteLater()
+    window._details_from = ("none", None)
+    window._sync_tag_button()
+    assert f.tag_names is None and f.tags_text() == "Tags"
+    c.remove_tiles(list(c.tiles))
+
+
 def test_browse_wheel_over_the_black_steps_files(app, window, talks):
     from mosaicplayer import browse
     s, pv = window.sidebar, window.preview

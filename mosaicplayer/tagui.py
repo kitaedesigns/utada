@@ -13,7 +13,7 @@ import os
 from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QPixmap
 from PySide6.QtWidgets import (QColorDialog, QCompleter, QDialog, QDialogButtonBox,
-                               QFileDialog, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
+                               QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
                                QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton,
                                QVBoxLayout, QWidget)
 
@@ -434,6 +434,118 @@ class TagDialog(QDialog):
         if self.entry.text().strip():  # typed but not added yet: add it
             self.add_from_entry()
         super().accept()
+
+
+class TagPicker(QFrame):
+    """The footer's Tags button: the current file's tags as a checklist of every
+    tag, in a popup above the button. A tick takes effect at once (one undo step
+    each); a half tick means some of the files have it (a click ticks it for
+    all). Typing filters the list; Enter ticks the tag typed, making it if new."""
+
+    WIDTH, HEIGHT = 260, 320
+
+    def __init__(self, tagging: "Tagging", paths: list[str], parent=None):
+        super().__init__(parent, Qt.Popup)
+        self.setObjectName("tagpicker")
+        self.setStyleSheet("#tagpicker { border: 1px solid rgba(255,255,255,0.12); "
+                           "border-radius: 8px; }")
+        self.tagging, self.db, self.paths = tagging, tagging.db, paths
+        col = QVBoxLayout(self)
+        col.setContentsMargins(8, 8, 8, 8)
+        col.setSpacing(6)
+        n = len(paths)
+        title = QLabel(f"Tags of “{os.path.basename(paths[0])}”" if n == 1
+                       else f"Tags of {_plural(n, 'file')}")
+        title.setStyleSheet("color: #aeaeb2;")
+        col.addWidget(title)
+        self.entry = QLineEdit(placeholderText="Find or add a tag")
+        self.entry.textChanged.connect(self._filter)
+        self.entry.returnPressed.connect(self.add_from_entry)
+        col.addWidget(self.entry)
+        self.list = QListWidget()
+        self._pressed = None
+        self.list.itemPressed.connect(lambda item: setattr(
+            self, "_pressed", (item, item.checkState())))
+        self.list.itemClicked.connect(self._clicked)
+        self.list.itemChanged.connect(self._changed)
+        col.addWidget(self.list, 1)
+        self._building = False
+        self.fill()
+        self.resize(self.WIDTH, self.HEIGHT)
+
+    def fill(self):
+        """List every tag: the files' own first (ticked or half-ticked)."""
+        self._building = True
+        self.list.clear()
+        n = len(self.paths)
+        tags = self.db.tags()
+        colors = {librarydb.tag_key(t.name): t.color for t in tags}
+        have = self.db.tags_for(self.paths)
+        counts: dict[str, list] = {}
+        for p in self.paths:
+            for name in have.get(path_key(p), []):
+                counts.setdefault(librarydb.tag_key(name), [name, 0])[1] += 1
+        self.state: dict[str, Qt.CheckState] = {}
+        for key, (name, count) in sorted(counts.items(),
+                                         key=lambda kv: librarydb.tag_order(kv[1][0])):
+            state = Qt.Checked if count == n else Qt.PartiallyChecked
+            self._add_row(name, state, colors.get(key))
+        for name in sorted((t.name for t in tags), key=librarydb.tag_order):
+            if librarydb.tag_key(name) not in self.state:
+                self._add_row(name, Qt.Unchecked, colors.get(librarydb.tag_key(name)))
+        self._filter(self.entry.text())
+        self._building = False
+
+    def _add_row(self, name, state, color=None):
+        item = QListWidgetItem(swatch(color), name)
+        item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+        item.setCheckState(state)
+        self.state[librarydb.tag_key(name)] = state
+        self.list.addItem(item)
+
+    def _filter(self, text: str):
+        needle = text.strip().casefold()
+        for i in range(self.list.count()):
+            item = self.list.item(i)
+            item.setHidden(bool(needle) and needle not in item.text().casefold())
+
+    def _clicked(self, item):
+        """A click on the name ticks it too (a click on the box already does)."""
+        pressed, self._pressed = self._pressed, None
+        if pressed is not None and pressed[0] is item and item.checkState() == pressed[1]:
+            item.setCheckState(Qt.Unchecked if item.checkState() == Qt.Checked else Qt.Checked)
+
+    def _changed(self, item):
+        if self._building:
+            return
+        key, state = librarydb.tag_key(item.text()), item.checkState()
+        before = self.state.get(key, Qt.Unchecked)
+        if state == Qt.PartiallyChecked:  # (Qt's cycle): a half tick goes to a full one
+            self._building = True
+            item.setCheckState(Qt.Checked)
+            self._building = False
+            state = Qt.Checked
+        if state == before:
+            return
+        self.state[key] = state
+        if state == Qt.Checked:
+            self.tagging.add_tags(self.paths, [item.text()])
+        else:
+            self.tagging.remove_tag(self.paths, item.text())
+
+    def add_from_entry(self):
+        name = librarydb.clean_tag(self.entry.text())
+        self.entry.clear()
+        if not name:
+            return
+        key = librarydb.tag_key(name)
+        for i in range(self.list.count()):
+            item = self.list.item(i)
+            if librarydb.tag_key(item.text()) == key:
+                item.setCheckState(Qt.Checked)
+                return
+        self.tagging.add_tags(self.paths, [name])  # a new tag: made and ticked
+        self.fill()
 
 
 class PlaylistPicker(QDialog):

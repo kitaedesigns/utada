@@ -254,6 +254,11 @@ class MainWindow(QMainWindow):
         self.preview.info_changed.connect(lambda: (self.footer._place_context(),
                                                    self.footer.update()))
         self.tagging = tagui.Tagging(self.library_db, self.history, self, toast=self.toast)
+        # The footer's Tags button: the current file's tags, and their checklist.
+        self.tagging.changed.connect(self._sync_tag_button)
+        self.footer.tags_clicked.connect(self.show_tag_picker)
+        self.canvas.tiles_changed.connect(self._sync_tag_button)
+        self._tag_picker = None
         self.tagging.play_requested.connect(self.play_queue)
         self.tagging.open_requested.connect(self.load)
         self.sidebar.set_tagging(self.tagging)
@@ -2258,6 +2263,7 @@ class MainWindow(QMainWindow):
             self._sync_play_button()
             c.setFocus()
         self.cfg.app_mode = mode
+        self._sync_tag_button()
         self._save_audio.start()
         self._sync_mode_controls()
         self._sync_library()
@@ -2275,6 +2281,7 @@ class MainWindow(QMainWindow):
             return
         if item is None or item.missing or item.kind == "folder":
             self.preview.show_file("")
+            self._sync_tag_button()
             return
         from .library import format_duration, format_size
         facts = []
@@ -2287,6 +2294,7 @@ class MainWindow(QMainWindow):
         if tags:
             facts.append("  ".join(f"#{t}" for t in tags))
         self.preview.show_file(item.path, "  •  ".join(facts))  # one row, in the footer
+        self._sync_tag_button()
 
     def toggle_library(self, *_):
         if self.app_mode == browse.BROWSE:
@@ -2425,6 +2433,58 @@ class MainWindow(QMainWindow):
     def _make_current(self, source: tuple):
         self._details_from = source
         self._refresh_details()
+        self._sync_tag_button()
+
+    def _tag_paths(self) -> list[str]:
+        """The files the footer's Tags button is about: Browse's preview; on the
+        wall the hovered (else last viewed) tile, or its selection; else the
+        library's current file."""
+        if self.app_mode == browse.BROWSE:
+            return [self.preview.path] if self.preview.path else []
+        kind, obj = self._details_from
+        if kind == "tile":
+            tile = self.canvas.hovered or (obj if obj in self.canvas.tiles else None)
+            if tile is None:
+                return []
+            group = list(self.canvas.selected) if tile in self.canvas.selected else [tile]
+            return [t.entry.path for t in group if "://" not in t.entry.path]
+        current = self.details_current()
+        return [current.path] if current is not None else []
+
+    def _sync_tag_button(self):
+        """The Tags button shows the current file's tags (for several files, the
+        ones they all have)."""
+        if not hasattr(self, "footer") or not hasattr(self, "library_db"):
+            return
+        paths = self._tag_paths()
+        if not paths:
+            self.footer.set_tags(None)
+            return
+        have = self.library_db.tags_for(paths)
+        lists = [have.get(librarydb.path_key(p), []) for p in paths]
+        common = {librarydb.tag_key(n) for n in lists[0]}
+        for names in lists[1:]:
+            common &= {librarydb.tag_key(n) for n in names}
+        self.footer.set_tags(sorted((n for n in lists[0] if librarydb.tag_key(n) in common),
+                                    key=librarydb.tag_order))
+
+    def show_tag_picker(self):
+        """The Tags button: every tag as a checklist for the current file, above
+        the button (ticks apply at once)."""
+        paths = self._tag_paths()
+        if not paths:
+            self.toast("Hover a tile or pick a file in the library to tag it.", 3000)
+            return
+        if self._tag_picker is not None:
+            self._tag_picker.close()
+        picker = self._tag_picker = tagui.TagPicker(self.tagging, paths, self)
+        picker.setAttribute(Qt.WA_DeleteOnClose)
+        picker.destroyed.connect(lambda *_: setattr(self, "_tag_picker", None))
+        r = self.footer.controls()["tags"]
+        at = self.footer.mapToGlobal(r.topLeft().toPoint())
+        picker.move(at.x(), at.y() - picker.height() - 6)
+        picker.show()
+        picker.entry.setFocus()
 
     def _on_hover_changed(self):
         tile = self.canvas.hovered
@@ -2432,6 +2492,7 @@ class MainWindow(QMainWindow):
             self._make_current(("tile", tile))
         elif self._details_from[0] == "tile":
             self._refresh_details()  # the same tile, now "last viewed"
+            self._sync_tag_button()
 
     def _on_library_current(self, item):
         if item is not None and not item.missing and item.kind != "folder":
