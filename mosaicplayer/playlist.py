@@ -15,6 +15,7 @@ Fields MosaicPlayer doesn't use are kept and written back unchanged.
 
 from __future__ import annotations
 
+import functools
 import itertools
 import json
 import os
@@ -151,8 +152,10 @@ def local_path(item: str) -> str:
     return path
 
 
+@functools.lru_cache(maxsize=1 << 17)
 def natural_key(text: str):
-    """Sort key that puts "clip 2" before "clip 10"."""
+    """Sort key that puts "clip 2" before "clip 10". Remembered: a big folder is
+    sorted again on every filter change, and the names don't change."""
     return tuple(int(part) if i % 2 else part.casefold()
                  for i, part in enumerate(re.split(r"(\d+)", text)))
 

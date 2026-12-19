@@ -52,6 +52,8 @@ PREFETCH_BATCH = 8  # and how many at a time
 # folder listed with its subfolders can hold thousands, and making every one's
 # thumbnail kept the disk and CPU busy for a long time (while videos played).
 PREFETCH_AHEAD = 300
+SEARCH_WAIT_ITEMS = 2000  # above this many files, a search waits for a pause in typing
+SEARCH_WAIT_MS = 180
 RELIST_MS, RELIST_DEEP_MS = 300, 3000  # after a change notice; with subfolders, longer
 HISTORY = 50  # folders the mouse's Back button can go back through
 WATCH_LIMIT = 200  # folders watched for changes at once (subfolder mode)
@@ -106,6 +108,7 @@ class FileListModel(QAbstractTableModel):
         self.items: list[FileItem] = []  # everything listed
         self.rows: list[FileItem] = []  # shown: filtered and sorted
         self.keys: dict[str, str] = {}  # path -> cache key
+        self._by_key: dict[str, list[FileItem]] = {}  # cache key -> listed items
         self._row_of: dict[str, int] = {}  # key -> row
         self._pixmaps: OrderedDict[str, QPixmap] = OrderedDict()
         self._prefetched: set[str] = set()  # thumbnails asked for ahead of time
@@ -146,6 +149,9 @@ class FileListModel(QAbstractTableModel):
         self.items = items
         self.hover = None
         self.keys = {i.path: file_key(i.path, i.modified, i.size) for i in items}
+        self._by_key: dict[str, list[FileItem]] = {}  # key -> its items (details arrive by key)
+        for i in items:
+            self._by_key.setdefault(self.keys[i.path], []).append(i)
         for f in self.folders:  # (they may have come first)
             self.keys[f.path] = "dir:" + _key(f.path)
         known = self.service.cache.lookup_many(list(self.keys.values()))
@@ -284,13 +290,12 @@ class FileListModel(QAbstractTableModel):
         self._asked_info.discard(key)
         duration, width, height = info
         changed = False
-        for item in self.items:
-            if self.keys.get(item.path) == key:
-                if width is None:
-                    self._no_info.add(key)  # unreadable: stop waiting for it
-                else:
-                    item.duration, item.width, item.height = duration, width, height
-                changed = True
+        for item in self._by_key.get(key, ()):  # (not a pass over every file per answer)
+            if width is None:
+                self._no_info.add(key)  # unreadable: stop waiting for it
+            else:
+                item.duration, item.width, item.height = duration, width, height
+            changed = True
         if not changed:
             return
         self._changed(key)
@@ -1750,7 +1755,10 @@ class Sidebar(QWidget):
         self.search.setToolTip('Finds names holding every word, in any order, in this '
                                'folder and its subfolders. Put words in "quotes" to find '
                                'them side by side.')
-        self.search.textChanged.connect(self._filters_changed)
+        # A big list filters once you pause, not on every key (small ones at once).
+        self._search_wait = QTimer(self, singleShot=True, interval=SEARCH_WAIT_MS)
+        self._search_wait.timeout.connect(self._filters_changed)
+        self.search.textChanged.connect(self._search_typed)
         find.addWidget(self.search, 1)
         self.tag_button = _tool("Tags", "Show only files with these tags", icon="tag",
                                 beside=True)
@@ -2157,6 +2165,13 @@ class Sidebar(QWidget):
     def set_thumb_size(self, px: int):
         self.cfg.library_thumb = px
         self._changed()
+
+    def _search_typed(self, _text=""):
+        if len(self.model.items) > SEARCH_WAIT_ITEMS:
+            self._search_wait.start()
+        else:
+            self._search_wait.stop()
+            self._filters_changed()
 
     def _filters_changed(self, _text=""):
         self._configure_model()
