@@ -4425,6 +4425,89 @@ def test_browse_wheel_over_the_black_steps_files(app, window, talks):
     window.set_app_mode(browse.PLAYBACK)
 
 
+def test_rename_from_the_library_follows_tiles_tags_and_undoes(app, window, talks,
+                                                                monkeypatch):
+    c, s = window.canvas, window.sidebar
+    s.add_root(str(talks))
+    s.show_location(str(talks))
+    assert _wait(app, lambda: len(s.model.rows) == 10)
+    path = str(talks / "t3.mp4")
+    window.load([path])
+    assert _wait(app, lambda: c.tiles and c.tiles[0].frames_drawn)
+    window.library_db.edit_tags([path], add=["keynote"])
+    # The menu offers it for one file.
+    menus = []
+    monkeypatch.setattr(type(s), "_show_menu", lambda self, menu, where: menus.append(menu))
+    item = s.model.rows[s.model.row_of_path(path)]
+    s._full_file_menu([item], QPoint(0, 0))
+    rename = next(a for a in menus[-1].actions() if a.text().startswith("Rename"))
+    assert rename.isEnabled()
+    monkeypatch.setattr(window, "_ask_name", lambda *a: ("opening talk", True))
+    rename.trigger()
+    new = str(talks / "opening talk.mp4")
+    assert _wait(app, lambda: os.path.exists(new) and not os.path.exists(path))
+    assert _wait(app, lambda: window._job is None)
+    assert _wait(app, lambda: c.tiles and c.tiles[0].entry.path == new)  # the tile follows
+    assert "keynote" in window.library_db.tags_for([new]).get(
+        os.path.normcase(os.path.abspath(new)), [])
+    assert _wait(app, lambda: any(i.path == new for i in s.model.rows))
+    assert _wait(app, lambda: s.selected_paths() == [new])  # selected after the relist
+    # A name that is taken is refused, and nothing changes.
+    monkeypatch.setattr(window, "_ask_name", lambda *a: ("t4", True))
+    window.rename_file(new)
+    assert os.path.exists(new) and window._job is None
+    window.undo()
+    assert _wait(app, lambda: os.path.exists(path) and not os.path.exists(new))
+    assert _wait(app, lambda: window._job is None and c.tiles
+                 and c.tiles[0].entry.path == path)
+    c.remove_tiles(list(c.tiles))
+
+
+def test_dragging_files_over_places_opens_folders_and_drops_move(app, window, talks):
+    from PySide6.QtCore import QMimeData, QUrl
+    from PySide6.QtGui import QDragMoveEvent, QDropEvent
+    from mosaicplayer import sidebar as sidebar_module
+    s = window.sidebar
+    (talks / "Inner" / "Deeper").mkdir(parents=True)
+    s.add_root(str(talks))
+    tree = s.tree
+
+    def find(parent, path):
+        for k in range(parent.childCount()):
+            child = parent.child(k)
+            if os.path.normcase(child.data(0, sidebar_module.ROLE_PATH) or "") == \
+                    os.path.normcase(path):
+                return child
+            found = find(child, path)
+            if found is not None:
+                return found
+        return None
+    top = find(tree.invisibleRootItem(), str(talks))
+    assert top is not None
+    top.setExpanded(True)  # its subfolders are listed when it opens
+    assert _wait(app, lambda: find(top, str(talks / "Inner")) is not None)
+    item = find(top, str(talks / "Inner"))
+    item.setExpanded(False)
+    tree.scrollToItem(item)
+    pump(app, 0.1)
+    data = QMimeData()
+    data.setUrls([QUrl.fromLocalFile(str(talks / "t5.mp4"))])
+    at = QPointF(tree.visualItemRect(item).center())
+    move = QDragMoveEvent(at.toPoint(), Qt.CopyAction | Qt.MoveAction, data, Qt.LeftButton,
+                          Qt.NoModifier)
+    tree.dragMoveEvent(move)
+    assert move.isAccepted() and tree.drop_item is not None  # highlighted: "Move here"
+    assert _wait(app, lambda: item.isExpanded(), timeout=3)  # opened after a moment
+    drop = QDropEvent(at, Qt.CopyAction | Qt.MoveAction, data, Qt.LeftButton, Qt.NoModifier)
+    tree.dropEvent(drop)
+    app.processEvents()  # the move runs just after the drop (dropwork)
+    assert _wait(app, lambda: (talks / "Inner" / "t5.mp4").exists()
+                 and not (talks / "t5.mp4").exists())
+    assert _wait(app, lambda: window._job is None)
+    assert tree.drop_item is None and not tree._open_timer.isActive()
+    settings_file.write_section("recent_moves", {})
+
+
 def test_searching_looks_in_subfolders_without_the_button(app, window, talks):
     from mosaicplayer import library
     s = window.sidebar

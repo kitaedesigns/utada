@@ -208,3 +208,34 @@ def test_destinations_round_trip(tmp_path):
     assert [m.source for m in moves] == ["c", "a"]
     D.save_recent(moves * 40)
     assert len(D.load_recent()) == D.RECENT_LIMIT and D.load_recent()[0].copied
+
+
+def test_rename_keeps_the_extension_and_refuses_bad_names(tmp_path):
+    from mosaicplayer.fileops import OperationError, rename_target
+    clip = tmp_path / "clip.mp4"
+    clip.write_bytes(b"x")
+    (tmp_path / "taken.mp4").write_bytes(b"y")
+    assert rename_target(str(clip), "talk") == str(tmp_path / "talk.mp4")  # extension added
+    assert rename_target(str(clip), " talk.MP4 ") == str(tmp_path / "talk.MP4")
+    assert rename_target(str(clip), "talk.mkv") == str(tmp_path / "talk.mkv.mp4")  # kept
+    assert rename_target(str(clip), "Clip.mp4") == str(tmp_path / "Clip.mp4")  # case only
+    for bad in ("", "  ", "a/b", "a:b", "what?", "CON", "nul.mp4", "taken"):
+        with pytest.raises(OperationError):
+            rename_target(str(clip), bad)
+
+
+def test_rename_takes_its_subtitles_along_and_undoes(tmp_path):
+    from mosaicplayer.fileops import rename, rename_target, undo
+    clip = tmp_path / "clip.mp4"
+    clip.write_bytes(b"video")
+    (tmp_path / "clip.srt").write_text("1")
+    (tmp_path / "clip.en.srt").write_text("2")
+    (tmp_path / "other.srt").write_text("3")
+    target = rename_target(str(clip), "keynote")
+    result = rename(str(clip), target)
+    names = sorted(os.listdir(tmp_path))
+    assert names == ["keynote.en.srt", "keynote.mp4", "keynote.srt", "other.srt"]
+    assert (tmp_path / "keynote.mp4").read_bytes() == b"video" and not result.copied
+    undo(result.source, result.target, False, result.sidecars)
+    assert sorted(os.listdir(tmp_path)) == ["clip.en.srt", "clip.mp4", "clip.srt", "other.srt"]
+

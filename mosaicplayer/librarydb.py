@@ -23,6 +23,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import functools
 import os
 import re
 import shutil
@@ -95,8 +96,10 @@ _KEYS = {"tag": ("id",), "playlist": ("id",), "playlist_item": ("id",),
          "media_tag": ("media_id", "tag_id"), "media": ("id",)}
 
 
+@functools.lru_cache(maxsize=1 << 16)
 def path_key(path: str) -> str:
-    """How two spellings of one path compare (case and separators on Windows)."""
+    """How two spellings of one path compare (case and separators on Windows).
+    Remembered: abspath asks Windows for the full path each time."""
     return os.path.normcase(os.path.abspath(path))
 
 

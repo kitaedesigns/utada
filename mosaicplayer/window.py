@@ -139,6 +139,7 @@ class MainWindow(QMainWindow):
         self.sidebar.play_folder_requested.connect(self.play_queue)
         self.sidebar.remove_from_wall_requested.connect(self._remove_path_from_wall)
         self.sidebar.delete_requested.connect(self.delete_files)
+        self.sidebar.rename_requested.connect(self.rename_file)
         self.sidebar.send_requested.connect(self.send_paths)
         self.sidebar.move_to_folder_requested.connect(self.move_into_folder)
         self.sidebar.manage_destinations_requested.connect(self.manage_destinations)
@@ -1749,6 +1750,55 @@ class MainWindow(QMainWindow):
             self.canvas.restore_tiles(back)
         return left
 
+    def rename_file(self, path: str):
+        """The library's Rename (F2): a new name for one file, in its folder. Its
+        tiles close and come back on the renamed file; tags, playlists and
+        subtitle files follow; undoable like a move."""
+        if self._job is not None:
+            self.toast("Wait for the files being moved first.", 2500)
+            return
+        old = os.path.basename(path)
+        if not os.path.isfile(fileops.long_path(path)):
+            self.toast(f"{old}: the file is gone.", NOTICE_MS)
+            return
+        name, ok = self._ask_name("Rename", "New name:", old)
+        if not ok or name.strip() == old:
+            return
+        try:
+            target = fileops.rename_target(path, name)
+        except fileops.OperationError as e:
+            self.toast(f"Can't rename “{old}”: {e}.", NOTICE_MS)
+            return
+        if _key(target) == _key(path) and os.path.basename(target) == old:
+            return
+        closed = self.canvas.remove_tiles(self._tiles_showing([path]))
+        if self.preview.path and _key(self.preview.path) == _key(path):
+            self.preview.show_file("")  # Browse's preview lets go of it too
+        self._run_job([(old, lambda progress: fileops.rename(path, target, progress))],
+                      "Renaming", lambda results: self._rename_done(path, results, closed))
+
+    def _ask_name(self, title: str, label: str, text: str) -> tuple[str, bool]:
+        """(one place, so tests can answer without a dialog)"""
+        return QInputDialog.getText(self, title, label, text=text)
+
+    def _rename_done(self, path, results, closed):
+        r = results[0] if results else "cancelled"
+        if not isinstance(r, fileops.Result):
+            self._place_tiles(closed, {}, True)  # back as they were
+            self.toast(f"Not renamed: {os.path.basename(path)}: {r}", NOTICE_MS)
+            return
+        move = destinations.Move(r.source, r.target, False, r.copied,
+                                 [list(s) for s in r.sidecars])
+        move.rename = True
+        self._db_follow([(r.source, r.target)])
+        self._place_tiles(closed, {_key(r.source): r.target}, True)
+        move.closed_tiles, move.advanced_tiles = [], []
+        label = f"Renamed “{os.path.basename(r.source)}” to “{os.path.basename(r.target)}”"
+        self.history.push(Step(label, lambda: self._undo_moves([move]),
+                               lambda: self._redo_moves([move])))
+        self.sidebar.select_after_listing(r.target)
+        self.toast(label + ".", NOTICE_MS, action=("Undo", self.undo))
+
     def _send_done(self, paths, results, states, dest, copy, notes, advanced=()):
         moves, failed, skipped = [], [], []
         for p, r in zip(paths, results):
@@ -1883,8 +1933,9 @@ class MainWindow(QMainWindow):
             destinations.save_recent(self.recent_moves)
             self._db_follow([(m.source, m.target) for m in ok if not m.copy],
                             [(m.source, m.target) for m in ok if m.copy])
-            left = self._place_tiles(closed, {_key(m.source): m.target for m in ok},
-                                     self.cfg.after_move == "keep")
+            follow = self.cfg.after_move == "keep" or all(getattr(m, "rename", False)
+                                                          for m in ok)
+            left = self._place_tiles(closed, {_key(m.source): m.target for m in ok}, follow)
             self._keep_states(ok, left)
             self._keep_advanced(ok, advanced)
             self._put_back_advanced(advanced, {_key(m.source) for m, r in zip(moves, results)

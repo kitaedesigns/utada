@@ -22,6 +22,7 @@ import logging
 import os
 import shutil
 import sqlite3
+import sys
 import tempfile
 import threading
 import time
@@ -198,6 +199,20 @@ class ThumbCache:
             pass
 
 
+def _background_thread():
+    """Run the calling thread below normal priority (Windows): thumbnails and
+    details are made while videos play, and the videos come first. (libmpv's own
+    decode threads are not affected; one per worker keeps those modest.)"""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        kernel32.SetThreadPriority(kernel32.GetCurrentThread(), -1)  # THREAD_PRIORITY_BELOW_NORMAL
+    except Exception:  # noqa: BLE001 - a nicety, never a failure
+        pass
+
+
 def _put_first(jobs: dict, key, value):
     """Put a job at the back of the line (taken last), changing ``jobs`` in place:
     the workers wait on this very dict, so it must not be replaced."""
@@ -261,21 +276,39 @@ class _MpvWorker:
         self._mpv = mpv
         self.thumbs = thumbs
         self.tmp = tempfile.mkdtemp(prefix="diva-thumb-") if thumbs else None
+        # No read-ahead: mpv's demuxer otherwise reads up to 150 MB of every file
+        # it opens, which for one frame (or just the header) is wasted disk time
+        # that the playing videos need. One decode thread per worker: three
+        # workers then take three cores at most, and the wall keeps the rest.
         common = dict(ao="null", aid="no", sid="no", idle="yes", keep_open="no", osc=False,
                       input_default_bindings=False, ytdl=False, load_scripts=False,
-                      config=False, terminal=False, hwdec="no", vd_lavc_threads=2)
+                      config=False, terminal=False, hwdec="no", vd_lavc_threads=1,
+                      cache="no", demuxer_max_bytes="4MiB", demuxer_max_back_bytes="0")
         if thumbs:
             self.player = mpv.MPV(
                 vo="image", frames=1, vo_image_format="jpg", vo_image_jpeg_quality=82,
                 vf=f"scale=w={THUMB_PX}:h={THUMB_PX}:force_original_aspect_ratio=decrease",
-                image_display_duration=0.01, hr_seek="no", **common)
+                image_display_duration=0.01, hr_seek="no",
+                vd_lavc_skiploopfilter="all",  # deblocking is invisible at 320 px
+                **common)
         else:
-            self.player = mpv.MPV(vo="null", pause="yes", **common)
-        self._event = threading.Event()
+            # Details only: the audio track is selected instead of the video one
+            # (an audio decoder costs nothing to set up, a 4K video decoder does
+            # not), and the demuxer alone gives the size and duration. A file
+            # with no audio ends at once, unloaded; ``run(decode=True)`` then
+            # selects the video after all.
+            self.player = mpv.MPV(vo="null", pause="yes", vid="no",
+                                  **dict(common, aid="auto"))
+        self._loaded_event = threading.Event()
+        self._end_event = threading.Event()
         self._info: dict = {}
         self._loaded = False
         self.player.event_callback("file-loaded")(self._on_loaded)
-        self.player.event_callback("end-file")(lambda _e: self._event.set())
+        self.player.event_callback("end-file")(self._on_end)
+
+    def _on_end(self, _event):
+        self._end_event.set()
+        self._loaded_event.set()  # (a file that fails to load never says loaded)
 
     def _on_loaded(self, _event):
         self._loaded = True
@@ -291,11 +324,14 @@ class _MpvWorker:
         except Exception:  # noqa: BLE001 - a property read on a closing file
             self._info = {}
         if not self.thumbs:
-            self._event.set()
+            self._loaded_event.set()
 
-    def run(self, path: str, start: str = "0"):
-        """Probe (or make a thumbnail of) ``path``. Returns (info, jpg or None)."""
-        self._event.clear()
+    def run(self, path: str, start: str = "0", decode: bool = False):
+        """Probe (or make a thumbnail of) ``path``. Returns (info, jpg or None).
+        ``decode`` (details only): select the video track after all, for the
+        odd file whose size the demuxer doesn't know (a raw stream)."""
+        self._loaded_event.clear()
+        self._end_event.clear()
         self._info = {}
         self._loaded = False
         p = self.player
@@ -304,14 +340,19 @@ class _MpvWorker:
                 os.remove(os.path.join(self.tmp, name))
             p["vo-image-outdir"] = self.tmp
             p["start"] = start
+        else:
+            p["vid"] = "auto" if decode else "no"
         p.command("loadfile", path)
-        finished = self._event.wait(JOB_TIMEOUT_S)
-        if not self.thumbs and self._loaded:
-            # Stop it, and wait for that to end, so its end-file event can't
-            # arrive during the next file.
-            self._event.clear()
-            p.command("stop")
-            self._event.wait(2.0)
+        if self.thumbs:
+            finished = self._end_event.wait(JOB_TIMEOUT_S)
+        else:
+            finished = self._loaded_event.wait(JOB_TIMEOUT_S)
+            if finished and self._loaded and not self._end_event.is_set():
+                # Stop it, and wait for that to end, so its end-file event can't
+                # arrive during the next file. (With no track selected the file
+                # ends by itself right after loading.)
+                p.command("stop")
+                self._end_event.wait(2.0)
         if not finished:
             raise TimeoutError(path)
         made = None
@@ -434,6 +475,7 @@ class ThumbService(QObject):
             self._busy.discard(key)
 
     def _thumb_loop(self):
+        _background_thread()
         worker = None
         while True:
             job = self._take(self._thumb_jobs)
@@ -497,6 +539,7 @@ class ThumbService(QObject):
             worker.close()
 
     def _strip_loop(self):
+        _background_thread()
         worker = None
         while True:
             with self._lock:
@@ -537,6 +580,7 @@ class ThumbService(QObject):
             worker.close()
 
     def _info_loop(self):
+        _background_thread()
         worker = None
         try:
             self.cache.trim()  # at start, off the UI thread
@@ -567,6 +611,8 @@ class ThumbService(QObject):
                     if worker is None:
                         worker = _MpvWorker(thumbs=False)
                     found, _ = worker.run(path)
+                    if not found.get("width"):
+                        found, _ = worker.run(path, decode=True)  # (the demuxer didn't know)
                     if found.get("width"):
                         duration = 0.0 if kind == IMAGE else found.get("duration")
                         if kind == GIF and duration is None:

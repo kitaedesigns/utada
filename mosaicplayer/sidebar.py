@@ -10,6 +10,7 @@ files in the same order.
 from __future__ import annotations
 
 import logging
+import functools
 import os
 import subprocess
 import sys
@@ -46,12 +47,14 @@ COLUMN_TITLES = {"name": "Name", "type": "Type", "duration": "Duration",
                  "resolution": "Resolution", "size": "Size", "modified": "Date modified",
                  "created": "Date created", "tags": "Tags"}
 PIXMAP_CACHE = 600  # thumbnails kept in memory
+SCALED_CACHE = 400  # of them, ready-scaled for the grid's cells (a few screens' worth)
 PREFETCH_MS = 250  # how often the background asks for more off-screen thumbnails
 PREFETCH_BATCH = 8  # and how many at a time
 # Only this many files on from what's in view get thumbnails in the background: a
 # folder listed with its subfolders can hold thousands, and making every one's
 # thumbnail kept the disk and CPU busy for a long time (while videos played).
 PREFETCH_AHEAD = 300
+TREE_OPEN_MS = 700  # files dragged over a closed folder in Places: it opens
 SEARCH_WAIT_ITEMS = 2000  # above this many files, a search waits for a pause in typing
 SEARCH_WAIT_MS = 180
 RELIST_MS, RELIST_DEEP_MS = 300, 3000  # after a change notice; with subfolders, longer
@@ -298,17 +301,22 @@ class FileListModel(QAbstractTableModel):
             changed = True
         if not changed:
             return
-        self._changed(key)
+        self._changed(key, ("name", "duration", "resolution"))
         if self.sort_field in PROBED_FIELDS:
             self._resort.start()  # re-sort once a batch has arrived, not per file
 
-    def _changed(self, key: str):
+    def _changed(self, key: str, columns=("name",)):
+        """Repaint the cells of ``key``'s row in ``columns``, one at a time: a
+        range over several columns makes the views repaint their whole viewport,
+        and thousands of thumbnails arriving did that thousands of times."""
         owner = self._sample_owner.get(key)
         if owner is not None and key not in self._row_of:
             key = self.keys.get(owner, "")  # a folder's preview: repaint the folder
         row = self._row_of.get(key)
         if row is not None:
-            self.dataChanged.emit(self.index(row, 0), self.index(row, len(COLUMNS) - 1))
+            for name in columns:
+                index = self.index(row, COLUMNS.index(name))
+                self.dataChanged.emit(index, index)
 
     def _ask_thumb(self, item: FileItem):
         # Asked on every paint while it's missing: the queue keeps only the newest
@@ -349,9 +357,7 @@ class FileListModel(QAbstractTableModel):
             samples.append((i.path, key, i.kind))
             self._sample_owner[key] = folder
         self._samples[folder] = samples
-        row = self._row_of.get(self.keys.get(folder, ""))
-        if row is not None:
-            self.dataChanged.emit(self.index(row, 0), self.index(row, len(COLUMNS) - 1))
+        self._changed(self.keys.get(folder, ""))
 
     def prefetch(self, item: FileItem) -> bool:
         """Make an off-screen file's thumbnail ahead of time, behind everything
@@ -363,8 +369,8 @@ class FileListModel(QAbstractTableModel):
                 or key in self._asked_thumb or key in self._prefetched):
             return False
         self._prefetched.add(key)
-        if self.service.cache.has_thumb(key):
-            return False  # on disk already: shown in a moment when scrolled to
+        # On disk already or not, the worker finds out (never the UI thread): one
+        # read from the cache puts it in memory, so scrolling onto it shows it at once.
         self.service.request_thumb(key, item.path, item.kind, urgent=False)
         return True
 
@@ -632,6 +638,55 @@ class ThumbDelegate(QStyledItemDelegate):
         self.model = model
         self.size = 128
         self.on_wall: set[str] = set()  # normcased paths of files shown in tiles
+        # Thumbnails ready to blit: scaled to the box, corners rounded, at the
+        # screen's pixel ratio; keyed by the pixmap's data, so a replaced one
+        # is simply a new entry (SCALED_CACHE at most, least recently used out).
+        self._scaled: OrderedDict[tuple, QPixmap] = OrderedDict()
+        self._font_src: QFont | None = None
+        self._small_font = self._name_font = self._name_metrics = None
+
+    def _fonts(self, base: QFont):
+        if self._font_src is None or base != self._font_src:
+            self._font_src = QFont(base)
+            small = QFont(base)
+            small.setPixelSize(10)
+            small.setBold(True)
+            name = QFont(base)
+            name.setPixelSize(11)
+            self._small_font, self._name_font = small, name
+            self._name_metrics = QFontMetrics(name)
+        return self._small_font, self._name_font, self._name_metrics
+
+    def scaled(self, pixmap: QPixmap, box: QRectF, dpr: float) -> QPixmap:
+        """``pixmap`` fitted into ``box`` with the box's rounded corners, made once
+        (smoothly) and then drawn as it is: scaling every visible thumbnail on
+        every paint was most of a repaint's cost in a big folder."""
+        w, h = int(box.width()), int(box.height())
+        key = (pixmap.cacheKey(), w, h, dpr)
+        out = self._scaled.get(key)
+        if out is not None:
+            self._scaled.move_to_end(key)
+            return out
+        fit = pixmap.size().scaled(QSize(w, h), Qt.KeepAspectRatio)
+        picture = pixmap.scaled(QSize(round(fit.width() * dpr), round(fit.height() * dpr)),
+                                Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        out = QPixmap(picture.size())
+        out.fill(Qt.transparent)
+        p = QPainter(out)
+        p.setRenderHint(QPainter.Antialiasing)
+        # The box's rounded corners, where the picture reaches them.
+        clip = QPainterPath()
+        corner = QRectF(-(w * dpr - picture.width()) / 2, -(h * dpr - picture.height()) / 2,
+                        w * dpr, h * dpr)
+        clip.addRoundedRect(corner, 4 * dpr, 4 * dpr)
+        p.setClipPath(clip)
+        p.drawPixmap(0, 0, picture)
+        p.end()
+        out.setDevicePixelRatio(dpr)
+        self._scaled[key] = out
+        while len(self._scaled) > SCALED_CACHE:
+            self._scaled.popitem(last=False)
+        return out
 
     def dot_rect(self, cell) -> QRectF:
         """Where the "on the wall" dot of a cell is (a click on it closes the tile)."""
@@ -676,22 +731,16 @@ class ThumbDelegate(QStyledItemDelegate):
         if frame is not None:
             pixmap = frame  # hover preview: the part of the video under the mouse
         if pixmap is not None and not pixmap.isNull():
-            scaled = pixmap.size().scaled(box.size().toSize(), Qt.KeepAspectRatio)
-            target = QRectF(0, 0, scaled.width(), scaled.height())
-            target.moveCenter(box.center())
-            p.save()
-            p.setClipPath(path)
-            p.setRenderHint(QPainter.SmoothPixmapTransform)
-            p.drawPixmap(target, pixmap, QRectF(pixmap.rect()))
-            p.restore()
+            ready = self.scaled(pixmap, box, p.device().devicePixelRatioF())
+            size = ready.deviceIndependentSize()
+            p.drawPixmap(QPointF(box.center().x() - size.width() / 2,
+                                 box.center().y() - size.height() / 2), ready)
         else:
             p.setPen(QColor(120, 120, 124))
             p.drawText(box, Qt.AlignCenter,
                        "Missing" if item.missing
                        else "No preview" if self.model.thumb_failed(item) else "…")
-        small = QFont(option.font)
-        small.setPixelSize(10)
-        small.setBold(True)
+        small, _name_font, _metrics = self._fonts(option.font)
         p.setFont(small)
         if hovered:  # the type and length only while the mouse is on it (2.14)
             _pill(p, QPointF(box.left() + 4, box.top() + 4), KIND_BADGES.get(item.kind, ""),
@@ -713,20 +762,22 @@ class ThumbDelegate(QStyledItemDelegate):
         p.restore()
 
     def _name(self, p, option, item, cell, box, selected):
-        name = QFont(option.font)
-        name.setPixelSize(11)
+        _small, name, metrics = self._fonts(option.font)
         p.setFont(name)
         p.setPen(QColor(245, 245, 247) if selected else QColor(200, 200, 204))
         text_rect = QRectF(cell.left() + 4, box.bottom() + 3, cell.width() - 8, 18)
         p.drawText(text_rect, Qt.AlignLeft | Qt.AlignVCenter,
-                   QFontMetrics(name).elidedText(item.name, Qt.ElideMiddle, int(text_rect.width())))
+                   metrics.elidedText(item.name, Qt.ElideMiddle, int(text_rect.width())))
 
 
 DOT = 12.0
 DOT_TIP = "Close its tile"
 
 
+@functools.lru_cache(maxsize=1 << 16)
 def _key(path: str) -> str:
+    # Remembered: abspath asks Windows for the full path every time, and this
+    # runs for every cell on every paint.
     return os.path.normcase(os.path.abspath(path))
 
 
@@ -1260,6 +1311,11 @@ class _Tree(QTreeWidget):
         self.setMouseTracking(True)
         self.setIndentation(14)
         self.setIconSize(QSize(16, 16))
+        # Dragging files over a closed folder opens it after a moment, so you can
+        # drop deeper down (Qt's own opening needs its drag handling, replaced here).
+        self._open_timer = QTimer(self, singleShot=True, interval=TREE_OPEN_MS)
+        self._open_timer.timeout.connect(self._open_hovered)
+        self._open_item = None
 
     def mimeTypes(self):
         return ["text/uri-list"]
@@ -1316,6 +1372,16 @@ class _Tree(QTreeWidget):
             event.ignore()
 
     def dragMoveEvent(self, event):
+        super().dragMoveEvent(event)  # scrolls near the top and bottom edges
+        item = self.itemAt(event.position().toPoint())
+        if item is not self._open_item:
+            self._open_item = item
+            if item is not None and not item.isExpanded() and (
+                    item.childCount() or item.childIndicatorPolicy()
+                    == QTreeWidgetItem.ShowIndicator):
+                self._open_timer.start()
+            else:
+                self._open_timer.stop()
         target = self._target(event) if event.mimeData().hasUrls() else None
         if target:
             event.acceptProposedAction()
@@ -1328,6 +1394,16 @@ class _Tree(QTreeWidget):
             event.ignore()
             self._set_drop_item(None)
 
+    def _open_hovered(self):
+        if self._open_item is not None and getattr(self, "drop_item", None) is not None:
+            self._open_item.setExpanded(True)  # lists its subfolders (itemExpanded)
+
+    def _end_drag(self):
+        self._open_timer.stop()
+        self._open_item = None
+        self.stopAutoScroll()
+        self._set_drop_item(None)
+
     def _set_drop_item(self, target):
         if target != getattr(self, "drop_item", None):
             self.drop_item = target
@@ -1335,7 +1411,7 @@ class _Tree(QTreeWidget):
 
     def dragLeaveEvent(self, event):
         super().dragLeaveEvent(event)
-        self._set_drop_item(None)
+        self._end_drag()
 
     def paintEvent(self, event):
         super().paintEvent(event)
@@ -1347,7 +1423,7 @@ class _Tree(QTreeWidget):
             p.end()
 
     def dropEvent(self, event):
-        self._set_drop_item(None)
+        self._end_drag()
         location = self._target(event)
         paths = [u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile()]
         paths = [p for p in paths if librarydb.is_media(p)]
@@ -1467,9 +1543,15 @@ class _Keys(QObject):
                    Qt.Key_PageUp, Qt.Key_PageDown}
     KEYS = {Qt.Key_Up, Qt.Key_Down, Qt.Key_Left, Qt.Key_Right, Qt.Key_Home, Qt.Key_End,
             Qt.Key_PageUp, Qt.Key_PageDown, Qt.Key_Return, Qt.Key_Enter,
-            Qt.Key_Delete, Qt.Key_Backspace}  # Del here never closes a tile
+            Qt.Key_Delete, Qt.Key_Backspace, Qt.Key_F2}  # Del here never closes a tile
 
     def eventFilter(self, obj, event):
+        if (event.type() == QEvent.KeyPress and event.key() == Qt.Key_F2
+                and not event.modifiers() and obj is not self.parent().tree):
+            chosen = [i for i in self.parent().selected_items() if i.kind != FOLDER]
+            if len(chosen) == 1 and not chosen[0].missing:
+                self.parent().rename_requested.emit(chosen[0].path)
+            return True
         if (event.type() == QEvent.KeyPress and event.key() in (Qt.Key_Delete, Qt.Key_Backspace)
                 and not event.modifiers() and obj is not self.parent().tree):
             return self.parent().remove_selected_from_playlist()
@@ -1567,6 +1649,7 @@ class Sidebar(QWidget):
     play_folder_requested = Signal(list)  # one tile, these files as its queue
     remove_from_wall_requested = Signal(str)  # the dot on a file that is in a tile
     delete_requested = Signal(list)  # send to the Recycle Bin (only if turned on)
+    rename_requested = Signal(str)  # a file to rename (F2)
     send_requested = Signal(list, int, bool)  # paths, destination index, copy (plan 2.11)
     move_to_folder_requested = Signal(list, str, bool)  # files dropped on a folder
     manage_destinations_requested = Signal()
@@ -1576,7 +1659,8 @@ class Sidebar(QWidget):
     width_wanted = Signal(int)  # the library would like this width (panes side by side)
     # Forwarded from the second pane, so the window hears both the same way.
     FORWARDED = ("add_requested", "play_folder_requested", "remove_from_wall_requested",
-                 "delete_requested", "send_requested", "move_to_folder_requested",
+                 "delete_requested", "rename_requested", "send_requested",
+                 "move_to_folder_requested",
                  "manage_destinations_requested", "destination_toggled", "current_changed")
 
     def __init__(self, config: Config, parent=None, service: ThumbService | None = None,
@@ -2640,6 +2724,12 @@ class Sidebar(QWidget):
             self.model.set_tag_text(self.db.tags_for([i.path for i in items]))
         if getattr(self, "_keep_selection", None):
             self.select_paths(self._keep_selection)
+        wanted = getattr(self, "_select_next", None)
+        if wanted and self.model.row_of_path(wanted) >= 0:
+            self._select_next = None
+            row = self.model.row_of_path(wanted)
+            self.select_paths([wanted])
+            self._view().setCurrentIndex(self.model.index(row, 0))  # (Browse previews it)
         self._update_status()
 
     def files_changed(self):
@@ -2852,6 +2942,12 @@ class Sidebar(QWidget):
         if new and self.db is not None:
             self.db.relocate(old, new)
             self.refresh_db()
+
+    def select_after_listing(self, path: str):
+        """Select ``path`` once a listing shows it (a renamed file, after the relist)."""
+        for p in (self, self.pane):
+            if p is not None:
+                p._select_next = path
 
     def select_paths(self, paths: list[str]):
         selection = self.grid.selectionModel()
@@ -3172,6 +3268,8 @@ class Sidebar(QWidget):
                 if len(missing) == 1:
                     menu.addAction("Locate…", lambda: self.locate(missing[0]))
             menu.addSeparator()
+            menu.addAction("Rename…\tF2", lambda: self.rename_requested.emit(paths[0])).setEnabled(
+                len(paths) == 1 and not missing)
             menu.addAction("Show in Explorer", lambda: reveal_in_explorer(paths[0]))
             menu.addAction("Copy path", lambda: QApplication.clipboard().setText(
                 "\n".join(os.path.normpath(p) for p in paths)))

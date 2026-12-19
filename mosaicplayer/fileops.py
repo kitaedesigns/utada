@@ -267,6 +267,56 @@ def send(source: str, folder: str, copy: bool, policy: str = KEEP_BOTH,
     return result
 
 
+_BAD_CHARS = set('<>:"/\\|?*')
+_RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)),
+             *(f"LPT{i}" for i in range(1, 10))}
+
+
+def rename_target(source: str, name: str) -> str:
+    """The full path ``source`` gets when renamed to ``name`` (in its folder).
+    The extension stays: typed without it (or with another one), the file's own
+    is added. Raises OperationError with a readable reason when the name can't be
+    used. A change of case only is allowed."""
+    name = name.strip().rstrip(". ")  # Windows drops trailing dots and spaces itself
+    if not name:
+        raise OperationError("the name is empty")
+    if any(c in _BAD_CHARS or ord(c) < 32 for c in name):
+        raise OperationError('a name can\'t hold any of < > : " / \\ | ? *')
+    ext = os.path.splitext(source)[1]
+    if os.path.splitext(name)[1].lower() != ext.lower():
+        name += ext
+    if os.path.splitext(name)[0].split(".")[0].upper() in _RESERVED:
+        raise OperationError("Windows keeps that name for itself")
+    target = os.path.join(os.path.dirname(os.path.abspath(source)), name)
+    if (os.path.normcase(target) != os.path.normcase(os.path.abspath(source))
+            and os.path.exists(long_path(target))):
+        raise OperationError("a file with that name is already there")
+    return target
+
+
+def rename(source: str, target: str, progress=None) -> Result:
+    """Rename ``source`` to ``target`` (from ``rename_target``), with its
+    subtitle and info files (``sidecars``) renamed to match. Never overwrites."""
+    if (os.path.normcase(os.path.abspath(target)) != os.path.normcase(os.path.abspath(source))
+            and os.path.exists(long_path(target))):
+        raise OperationError("a file with that name is already there")
+    sides = sidecars(source)
+    result = transfer(source, target, copy=False, progress=progress)
+    old_stem = os.path.splitext(os.path.basename(source))[0]
+    new_stem = os.path.splitext(os.path.basename(target))[0]
+    folder = os.path.dirname(os.path.abspath(target))
+    for side in sides:
+        wanted = os.path.join(folder, new_stem + os.path.basename(side)[len(old_stem):])
+        if os.path.normcase(wanted) == os.path.normcase(side) or os.path.exists(long_path(wanted)):
+            continue
+        try:
+            transfer(side, wanted, copy=False)
+            result.sidecars.append([side, wanted])
+        except OperationError as e:
+            log.warning("sidecar not renamed: %s (%s)", side, e)
+    return result
+
+
 def undo(source: str, target: str, copy: bool, sidecar_pairs=()) -> None:
     """Take back one move (the file goes back where it was) or copy (the copy goes
     to the Recycle Bin). Raises OperationError and changes nothing if it can't."""
