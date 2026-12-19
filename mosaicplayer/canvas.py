@@ -446,11 +446,12 @@ class Canvas(QOpenGLWidget):
         """How many more tiles fit on the wall."""
         return max(0, MAX_TILES - len(self.tiles))
 
-    def replace_tile(self, tile: Tile, path: str):
-        """Show another file in an existing tile, reusing its player."""
+    def replace_tile(self, tile: Tile, path: str, start: float = 0.0):
+        """Show another file in an existing tile, reusing its player (from
+        ``start`` seconds if given)."""
         if tile not in self.tiles:
             return
-        tile.replace(path)
+        tile.replace(path, start)
         if len(self.tiles) > FREE_TILES:
             self._unchecked.add(tile)
         self.schedule_relayout()

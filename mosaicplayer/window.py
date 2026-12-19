@@ -1050,7 +1050,15 @@ class MainWindow(QMainWindow):
             for e in entries:
                 key = _path_key(e.path)
                 if key in seen:
-                    skipped.add("Already on the wall", Path(e.path).name)
+                    at = (start_at or {}).get(key)
+                    tile = next((t for t in c.tiles if _path_key(t.entry.path) == key), None)
+                    if at and tile is not None:
+                        # From Browse: the tile already there goes to the preview's point.
+                        tile.seek_to(at, exact=True)
+                        skipped.add("Already on the wall, now at the preview's point",
+                                    Path(e.path).name)
+                    else:
+                        skipped.add("Already on the wall", Path(e.path).name)
                     complete = False
                 else:
                     seen.add(key)
@@ -1142,7 +1150,9 @@ class MainWindow(QMainWindow):
         tile.entry.queue = list(entry.queue)  # a file put in by hand leaves the old queue
         if entry.queue:
             tile.set_end_action(NEXT)  # Play folder in a tile: go through the queue
-        self.canvas.replace_tile(tile, entry.path)
+        # (A position: Add from Browse carries on where the preview is.)
+        start = entry.position if entry.position and not entry.start_random else 0.0
+        self.canvas.replace_tile(tile, entry.path, start)
         text = "" if quiet else f"Replaced {old} with {Path(entry.path).name}"
         text = "\n".join(t for t in (text, note) if t)
         if text:

@@ -833,8 +833,9 @@ class Tile(QObject):
             self.entry.position = position
 
     @_while_open
-    def replace(self, path: str):
-        """Load another file into this tile's player (volume and mute carry over)."""
+    def replace(self, path: str, start: float = 0.0):
+        """Load another file into this tile's player (volume and mute carry over),
+        from ``start`` seconds (on that exact frame) if given."""
         self.entry.path = path
         self.load_view(new_file=True)
         self.error = None
@@ -850,7 +851,10 @@ class Tile(QObject):
         self.duration = None
         self.player.loop_file = self._loop_value(self.end_action)  # the kind may differ
         self._want_entry = None  # until known: any restart counts
-        self.player.play(path)
+        if start and math.isfinite(start) and start > 0:
+            self.player.loadfile(path, start=f"{start:.3f}", hr_seek="yes")
+        else:
+            self.player.play(path)
         try:  # loadfile appends the new entry last
             self._want_entry = self.player.playlist[-1]["id"]
         except Exception:  # an mpv without entry ids: the old behaviour

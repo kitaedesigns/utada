@@ -5276,6 +5276,37 @@ def test_adding_from_browse_carries_on_at_the_preview_time(app, window, tmp_path
     assert _wait(app, lambda: new.frames_drawn > 0 and new.progress()[0] > 0)
     assert not new.error
     assert 4.8 <= new.progress()[0] < 8  # started there, not at the beginning
+    # Added again while it is on the wall: that tile goes to the preview's point.
+    window.set_app_mode(browse.BROWSE)
+    s.grid.setCurrentIndex(s.model.index(0, 0))
+    assert _wait(app, lambda: pv.canvas.tiles and pv.canvas.tiles[0].frames_drawn)
+    shown = pv.canvas.tiles[0]
+    shown.set_paused(True)
+    shown.seek_to(2.0, exact=True)
+    assert _wait(app, lambda: abs(shown.progress()[0] - 2.0) < 0.1)
+    pv.add_button.click()
+    assert len(c.tiles) == 1
+    assert _wait(app, lambda: abs(new.progress()[0] - 2.0) < 0.3)
+    # One file at a time: the file replaces the tile's, from the preview's point.
+    shutil.copy(folder / "ten.mp4", folder / "other.mp4")
+    assert _wait(app, lambda: len(s.model.rows) == 2)
+    window.cfg.one_at_a_time = True
+    try:
+        row = s.model.row_of_path(str(folder / "other.mp4"))
+        s.grid.setCurrentIndex(s.model.index(row, 0))
+        assert _wait(app, lambda: pv.path == str(folder / "other.mp4") and pv.canvas.tiles
+                     and pv.canvas.tiles[0].frames_drawn)
+        shown = pv.canvas.tiles[0]
+        shown.set_paused(True)
+        shown.seek_to(6.0, exact=True)
+        assert _wait(app, lambda: abs(shown.progress()[0] - 6.0) < 0.1)
+        pv.add_button.click()
+        assert _wait(app, lambda: c.tiles[0].entry.path == str(folder / "other.mp4"))
+        window.set_app_mode(browse.PLAYBACK)
+        assert _wait(app, lambda: 5.8 <= c.tiles[0].progress()[0] < 9)
+    finally:
+        window.cfg.one_at_a_time = False
+    window.set_app_mode(browse.PLAYBACK)
 
 def test_footer_shows_performance_at_the_left(app, window, talks):
     from mosaicplayer import browse
