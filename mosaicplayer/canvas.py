@@ -26,8 +26,8 @@ from . import dropwork, hoverbar, settings_file, tilequeue
 from . import zoom as zoommath
 from .audio import MasterAudio
 from .config import Config
-from .layout import (LayoutResult, Rect, filmstrip_layout, fixed_grid, grid_layout,
-                     justified_columns, justified_rows, puzzle)
+from .layout import (LayoutResult, Rect, filmstrip_layout, fixed_grid,
+                     justified_columns, justified_rows, puzzle, smart_grid)
 from .playlist import GIF, IMAGE, VIDEO, Entry, media_kind, natural_key, siblings
 from .render import Fence, RenderPool, sync_functions
 from .options import NEXT, RANDOM
@@ -742,7 +742,7 @@ class Canvas(QOpenGLWidget):
         elif self.featured in tiles and len(tiles) > 1:
             result = filmstrip_layout(aspects, w, h, tiles.index(self.featured), gap)
         elif mode == "grid":
-            result = grid_layout(aspects, w, h, gap)
+            result = smart_grid(aspects, w, h, gap)
         elif mode == "fixed-grid":
             result = fixed_grid(aspects, w, h, c.fixed_cols, c.fixed_rows, gap)
         elif mode == "rows":

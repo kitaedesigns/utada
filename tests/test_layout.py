@@ -330,3 +330,50 @@ def test_filmstrip_puts_one_big_and_the_rest_in_a_column(n, featured):
 
 def test_filmstrip_with_one_video_is_the_grid():
     assert filmstrip_layout([LANDSCAPE], 800, 600, 0).rects == grid_layout([LANDSCAPE], 800, 600).rects
+
+
+def _check_whole_and_apart(result, aspects, w, h):
+    rects = result.rects
+    assert len(rects) == len(aspects)
+    for r, a in zip(rects, aspects):
+        assert r.w > 0 and r.h > 0
+        assert abs(r.w / r.h - a) < 1e-3 * a  # whole picture: nothing cropped
+        assert r.x >= -0.5 and r.y >= -0.5 and r.x + r.w <= w + 0.5 and r.y + r.h <= h + 0.5
+    for a, b in itertools.combinations(rects, 2):
+        overlap_w = min(a.x + a.w, b.x + b.w) - max(a.x, b.x)
+        overlap_h = min(a.y + a.h, b.y + b.h) - max(a.y, b.y)
+        assert overlap_w <= 0.5 or overlap_h <= 0.5
+
+
+def test_auto_grid_fits_mixed_shapes_with_less_black():
+    from mosaicplayer.layout import smart_grid
+    aspects = [16 / 9] * 4 + [9 / 16]  # four wide videos and one tall one
+    w, h = 3840, 2160
+    result = smart_grid(aspects, w, h)
+    _check_whole_and_apart(result, aspects, w, h)
+    equal = grid_layout(aspects, w, h)
+    assert result.coverage > equal.coverage + 0.2  # far less black than equal cells
+    assert result.coverage > 0.8
+    assert result.rects[4].h > result.rects[4].w  # the tall one keeps its place in the list
+
+
+def test_auto_grid_keeps_same_shapes_as_an_even_grid():
+    from mosaicplayer.layout import smart_grid
+    aspects = [16 / 9] * 4
+    result = smart_grid(aspects, 1920, 1080)
+    _check_whole_and_apart(result, aspects, 1920, 1080)
+    assert result.coverage > 0.99 and result.size_spread < 1.01  # a perfect 2 x 2
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_auto_grid_is_whole_and_quick_for_any_mix(seed):
+    from mosaicplayer.layout import smart_grid
+    rng = random.Random(seed)
+    n = rng.randint(2, 14)
+    aspects = [rng.choice([16 / 9, 4 / 3, 1.0, 9 / 16, 3 / 4, 2.39]) for _ in range(n)]
+    start = time.perf_counter()
+    result = smart_grid(aspects, 2560, 1440, gap=4)
+    assert time.perf_counter() - start < 0.5  # on the UI thread
+    _check_whole_and_apart(result, aspects, 2560, 1440)
+    assert result.coverage >= grid_layout(aspects, 2560, 1440, gap=4).coverage - 0.05
+

@@ -8,7 +8,8 @@ the screen can be tiled with no gaps whenever each tile may be cropped a little
 tile sizes even and cropping small.
 
 ``grid_layout`` is the classic equal-cell grid, with the column count chosen to
-maximise covered area instead of being set by hand.
+maximise covered area instead of being set by hand. ``smart_grid`` (the Auto
+grid mode) picks among that and shape-fitted arrangements of whole pictures.
 """
 
 from __future__ import annotations
@@ -499,6 +500,110 @@ def _fit_heights(natural, lo, hi, total):
     return heights
 
 
+# --- Auto grid: whole pictures, the arrangement that shows the most video ------
+
+SMART_SPREAD_WEIGHT = 0.12  # coverage given up for tiles 2x apart in size
+SMART_ORDER_COST = 0.02  # reordering must show at least this much more video
+SMART_SPLIT_MAX = 12  # wide/tall blocks are tried up to this many videos
+
+
+def _in_order(result: LayoutResult, order, aspects, width, height, dx=0.0, dy=0.0):
+    """``result`` laid out ``order``'s videos; back to the input order (moved by dx, dy)."""
+    rects: list = [None] * len(aspects)
+    for j, i in enumerate(order):
+        r = result.rects[j]
+        rects[i] = Rect(r.x + dx, r.y + dy, r.w, r.h)
+    return rects
+
+
+def _best_block(sub, width, height, gap):
+    """Justified rows or columns for ``sub`` in a width x height block, whichever
+    shows more video (whole pictures)."""
+    if not sub:
+        return None
+    best = None
+    for fn in (justified_rows, justified_columns):
+        r = fn(sub, width, height, gap=gap, max_crop=0.0)
+        if best is None or r.coverage > best.coverage:
+            best = r
+    return best
+
+
+def smart_grid(aspects, width, height, gap=0.0) -> LayoutResult:
+    """Auto grid: every picture whole (nothing cropped), arranged to show the
+    most video with tile sizes kept within reason.
+
+    Candidates: the equal-cell grid; justified rows and columns, in playlist
+    order and with the videos grouped by shape (wide ones first); and, for a mix
+    of wide and tall videos, the two groups as blocks side by side or stacked,
+    at a few splits. Each is scored by the share of the screen covered, less
+    SMART_SPREAD_WEIGHT per doubling of the size spread, less SMART_ORDER_COST
+    when it reorders the videos (so playlist order wins ties). Fast enough for
+    the UI thread at the wall's sizes."""
+    n = len(aspects)
+    base = grid_layout(aspects, width, height, gap)
+    if n <= 1 or _too_small(n, width, height, gap):
+        base.method = "grid"
+        return base
+
+    def score(r: LayoutResult, reordered: bool) -> float:
+        return (r.coverage - SMART_SPREAD_WEIGHT * math.log2(max(r.size_spread, 1.0))
+                - (SMART_ORDER_COST if reordered else 0.0))
+
+    best_score, best, best_method = score(base, False), base, "grid"
+    natural = list(range(n))
+    grouped = sorted(natural, key=lambda i: -aspects[i])  # wide first (stable)
+    orders = [natural] + ([grouped] if grouped != natural else [])
+    for order in orders:
+        sub = [aspects[i] for i in order]
+        for name, fn in (("rows", justified_rows), ("columns", justified_columns)):
+            r = fn(sub, width, height, gap=gap, max_crop=0.0)
+            r = _finish(_in_order(r, order, aspects, width, height), aspects, width, height)
+            s = score(r, order is not natural)
+            if s > best_score:
+                best_score, best, best_method = s, r, name
+    wide = [i for i in natural if aspects[i] >= 1.0]
+    tall = [i for i in natural if aspects[i] < 1.0]
+    if wide and tall and n <= SMART_SPLIT_MAX:
+        wide_a = [aspects[i] for i in wide]
+        tall_a = [aspects[i] for i in tall]
+        for side_by_side in (True, False):
+            span = width if side_by_side else height
+            # The tall block's natural size (one row of them at full height, or
+            # one column of them at full width), and a few splits around it.
+            if side_by_side:
+                guess = height * sum(tall_a) + gap * (len(tall) - 1)
+            else:
+                guess = width * sum(1 / a for a in wide_a) + gap * (len(wide) - 1)
+            fractions = {round(f, 3) for f in (0.33, 0.5, 0.67)}
+            for k in (0.6, 0.8, 1.0, 1.25):
+                fractions.add(round(min(max(guess * k / span, 0.08), 0.92), 3))
+            for f in sorted(fractions):
+                cut = (span - gap) * f
+                if side_by_side:  # wide block on the left, tall block on the right
+                    a = _best_block(wide_a, span - gap - cut, height, gap)
+                    b = _best_block(tall_a, cut, height, gap)
+                    offset_b = (span - cut, 0.0)
+                else:  # wide block on top, tall block below
+                    a = _best_block(wide_a, width, cut, gap)
+                    b = _best_block(tall_a, width, span - gap - cut, gap)
+                    offset_b = (0.0, cut + gap)
+                if a is None or b is None:
+                    continue
+                rects: list = [None] * n
+                for j, i in enumerate(wide):
+                    rects[i] = a.rects[j]
+                for j, i in enumerate(tall):
+                    r = b.rects[j]
+                    rects[i] = Rect(r.x + offset_b[0], r.y + offset_b[1], r.w, r.h)
+                r = _finish(rects, aspects, width, height)
+                s = score(r, True)
+                if s > best_score:
+                    best_score, best, best_method = s, r, "blocks"
+    best.method = best_method
+    return best
+
+
 def fixed_grid(aspects, width, height, cols, rows, gap=0.0) -> LayoutResult:
     """GridPlayer-style grid with a chosen number of columns and rows."""
     n = len(aspects)
@@ -527,7 +632,7 @@ LAYOUT_MODES = {
     "puzzle": "Puzzle — fill the screen, similar sizes (reorders videos)",
     "rows": "Justified rows — keeps playlist order",
     "columns": "Justified columns — keeps playlist order",
-    "grid": "Auto grid — equal cells, best column count",
+    "grid": "Auto grid — whole pictures, fitted to their shapes",
     "fixed-grid": "Fixed grid — your rows × columns",
 }
 

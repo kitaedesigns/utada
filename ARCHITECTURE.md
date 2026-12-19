@@ -32,7 +32,7 @@
 
 The app is **Diva Video Player** (`mosaicplayer.APP_NAME`); the Python package keeps the upstream name `mosaicplayer`.
 
-- **Layout:** the default is the auto grid (`layout.grid_layout`): each tile has its picture's shape inside an equal cell, and mpv letterboxes (`panscan=0`). Cropping (`max_crop > 0`, `panscan=1`) is opt-in.
+- **Layout:** the default is the auto grid (`layout.smart_grid`): whole pictures (each tile has its picture's shape), arranged by the best-scoring of the equal-cell grid (`grid_layout`), justified rows/columns with `max_crop=0` in playlist order or grouped wide-first, and for mixed shapes wide and tall blocks side by side or stacked (`_best_block`); score = coverage − `SMART_SPREAD_WEIGHT`·log2(size spread) − `SMART_ORDER_COST` when reordered. mpv letterboxes (`panscan=0`). Cropping (`max_crop > 0`, `panscan=1`) is opt-in.
 - **Keyboard target:** `Canvas.current` picks the tile under the mouse, else the focused one, else the last one under the mouse, else the only one. Window actions go through `MainWindow._current`.
 
 - **Wall model:** `Canvas.tiles` (`mosaicplayer/canvas.py`) is the ordered list the wall draws from; at most `MAX_TILES = 16`; past `FREE_TILES = 8` a file joins only while the tiles' picture sizes add up to at most `MAX_WALL_PIXELS` (8 × 4K). `Canvas.admit` checks sizes known from the thumbnail cache before adding (`MainWindow.load`); a file whose size wasn't known is checked when its size arrives (`Canvas._check_budget`) and taken off again, with a notice, if the wall is over. Each `Tile` (`tile.py`) owns one long-lived mpv player and its media item, `tile.entry` (`playlist.Entry`: `id`, `path`, `kind`, volume, muted, ...). `Tile.replace(path)` loads another file into the same player.
