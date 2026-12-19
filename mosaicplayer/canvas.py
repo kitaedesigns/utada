@@ -96,6 +96,10 @@ class Canvas(QOpenGLWidget):
         # Browse mode's preview: the controls stay up, at the bottom centre of the
         # preview (not of the picture), since only one video plays there.
         self.sticky_bars = False
+        # Browse mode's preview: the wheel over the black around the picture calls
+        # this with +1 (down: the next file) or -1 (up: the previous one).
+        self.wheel_outside = None
+        self._outside_wheel = 0  # the part of a notch not yet acted on
         self.never_crop = False  # Browse mode's preview: the whole picture, always
         self.name_tile: Tile | None = None  # the mouse is over this tile's top centre
         self.last_hovered: Tile | None = None  # stays when the mouse leaves the wall
@@ -1558,6 +1562,18 @@ class Canvas(QOpenGLWidget):
             self._sync_overlay_timer()
         self.update()
 
+    def _wheel_outside(self, dy: int):
+        """A whole notch over the black: the next or previous file (fine wheels and
+        touchpads send small parts of a notch; they add up)."""
+        if not dy:
+            return
+        if (dy > 0) != (self._outside_wheel > 0):
+            self._outside_wheel = 0  # turned the other way: start again
+        self._outside_wheel += dy
+        if abs(self._outside_wheel) >= 120:
+            self._outside_wheel = 0
+            self.wheel_outside(-1 if dy > 0 else 1)
+
     def _bar_idle_timeout(self):
         # Keep the controls while the mouse rests on them or drags a slider.
         pos = self.mapFromGlobal(QCursor.pos()).toPointF()
@@ -1957,6 +1973,11 @@ class Canvas(QOpenGLWidget):
         """
         pos = event.position()
         tile = self._tile_under(pos)
+        if self.wheel_outside is not None and self._live_bars(pos) is None:
+            vr = self.video_rect(tile) if tile is not None else None
+            if vr is None or not vr.contains(pos):
+                self._wheel_outside(event.angleDelta().y())
+                return
         if tile is None:
             return
         mods = event.modifiers()

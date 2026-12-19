@@ -4399,6 +4399,32 @@ def test_the_dice_adds_four_random_videos_from_the_library(app, window, talks):
     c.remove_tiles(list(c.tiles))  # (Close all would ask first)
 
 
+def test_browse_wheel_over_the_black_steps_files(app, window, talks):
+    from mosaicplayer import browse
+    s, pv = window.sidebar, window.preview
+    window.resize(1400, 800)
+    s.add_root(str(talks))
+    s.show_location(str(talks))
+    assert _wait(app, lambda: len(s.model.rows) == 10)
+    window.set_app_mode(browse.BROWSE)
+    s.grid.setCurrentIndex(s.model.index(s.model.row_of_path(str(talks / "t1.mp4")), 0))
+    assert _wait(app, lambda: pv.path == str(talks / "t1.mp4") and pv.canvas.tiles
+                 and pv.canvas.tiles[0].frames_drawn)  # a tall video: black either side
+    c = pv.canvas
+    vr = c.video_rect(c.tiles[0])
+    black = QPointF(vr.left() / 2, c.height() / 3)
+    assert not vr.contains(black)
+    _wheel(c, black, dy=-120)  # down: the next file
+    assert _wait(app, lambda: pv.path == str(talks / "t2.mp4"))
+    for _ in range(4):  # a fine wheel: four quarter notches make one step
+        _wheel(c, black, dy=30)
+    assert _wait(app, lambda: pv.path == str(talks / "t1.mp4"))
+    _wheel(c, c.video_rect(c.tiles[0]).center() - QPointF(0, 50), dy=120)  # on the picture: zoom
+    pump(app, 0.3)
+    assert pv.path == str(talks / "t1.mp4")
+    window.set_app_mode(browse.PLAYBACK)
+
+
 def test_searching_looks_in_subfolders_without_the_button(app, window, talks):
     from mosaicplayer import library
     s = window.sidebar
