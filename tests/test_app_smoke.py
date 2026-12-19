@@ -2009,8 +2009,8 @@ def test_twenty_removals_and_undos_free_their_players(app, window, six):
             for _ in range(4):
                 window.undo()
         pump(app, 0.05)
-    while window.history.can_undo():
-        window.undo()
+    while window.history.can_undo() and window.history.undo_label().startswith("Removed"):
+        window.undo()  # (not the step that added the six: adding is undoable too)
     # A just-opened tile's decoder check holds it for 1.5 s (also the previous test's).
     pump(app, 1.6)
     assert sorted(t.entry.path for t in c.tiles) == sorted(names)
@@ -2920,8 +2920,8 @@ def test_footer_play_pauses_and_plays_every_tile(app, window, clips):
     play = f.controls()["play"]
     # Library at the left, the bell at the right, play under the wall's middle.
     k = f.controls()
-    order = ["library", "dice", "mode", "play", "volume", "clear", "details", "fullscreen",
-             "notices"]
+    order = ["library", "layout", "dice", "mode", "play", "volume", "tags", "clear", "details",
+             "fullscreen", "notices"]
     assert all(k[a].right() < k[b].left() for a, b in zip(order, order[1:]))
     assert k["library"].left() < 20 and f.width() - k["notices"].right() < 20
     wall = c.mapTo(window, QPoint(0, 0)).x() - f.mapTo(window, QPoint(0, 0)).x() + c.width() / 2
@@ -4492,6 +4492,34 @@ def test_saved_walls_keep_the_wall_and_bring_it_back(app, window, talks, monkeyp
     window.wall_action("delete", walls.path_for("Best of"))
     assert s.walls == [] and deleted
     assert sidebar_module.SAVE_WALL.startswith(sidebar_module.GROUP)
+    c.remove_tiles(list(c.tiles))
+
+
+def test_adding_videos_and_the_dice_are_undoable(app, window, talks, monkeypatch):
+    c, s = window.canvas, window.sidebar
+    c.remove_tiles(list(c.tiles))
+    window.load([str(talks / "t0.mp4"), str(talks / "t1.mp4")])
+    assert _wait(app, lambda: len(c.tiles) == 2)
+    assert window.history.undo_label() == "Added 2 videos"
+    window.undo()
+    assert not c.tiles
+    window.redo()  # Ctrl+Shift+Z: back, in their places
+    assert [t.entry.path for t in c.tiles] == [str(talks / "t0.mp4"), str(talks / "t1.mp4")]
+    s.add_root(str(talks))
+    s.show_location(str(talks))
+    assert _wait(app, lambda: len(s.model.rows) == 10)
+    picks = window.feeling_lucky(3)
+    assert len(picks) == 3 and len(c.tiles) == 5
+    assert window.history.undo_label() == "Added 3 random videos"
+    window.undo()  # the roll goes; the two from before stay
+    assert len(c.tiles) == 2
+    assert "Ctrl+Shift+Z" in [s.toString() for s in window.redo_action.shortcuts()]
+    k = window.footer.controls()
+    assert k["layout"].right() < k["dice"].left()
+    menus = []
+    monkeypatch.setattr(window, "_show_menu", lambda menu, where: menus.append(menu))
+    window.show_layout_menu()
+    assert menus == [window.layout_menu]
     c.remove_tiles(list(c.tiles))
 
 

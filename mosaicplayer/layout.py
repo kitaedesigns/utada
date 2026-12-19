@@ -500,6 +500,32 @@ def _fit_heights(natural, lo, hi, total):
     return heights
 
 
+def toward_center(result: LayoutResult, aspects, width, height) -> LayoutResult:
+    """Letterboxed tiles (cropping off) shrunk to their pictures, each pushed to
+    the side of its cell that faces the middle of the screen. The picture area
+    is the same, but the black left over gathers at the outer edges instead of
+    between the videos, so the middle of the wall is one block of video. A cell
+    across the middle line keeps its picture as central as the cell allows."""
+    cx, cy = width / 2, height / 2
+
+    def place(start, size, inner, middle):
+        if start + size <= middle + 0.5:
+            return start + size - inner  # this side of the middle: hug it
+        if start >= middle - 0.5:
+            return start
+        return min(max(middle - inner / 2, start), start + size - inner)
+
+    rects = []
+    for r, a in zip(result.rects, aspects):
+        if r.w <= 0 or r.h <= 0 or not a or a <= 0 or not math.isfinite(a):
+            rects.append(r)
+            continue
+        vw, vh = (r.h * a, r.h) if r.w / r.h > a else (r.w, r.w / a)
+        rects.append(Rect(place(r.x, r.w, vw, cx), place(r.y, r.h, vh, cy), vw, vh))
+    return LayoutResult(rects, result.coverage, result.size_spread, result.max_crop,
+                        result.method)
+
+
 # --- Auto grid: whole pictures, the arrangement that shows the most video ------
 
 SMART_SPREAD_WEIGHT = 0.12  # coverage given up for tiles 2x apart in size

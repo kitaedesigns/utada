@@ -27,7 +27,7 @@ from . import zoom as zoommath
 from .audio import MasterAudio
 from .config import Config
 from .layout import (LayoutResult, Rect, filmstrip_layout, fixed_grid,
-                     justified_columns, justified_rows, puzzle, smart_grid)
+                     justified_columns, justified_rows, puzzle, smart_grid, toward_center)
 from .playlist import GIF, IMAGE, VIDEO, Entry, media_kind, natural_key, siblings
 from .render import Fence, RenderPool, sync_functions
 from .options import NEXT, RANDOM
@@ -87,6 +87,7 @@ class Canvas(QOpenGLWidget):
         self._limit_note = False  # a "too many playing" notice is on its way
         self.rects: list[Rect] = []
         self._layout_tiles: list[Tile] = []
+        self._layout_mode_now = ""  # the engine of the last layout ("puzzle", "grid", ...)
         self.layout_info: LayoutResult | None = None
         self.solo: Tile | None = None
         self.featured: Tile | None = None  # expanded: big, the rest in a strip on the right
@@ -735,6 +736,7 @@ class Canvas(QOpenGLWidget):
         mode = "grid" if len(tiles) == 1 else c.layout_mode
         if mode in ("grid", "rows", "columns") and any(w != 1.0 for w in weights):
             mode = "puzzle"  # a tile made bigger or smaller: lay out by size
+        self._layout_mode_now = mode  # (the puzzle's pictures go toward the middle)
         if self.never_crop and len(tiles) == 1:
             # Browse's preview: the tile is the whole pane (mpv letterboxes the
             # picture in it), so a zoomed picture uses the room beside it too.
@@ -802,6 +804,12 @@ class Canvas(QOpenGLWidget):
             self._remember_layout(key, result)
         if generation != self._layout_generation:
             return  # a newer layout is on its way
+        if (getattr(self, "_layout_mode_now", "") == "puzzle" and len(tiles) > 1
+                and not self._crop() and self.featured not in tiles):
+            # Letterboxed puzzle tiles: the black goes to the outer edges.
+            dpr = self.devicePixelRatioF()
+            result = toward_center(result, [t.aspect for t in tiles],
+                                   self.width() * dpr, self.height() * dpr)
         dpr = self.devicePixelRatioF()
         self._shown_size = (round(self.width() * dpr), round(self.height() * dpr))
         old = {id(t): self._shown_rect(t, r) for t, r in zip(self._layout_tiles, self.rects)}

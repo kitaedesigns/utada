@@ -268,6 +268,8 @@ class MainWindow(QMainWindow):
                 f"The old one was kept as {self.library_db.recovered_from}.", 15000))
         self.footer.mode_clicked.connect(self.cycle_all_end_action)
         self.footer.dice_clicked.connect(self.dice_menu)
+        self.footer.layout_clicked.connect(self.show_layout_menu)
+        self._sync_layout_button()
         self.footer.play_clicked.connect(self.toggle_play_all)
         # Ctrl+K: search files, tags, playlists, folders and commands.
         self.file_index = quickopen.FileIndex(self)
@@ -981,7 +983,7 @@ class MainWindow(QMainWindow):
         self.load(paths, start_at=start)
 
     def load(self, inputs, recursive: bool | None = None, target: Tile | None = None,
-             start_at: dict | None = None):
+             start_at: dict | None = None, undo_label: str | None = None, record=True):
         """Add files, folders and playlists as tiles; the wall holds at most MAX_TILES.
 
         Videos, GIFs and images are added in the order given (folders in natural
@@ -991,6 +993,8 @@ class MainWindow(QMainWindow):
         includes the subfolders of folders. When the wall is full, a single
         file replaces ``target`` (the tile it was dropped on) or else the tile
         clicked next. ``start_at``: {path key: seconds} to start those files at.
+        The tiles added are one undo step (``undo_label``, or "Added …"), unless
+        ``record`` is False (a caller with its own step, such as opening a wall).
         """
         c = self.canvas
         c.cancel_pick()
@@ -1129,7 +1133,27 @@ class MainWindow(QMainWindow):
             seed = saved.get("seed", 0) if isinstance(saved, dict) else 0
             self.canvas.set_seed(seed if isinstance(seed, int) and not isinstance(seed, bool) else 0)
             self._settings_changed()
+        before = set(map(id, self.canvas.tiles))
         self.canvas.add_entries(entries)
+        added = [t for t in self.canvas.tiles if id(t) not in before]
+        if record and added:
+            self._record_added(added, undo_label)
+
+    def _record_added(self, tiles: list[Tile], label: str | None = None):
+        """Adding tiles as one undo step: undo closes them, redo brings them back
+        (where they were, at the same point)."""
+        label = label or (f"Added “{tiles[0].title}”" if len(tiles) == 1
+                          else f"Added {len(tiles)} videos")
+        held = {"tiles": tiles, "states": []}
+
+        def undo():
+            held["states"] = self.canvas.remove_tiles(
+                [t for t in held["tiles"] if t in self.canvas.tiles])
+
+        def redo():
+            held["tiles"] = self.canvas.restore_tiles(held["states"]) or []
+
+        self.history.push(Step(label, undo, redo))
 
     def _ask_replace(self, entry: Entry, target: Tile | None, note: str = ""):
         """The wall is full: show ``entry`` in ``target``, or in the tile clicked next.
@@ -1293,7 +1317,7 @@ class MainWindow(QMainWindow):
                           settings=self.cfg.playlist_settings(), seed=self.canvas.layout_seed,
                           params=dict(self._playlist_params), path=self._playlist_path)
             self._playlist_path, self._playlist_params = None, {}
-            self.load([path])  # an empty wall and one playlist: its layout settings come too
+            self.load([path], record=False)  # an empty wall and one playlist: its settings too
             self._playlist_path = None  # (a saved wall updates from its own menu)
 
         def undo():
@@ -2739,6 +2763,7 @@ class MainWindow(QMainWindow):
         """Show the current settings in the menus and apply them."""
         # Checking a menu item runs its action as if clicked (turning crop on
         # would reset its amount): only update the check marks here.
+        self._sync_layout_button()
         self._syncing_menus = True
         try:
             self.mode_actions[self.cfg.layout_mode].setChecked(True)
@@ -2868,7 +2893,21 @@ class MainWindow(QMainWindow):
         self.cfg.layout_mode = mode
         self.cfg.save()
         self.canvas.schedule_relayout()
+        self._sync_layout_button()
         self.toast(LAYOUT_MODES[mode])
+
+    def _sync_layout_button(self):
+        label = LAYOUT_MODES.get(self.cfg.layout_mode, "")
+        self.footer.layout_name = label.split(" — ")[0]
+
+    def show_layout_menu(self):
+        """The footer's layout button: the Layout menu, above the button."""
+        if self.app_mode == browse.BROWSE:
+            self.set_app_mode(browse.PLAYBACK)  # (the layout is the wall's)
+        menu = self.layout_menu
+        r = self.footer.controls()["layout"]
+        at = self.footer.mapToGlobal(r.topLeft().toPoint())
+        self._show_menu(menu, at - QPoint(0, menu.sizeHint().height() + 4))
 
     def set_balance(self, balance: str):
         if self._syncing_menus:
@@ -2949,7 +2988,10 @@ class MainWindow(QMainWindow):
         picks = random.sample(videos, min(count, len(videos)))
         if self.app_mode == browse.BROWSE:
             self.set_app_mode(browse.PLAYBACK)
-        self.load(picks)
+        n = len(picks)
+        label = f"Added {n} random video{'s' * (n != 1)}"
+        self.load(picks, undo_label=label)
+        self.toast(f"{label}.", 3000, action=("Undo", self.undo))
         return picks
 
     def cycle_all_end_action(self):
@@ -3296,6 +3338,13 @@ class MainWindow(QMainWindow):
             geometry=bytes((geometry or self.saveGeometry()).toBase64()).decode("ascii"))
         self._remember_library_width()
         self._remember_details_width()
+        # Gone from the screen at once (also when closed minimized, from the
+        # taskbar): stopping the players and threads below takes a moment, and
+        # nothing should show meanwhile.
+        for popup in (self._tag_picker, self.radial):
+            if popup is not None:
+                popup.hide()
+        self.hide()
         if self._job is not None:  # a copy in progress: stop it cleanly (the original stays)
             self._job.cancel()
             self._job.wait(10)

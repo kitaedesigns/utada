@@ -3331,6 +3331,8 @@ class Sidebar(QWidget):
             if on_wall:
                 menu.addAction("Close on the wall", lambda: [
                     self.remove_from_wall_requested.emit(p) for p in on_wall])
+            menu.addAction(theme.icon("folder", theme.MUTED), "Show in Explorer\tCtrl+E",
+                           lambda: reveal_in_explorer(paths[0]))
             if self.tagging is not None:
                 menu.addSeparator()
                 fav = bool(self.favorite_check and self.favorite_check(paths))
@@ -3360,7 +3362,6 @@ class Sidebar(QWidget):
             if len(missing) == 1:
                 menu.addAction("Locate…", lambda: self.locate(missing[0]))
             menu.addSeparator()
-            menu.addAction("Show in Explorer", lambda: reveal_in_explorer(paths[0]))
             menu.addAction("Copy path", lambda: QApplication.clipboard().setText(
                 "\n".join(os.path.normpath(p) for p in paths)))
             menu.addSeparator()

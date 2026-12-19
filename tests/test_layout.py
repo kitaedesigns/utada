@@ -377,3 +377,17 @@ def test_auto_grid_is_whole_and_quick_for_any_mix(seed):
     _check_whole_and_apart(result, aspects, 2560, 1440)
     assert result.coverage >= grid_layout(aspects, 2560, 1440, gap=4).coverage - 0.05
 
+
+def test_puzzle_pictures_go_toward_the_middle():
+    from mosaicplayer.layout import LayoutResult, Rect, toward_center
+    w, h = 1600, 900
+    # Two cells side by side, each wider than its picture (bars at its sides).
+    cells = LayoutResult([Rect(0, 0, 800, 900), Rect(800, 0, 800, 900)], 0.5, 1.0, 0.0)
+    out = toward_center(cells, [4 / 9, 4 / 9], w, h).rects
+    left, right = out
+    assert abs(left.w / left.h - 4 / 9) < 1e-6 and abs(right.w / right.h - 4 / 9) < 1e-6
+    assert abs((left.x + left.w) - 800) < 1e-6 and abs(right.x - 800) < 1e-6  # touching
+    # A cell across the middle keeps its picture in the middle.
+    mid = toward_center(LayoutResult([Rect(400, 0, 800, 900)], 0.5, 1.0, 0.0), [1.0], w, h)
+    assert abs(mid.rects[0].x + mid.rects[0].w / 2 - 800) < 1e-6
+
