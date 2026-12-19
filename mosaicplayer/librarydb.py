@@ -509,10 +509,12 @@ class LibraryDB:
                              "WHERE id = ?", [*values.values(), media])
             self.con.commit()
 
-    def reconcile(self, folder: str, present: list[str], recursive=False) -> int:
+    def reconcile(self, folder: str, present: list[str], recursive=False,
+                  sizes: dict[str, int] | None = None) -> int:
         """A folder was listed: known files that vanished from it are looked for
         among the files that are new to the database (same size, then the same
-        fingerprint). Returns how many were found again."""
+        fingerprint). ``sizes`` (path -> bytes, from the listing) saves asking
+        the disk for each new file's size. Returns how many were found again."""
         base = path_key(folder).rstrip("\\/") + os.sep
         present_keys = {path_key(p): p for p in present}
         with self._lock:
@@ -525,15 +527,17 @@ class LibraryDB:
             gone = [r for r in rows if r["key"] not in present_keys and r["fingerprint"]]
             if not gone:
                 return 0
-            fresh = [p for k, p in present_keys.items() if k not in known
-                     and not self.con.execute("SELECT 1 FROM media WHERE key = ?",
-                                              (k,)).fetchone()]
+            # (Every known file under the folder is in ``known``: no query per file.)
+            fresh = [p for k, p in present_keys.items() if k not in known]
+        wanted = {r["size"] for r in gone}
         by_size: dict[int, list[str]] = {}
         for p in fresh:
             try:
-                by_size.setdefault(os.path.getsize(p), []).append(p)
+                size = sizes[p] if sizes is not None and p in sizes else os.path.getsize(p)
             except OSError:
-                pass
+                continue
+            if size in wanted:  # only a vanished file's size can match
+                by_size.setdefault(size, []).append(p)
         found = 0
         for r in gone:
             if os.path.exists(r["key"]):

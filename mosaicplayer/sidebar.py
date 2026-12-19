@@ -48,6 +48,11 @@ COLUMN_TITLES = {"name": "Name", "type": "Type", "duration": "Duration",
 PIXMAP_CACHE = 600  # thumbnails kept in memory
 PREFETCH_MS = 250  # how often the background asks for more off-screen thumbnails
 PREFETCH_BATCH = 8  # and how many at a time
+# Only this many files on from what's in view get thumbnails in the background: a
+# folder listed with its subfolders can hold thousands, and making every one's
+# thumbnail kept the disk and CPU busy for a long time (while videos played).
+PREFETCH_AHEAD = 300
+RELIST_MS, RELIST_DEEP_MS = 300, 3000  # after a change notice; with subfolders, longer
 HISTORY = 50  # folders the mouse's Back button can go back through
 WATCH_LIMIT = 200  # folders watched for changes at once (subfolder mode)
 THIS_PC = "::thispc"  # the tree's This PC heading: your usual folders and the drives
@@ -853,7 +858,8 @@ class _Lister(QObject):
                 complete = complete and done
                 if self.db is not None and done:
                     try:
-                        self.db.reconcile(folder, [i.path for i in found], recursive)
+                        self.db.reconcile(folder, [i.path for i in found], recursive,
+                                          sizes={i.path: i.size for i in found})
                     except Exception:
                         log.exception("matching moved files in %s failed", folder)
                 dirs.append(folder)
@@ -1611,8 +1617,8 @@ class Sidebar(QWidget):
         self._relisting = False
         self._scroll_kept: list[int] = []
         self._watcher = QFileSystemWatcher(self)
-        self._watcher.directoryChanged.connect(lambda _d: self._relist.start())
-        self._relist = QTimer(self, singleShot=True, interval=300)  # changes come in bursts
+        self._watcher.directoryChanged.connect(self._on_dir_changed)
+        self._relist = QTimer(self, singleShot=True, interval=RELIST_MS)  # changes come in bursts
         self._relist.timeout.connect(lambda: self._list(keep=True))
         # Thumbnails of files out of sight are made in the background too, a few
         # at a time and only while nothing on screen is waiting.
@@ -1826,7 +1832,10 @@ class Sidebar(QWidget):
         # Re-sorts and refreshes keep the place you scrolled to.
         self.model.layoutAboutToBeChanged.connect(self._keep_scroll)
         self.model.layoutChanged.connect(self._restore_scroll)
+        # Scrolling on: the background thumbnails follow (they stop PREFETCH_AHEAD on).
+        self.grid.verticalScrollBar().valueChanged.connect(lambda _v: self._prefetch.start())
         self.table = _FileTable()
+        self.table.verticalScrollBar().valueChanged.connect(lambda _v: self._prefetch.start())
         self.table.verticalHeader().hide()
         self.table.verticalHeader().setDefaultSectionSize(30)
         self.table.setShowGrid(False)
@@ -2578,13 +2587,13 @@ class Sidebar(QWidget):
         view = self._view()
         start = max(0, view.indexAt(QPoint(4, 4)).row())
         n, queued = len(m.rows), 0
-        for k in range(n):
+        for k in range(min(n, PREFETCH_AHEAD)):
             if m.prefetch(m.rows[(start + k) % n]):
                 queued += 1
                 if queued >= PREFETCH_BATCH:
                     return
         if not queued:
-            self._prefetch.stop()  # all done (until the list changes)
+            self._prefetch.stop()  # all done near the view (until it scrolls or the list changes)
 
     def _keep_scroll(self, *_):
         self._scroll_kept = [v.verticalScrollBar().value() for v in (self.grid, self.table)]
@@ -2624,7 +2633,14 @@ class Sidebar(QWidget):
         and some external ones), leaving moved files showing where they were."""
         for p in (self, self.pane):
             if p is not None:
-                p._relist.start()
+                p._relist.start(RELIST_MS)
+
+    def _on_dir_changed(self, _folder: str):
+        """Windows says a watched folder changed. A tree listed with its
+        subfolders is listed again less often: a busy subfolder (a download,
+        another program's files) re-read the whole tree every few moments."""
+        if not self._relist.isActive():
+            self._relist.start(RELIST_DEEP_MS if self._listed_with_subfolders else RELIST_MS)
 
     def _on_watched(self, gen: int, folders):
         if gen != self._listing_gen:

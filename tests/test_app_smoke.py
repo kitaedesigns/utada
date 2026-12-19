@@ -2920,7 +2920,8 @@ def test_footer_play_pauses_and_plays_every_tile(app, window, clips):
     play = f.controls()["play"]
     # Library at the left, the bell at the right, play under the wall's middle.
     k = f.controls()
-    order = ["library", "mode", "play", "volume", "clear", "details", "fullscreen", "notices"]
+    order = ["library", "dice", "mode", "play", "volume", "clear", "details", "fullscreen",
+             "notices"]
     assert all(k[a].right() < k[b].left() for a, b in zip(order, order[1:]))
     assert k["library"].left() < 20 and f.width() - k["notices"].right() < 20
     wall = c.mapTo(window, QPoint(0, 0)).x() - f.mapTo(window, QPoint(0, 0)).x() + c.width() / 2
@@ -3486,7 +3487,7 @@ def test_bookmarks_flip_per_file_and_keys_follow_the_mouse(app, window, talks, t
     ctl = f.controls()
     # Either side of the centre group, which sits under the preview's middle.
     assert ctl["library"].right() < ctl["context_left"].left()
-    assert ctl["context_left"].right() < ctl["mode"].left()
+    assert ctl["context_left"].right() < ctl["dice"].left()
     assert ctl["volume"].right() < ctl["context_right"].left()
     assert ctl["context_right"].right() < ctl["details"].left()
     window.set_app_mode("playback")
@@ -4384,6 +4385,7 @@ def test_the_dice_adds_four_random_videos_from_the_library(app, window, talks):
     assert _wait(app, lambda: len(s.model.rows) == 10)
     k = f.controls()
     assert k["library"].right() < k["dice"].left() < k["dice"].right() < k["mode"].left()
+    assert k["mode"].right() < k["play"].left()  # next to Loop, in the centre group
     window.set_app_mode(browse.BROWSE)
     point = k["dice"].center()
     _mouse(f, "press", point, Qt.LeftButton, Qt.LeftButton)  # from Browse: back to the wall
@@ -5098,7 +5100,7 @@ def test_footer_shows_performance_at_the_left(app, window, talks):
     assert "fps" in text and "GPU" in text and "/2" in text and "dropped" in text and "GB" in text
     r = f.controls()["stats"]
     k = f.controls()
-    assert k["library"].right() < r.left() and r.right() < k["mode"].left()  # bottom left
+    assert k["library"].right() < r.left() and r.right() < k["dice"].left()  # bottom left
     assert f._control_at(r.center()) is None  # just a readout
     window.set_app_mode(browse.BROWSE)
     window._update_stats()

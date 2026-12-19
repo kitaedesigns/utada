@@ -1,9 +1,9 @@
 """The footer strip under the wall (plan 2.14).
 
-Left: the Library button, the dice (four random videos from the library's
-list onto the wall), then the performance readout. Centre, under the
-viewport (the wall, or Browse's preview), not the whole window: the end mode
-(an icon: Loop / Next / Stop), play/pause, and the volume button, which opens a
+Left: the Library button, then the performance readout. Centre, under the
+viewport (the wall, or Browse's preview), not the whole window: the dice (four
+random videos from the library's list onto the wall), the end mode (an icon:
+Loop / Next / Stop), play/pause, and the volume button, which opens a
 vertical slider above it (``VolumePopup``). Right: Close all, the Tasks button
 while there are tasks, Details, Full screen and, at the far right, the
 notifications bell.
@@ -107,8 +107,16 @@ class Footer(QWidget):
         font.setPixelSize(12)
         return font
 
+    def _centre_left(self) -> float:
+        """From play's middle to the dice's left edge."""
+        return PLAY / 2 + CENTRE_GAP + BTN + 4 + BTN
+
+    def _centre_right(self) -> float:
+        """From play's middle to the volume button's right edge."""
+        return PLAY / 2 + CENTRE_GAP + BTN
+
     def _centre_width(self) -> float:
-        return BTN + CENTRE_GAP + PLAY + CENTRE_GAP + BTN
+        return self._centre_left() + self._centre_right()
 
     def _right_width(self) -> float:
         """Close all (on the wall), Tasks (if any), Details, Full screen, the bell."""
@@ -120,7 +128,7 @@ class Footer(QWidget):
         return w
 
     def _group_width(self) -> float:
-        return 2 * BTN + 4 + GROUP_GAP + self._centre_width() + GROUP_GAP + self._right_width()
+        return BTN + GROUP_GAP + self._centre_width() + GROUP_GAP + self._right_width()
 
     def set_span(self, left: float, right: float):
         """Centre the play group under ``left``..``right`` (the viewport)."""
@@ -158,16 +166,15 @@ class Footer(QWidget):
         self._place_context()
 
     def controls(self) -> dict[str, QRectF]:
-        """name -> rect. Left: "library", "dice", then "stats" (the readout, Playback,
-        if it fits). Centre, under the viewport: "mode", "play", "volume" (the
+        """name -> rect. Left: "library", then "stats" (the readout, Playback,
+        if it fits). Centre, under the viewport: "dice", "mode", "play", "volume" (the
         button that opens the slider). Right: "clear" (the wall only), "tasks"
         (if any), "details", "fullscreen", "notices" (far right). With a context
         (Browse): "context_left" / "context_right" fill the room either side of
         the centre."""
         y = (HEIGHT - BTN) / 2
         library = QRectF(PAD, y, BTN, BTN)
-        dice = QRectF(library.right() + 4, y, BTN, BTN)
-        out = {"library": library, "dice": dice}
+        out = {"library": library}
         # The right group, from the far right inwards.
         x = self.width() - PAD - BTN
         out["notices"] = QRectF(x, y, BTN, BTN)
@@ -185,18 +192,18 @@ class Footer(QWidget):
         # The centre group: play under the middle of the viewport, as far as the
         # other groups let it.
         left, right = self.span if self.span is not None else (0.0, float(self.width()))
-        half = self._centre_width() / 2
-        lo = dice.right() + GROUP_GAP + half
-        hi = right_start - GROUP_GAP - half
+        lo = library.right() + GROUP_GAP + self._centre_left()
+        hi = right_start - GROUP_GAP - self._centre_right()
         mid = (left + right) / 2
         mid = max(lo, min(mid, hi)) if lo <= hi else (lo + hi) / 2
         play = QRectF(mid - PLAY / 2, (HEIGHT - PLAY) / 2, PLAY, PLAY)
         out["mode"] = QRectF(play.left() - CENTRE_GAP - BTN, y, BTN, BTN)
+        out["dice"] = QRectF(out["mode"].left() - 4 - BTN, y, BTN, BTN)
         out["play"] = play
         out["volume"] = QRectF(play.right() + CENTRE_GAP, y, BTN, BTN)
         if self.context is not None:
-            start = dice.right() + GROUP_GAP
-            out["context_left"] = QRectF(start, 4, max(0.0, out["mode"].left() - GROUP_GAP - start),
+            start = library.right() + GROUP_GAP
+            out["context_left"] = QRectF(start, 4, max(0.0, out["dice"].left() - GROUP_GAP - start),
                                          HEIGHT - 8)
             start = out["volume"].right() + GROUP_GAP
             out["context_right"] = QRectF(start, 4, max(0.0, right_start - GROUP_GAP - start),
@@ -204,8 +211,8 @@ class Footer(QWidget):
             return out
         if self.stats:  # after the Library button, if there's room before the centre
             w = QFontMetricsF(self._stats_font()).horizontalAdvance(self.stats) + 2
-            stats = QRectF(dice.right() + 12, y, w, BTN)
-            if stats.right() <= out["mode"].left() - GROUP_GAP:
+            stats = QRectF(library.right() + 12, y, w, BTN)
+            if stats.right() <= out["dice"].left() - GROUP_GAP:
                 out["stats"] = stats
         return out
 
