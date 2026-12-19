@@ -1650,6 +1650,9 @@ class Sidebar(QWidget):
     remove_from_wall_requested = Signal(str)  # the dot on a file that is in a tile
     delete_requested = Signal(list)  # send to the Recycle Bin (only if turned on)
     rename_requested = Signal(str)  # a file to rename (F2)
+    favorite_requested = Signal(list, bool)  # paths, on (the Favorite tag)
+    cut_requested = Signal(str)  # open in LosslessCut
+    other_folder_requested = Signal(list, bool)  # paths, copy: to a folder picked now
     send_requested = Signal(list, int, bool)  # paths, destination index, copy (plan 2.11)
     move_to_folder_requested = Signal(list, str, bool)  # files dropped on a folder
     manage_destinations_requested = Signal()
@@ -1660,7 +1663,8 @@ class Sidebar(QWidget):
     # Forwarded from the second pane, so the window hears both the same way.
     FORWARDED = ("add_requested", "play_folder_requested", "remove_from_wall_requested",
                  "delete_requested", "rename_requested", "send_requested",
-                 "move_to_folder_requested",
+                 "move_to_folder_requested", "favorite_requested", "cut_requested",
+                 "other_folder_requested",
                  "manage_destinations_requested", "destination_toggled", "current_changed")
 
     def __init__(self, config: Config, parent=None, service: ThumbService | None = None,
@@ -1697,6 +1701,7 @@ class Sidebar(QWidget):
         self.tagging = None  # R22: tags and playlists (set_tagging)
         # 2.14: (paths, global pos, open_full_menu) -> shows the radial menu
         self.ring_handler = None
+        self.favorite_check = None  # paths -> all are favourites (the menu's label)
         self.browsing = False  # Browse mode (set_browse): the playing keys pass the grid
         self._kept_view = ("grid", 100)
         self.db = None
@@ -3035,6 +3040,7 @@ class Sidebar(QWidget):
                 getattr(pane, name).connect(getattr(self, name))
             pane.close_requested.connect(lambda: self.set_split(False))
             pane.ring_handler = self.ring_handler
+            pane.favorite_check = self.favorite_check
             pane.set_disk_delete(self.disk_delete)
             pane.set_destinations(self.destinations)
             pane.set_browse(self.browsing)
@@ -3181,7 +3187,9 @@ class Sidebar(QWidget):
                           lambda i=i: self.send_requested.emit(paths, i, copy))
         if self.destinations:
             sub.addSeparator()
+        sub.addAction("Other folder…", lambda: self.other_folder_requested.emit(paths, copy))
         sub.addAction("Manage destinations…", self.manage_destinations_requested.emit)
+        sub.setEnabled(bool(paths))
 
     def sort_menu(self) -> QMenu:
         """Right-click on empty space in the files: sort by, and the order."""
@@ -3215,7 +3223,6 @@ class Sidebar(QWidget):
                 index, view.selectionModel().SelectionFlag.ClearAndSelect
                 | view.selectionModel().SelectionFlag.Rows)
         chosen = self.selected_items()
-        paths = [i.path for i in chosen]
         where = view.viewport().mapToGlobal(pos)
         folders = [i.path for i in chosen if i.kind == FOLDER]
         if folders:
@@ -3232,29 +3239,37 @@ class Sidebar(QWidget):
             menu.addAction("Show in Explorer", lambda: reveal_in_explorer(folders[0]))
             menu.exec(where)
             return
-        if (paths and self.ring_handler is not None and not any(i.missing for i in chosen)
-                and not QApplication.keyboardModifiers() & Qt.ShiftModifier):
-            # The radial menu (2.14); its middle button opens this full menu.
-            self.ring_handler(paths, where, lambda: self._full_file_menu(chosen, where))
-            return
+        # One plain menu for files (the ring's actions and the rest together).
         self._full_file_menu(chosen, where)
 
     def _full_file_menu(self, chosen, where):
+        """The files' right-click menu: playing, organising, file actions, then
+        the whole list's actions."""
         paths = [i.path for i in chosen]
         menu = QMenu(self)
         if paths:
             missing = [i.path for i in chosen if i.missing]
-            fresh = [p for p in paths if os.path.normcase(os.path.abspath(p)) not in self.on_wall
-                     and p not in missing]
-            add = menu.addAction("Add to wall\tEnter", lambda: self.add_requested.emit(fresh))
+            present = [p for p in paths if p not in missing]
+            fresh = [p for p in present if os.path.normcase(os.path.abspath(p)) not in self.on_wall]
+            add = menu.addAction(theme.icon("plus", theme.MUTED), "Add to wall\tEnter",
+                                 lambda: self.add_requested.emit(fresh))
             add.setEnabled(bool(fresh))
             if not fresh:
                 add.setToolTip("Already on the wall")
             menu.addAction("Play these in one tile",
                            lambda: self.play_folder_requested.emit(paths)).setEnabled(len(paths) > 1)
+            on_wall = [p for p in paths if _key(p) in self.on_wall]
+            if on_wall:
+                menu.addAction("Close on the wall", lambda: [
+                    self.remove_from_wall_requested.emit(p) for p in on_wall])
             if self.tagging is not None:
                 menu.addSeparator()
-                menu.addAction("Tags…\tT", lambda: self.tagging.edit_tags(paths))
+                fav = bool(self.favorite_check and self.favorite_check(paths))
+                menu.addAction(theme.icon("star-filled" if fav else "star", theme.MUTED),
+                               "Remove from Favorites" if fav else "Add to Favorites",
+                               lambda: self.favorite_requested.emit(paths, not fav))
+                menu.addAction(theme.icon("tag", theme.MUTED), "Tags…\tT",
+                               lambda: self.tagging.edit_tags(paths))
                 self.tagging.playlist_menu(menu.addMenu("Add to playlist"), paths)
                 info = self.view_playlist()
                 if info is not None and info.kind == MANUAL:
@@ -3265,20 +3280,21 @@ class Sidebar(QWidget):
                     if tag is not None:
                         menu.addAction(f"Remove tag “{tag.name}”",
                                        lambda: self.tagging.remove_tag(paths, tag.name))
-                if len(missing) == 1:
-                    menu.addAction("Locate…", lambda: self.locate(missing[0]))
             menu.addSeparator()
+            self._send_menu(menu, present, copy=False)
+            self._send_menu(menu, present, copy=True)
             menu.addAction("Rename…\tF2", lambda: self.rename_requested.emit(paths[0])).setEnabled(
                 len(paths) == 1 and not missing)
+            menu.addAction(theme.icon("scissors", theme.MUTED), "Open in LosslessCut",
+                           lambda: self.cut_requested.emit(paths[0])).setEnabled(
+                len(paths) == 1 and not missing)
+            if len(missing) == 1:
+                menu.addAction("Locate…", lambda: self.locate(missing[0]))
+            menu.addSeparator()
             menu.addAction("Show in Explorer", lambda: reveal_in_explorer(paths[0]))
             menu.addAction("Copy path", lambda: QApplication.clipboard().setText(
                 "\n".join(os.path.normpath(p) for p in paths)))
-            on_wall = [p for p in paths if _key(p) in self.on_wall]
-            if on_wall:
-                menu.addAction("Close on the wall", lambda: [
-                    self.remove_from_wall_requested.emit(p) for p in on_wall])
-            self._send_menu(menu, paths, copy=False)
-            self._send_menu(menu, paths, copy=True)
+            menu.addSeparator()
             # Always offered (plan 2.15); with deleting off it asks to turn it on.
             menu.addAction(theme.icon("trash", theme.DANGER), "Delete file…\tShift+Del",
                            lambda: self.delete_requested.emit(paths))

@@ -4463,6 +4463,39 @@ def test_rename_from_the_library_follows_tiles_tags_and_undoes(app, window, talk
     c.remove_tiles(list(c.tiles))
 
 
+def test_library_right_click_is_one_plain_menu_with_the_rings_actions(app, window, talks,
+                                                                     monkeypatch):
+    s = window.sidebar
+    s.add_root(str(talks))
+    s.show_location(str(talks))
+    assert _wait(app, lambda: len(s.model.rows) == 10)
+    rings, menus = [], []
+    monkeypatch.setattr(window, "file_ring", lambda *a, **k: rings.append(a))
+    s.ring_handler = window.file_ring
+    monkeypatch.setattr(type(s), "_show_menu", lambda self, menu, where: menus.append(menu))
+    row = s.model.row_of_path(str(talks / "t2.mp4"))
+    s.grid.setCurrentIndex(s.model.index(row, 0))
+    s._file_menu(s.grid.visualRect(s.model.index(row, 0)).center())
+    assert not rings and len(menus) == 1  # no ring: the menu straight away
+    texts = _menu_texts(menus[0])
+    for name in ("Add to wall", "Add to Favorites", "Tags…", "Move to", "Copy to", "Rename…",
+                 "Open in LosslessCut", "Show in Explorer", "Delete file…"):
+        assert any(t.startswith(name) for t in texts), name
+    acts = {a.text(): a for a in menus[0].actions()}
+    move = acts["Move to"].menu()
+    assert any(a.text() == "Other folder…" for a in move.actions())
+    picked = []
+    s.other_folder_requested.connect(lambda paths, copy: picked.append((paths, copy)))
+    next(a for a in move.actions() if a.text() == "Other folder…").trigger()
+    assert picked == [([str(talks / "t2.mp4")], False)]
+    favs = []
+    monkeypatch.setattr(window, "set_favorite", lambda paths, on: favs.append((paths, on)))
+    s.favorite_requested.disconnect()
+    s.favorite_requested.connect(window.set_favorite)
+    acts["Add to Favorites"].trigger()
+    assert favs == [([str(talks / "t2.mp4")], True)]
+
+
 def test_dragging_files_over_places_opens_folders_and_drops_move(app, window, talks):
     from PySide6.QtCore import QMimeData, QUrl
     from PySide6.QtGui import QDragMoveEvent, QDropEvent

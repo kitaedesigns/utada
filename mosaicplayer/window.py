@@ -268,6 +268,13 @@ class MainWindow(QMainWindow):
         # Right-click: a ring of the main actions (moving, tags, turning the picture).
         self.radial = radial.RadialMenu(self)
         self.sidebar.ring_handler = self.file_ring
+        # The library's right-click menu (a plain menu, not the ring).
+        for pane in (self.sidebar, self.sidebar.pane):
+            if pane is not None:
+                pane.favorite_check = self.is_favorite
+        self.sidebar.favorite_requested.connect(self.set_favorite)
+        self.sidebar.cut_requested.connect(self.open_in_losslesscut)
+        self.sidebar.other_folder_requested.connect(self.send_to_folder)
         self.file_index.updated.connect(self.quick_open.refresh_entries)
         # The footer's play/pause shows whether anything plays; tiles pause and
         # play from many places (keys, bars, ends of clips), so it looks often.
