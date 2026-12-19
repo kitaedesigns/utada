@@ -1134,7 +1134,7 @@ def test_master_volume_scales_every_tile(app, window, clips, media22):
 
 def test_footer_master_controls(app, window, clips):
     from PySide6.QtCore import QEvent
-    from PySide6.QtGui import QFontMetricsF, QMouseEvent
+    from PySide6.QtGui import QMouseEvent
     from PySide6.QtWidgets import QApplication
     f = window.footer
     m = window.canvas.master
@@ -1147,21 +1147,26 @@ def test_footer_master_controls(app, window, clips):
         QApplication.sendEvent(f, QMouseEvent(kind, point, f.mapToGlobal(point), Qt.LeftButton,
                                               buttons, Qt.NoModifier))
 
-    ctrl = f.controls()
-    mute = ctrl["mute"].center()
-    send(QEvent.MouseButtonPress, mute, Qt.LeftButton)
-    send(QEvent.MouseButtonRelease, mute, Qt.NoButton)
+    # The volume button opens the vertical slider above it (no real popup here:
+    # the slider is tested on its own widget, never shown).
+    from mosaicplayer.footer import VolumePopup
+    assert "%" in f.tip("volume")
+    pop = VolumePopup(m)
+
+    def pop_send(kind, point, buttons):
+        point = QPointF(point)
+        QApplication.sendEvent(pop, QMouseEvent(kind, point, point, Qt.LeftButton, buttons,
+                                                Qt.NoModifier))
+    mute = pop.mute_rect().center()
+    pop_send(QEvent.MouseButtonPress, mute, Qt.LeftButton)
     assert m.muted and f.level_text().endswith("(muted)")
-    for level in (0.0, 0.7, 1.0):  # the readout is drawn clipped to its box: it must fit
-        m.set_volume(level)
-        needed = QFontMetricsF(f._font()).horizontalAdvance(f.level_text())
-        assert f.controls()["level"].width() >= needed, f.level_text()
-    vol = ctrl["volume"]
-    send(QEvent.MouseButtonPress, vol.center(), Qt.LeftButton)  # dragging unmutes
+    track = pop.track_rect()
+    pop_send(QEvent.MouseButtonPress, track.center(), Qt.LeftButton)  # dragging unmutes
     assert not m.muted and abs(m.volume - 0.5) < 0.02
-    send(QEvent.MouseMove, QPointF(vol.right() + 50, vol.center().y()), Qt.LeftButton)
-    send(QEvent.MouseButtonRelease, QPointF(vol.right() + 50, vol.center().y()), Qt.NoButton)
+    pop_send(QEvent.MouseMove, QPointF(track.center().x(), track.top() - 50), Qt.LeftButton)
+    pop_send(QEvent.MouseButtonRelease, QPointF(track.center().x(), track.top() - 50), Qt.NoButton)
     assert m.volume == 1.0 and f.level_text() == "100%"
+    pop.deleteLater()
     assert abs(window.canvas.tiles[0].player.volume - 100 * window.canvas.tiles[0].entry.volume) < 0.01
 
 
@@ -1275,16 +1280,13 @@ def test_footer_window_buttons(app, window):
         pump(app, 0.5)
         return window.mode
 
-    assert click("maximize") == "maximized" and "Restore" in f.tip("maximize")
+    assert "maximize" not in f.controls()  # F10 and the menu still maximize
     assert click("fullscreen") == "fullscreen" and "Leave" in f.tip("fullscreen")
-    assert click("fullscreen") == "maximized"  # the active one: back to the previous state
-    assert click("maximize") == "normal"
-    assert click("fullscreen") == "fullscreen"
-    assert click("maximize") == "maximized"  # straight from full screen
-    assert click("maximize") == "normal"
+    assert click("fullscreen") == "normal"  # the active one: back to the previous state
     window.resize(1, window.height())  # as narrow as the window gets
     pump(app, 0.3)
-    assert f.controls()["maximize"].left() > f.controls()["level"].right()
+    k = f.controls()
+    assert k["volume"].right() < k["clear"].left() and k["library"].right() < k["mode"].left()
 
 
 @pytest.mark.parametrize("mode, minimized", [
@@ -2916,13 +2918,13 @@ def test_footer_play_pauses_and_plays_every_tile(app, window, clips):
     assert _wait(app, lambda: len(c.tiles) == 3 and all(t.frames_drawn for t in c.tiles))
     assert _wait(app, lambda: f.playing)  # something plays: the button shows Pause
     play = f.controls()["play"]
-    # Every button in one row in the bottom centre, in this order.
+    # Library at the left, the bell at the right, play under the wall's middle.
     k = f.controls()
-    order = ["library", "mode", "play", "mute", "volume", "level", "clear", "maximize",
-             "fullscreen", "details"]
+    order = ["library", "mode", "play", "volume", "clear", "details", "fullscreen", "notices"]
     assert all(k[a].right() < k[b].left() for a, b in zip(order, order[1:]))
-    left, right = k["library"].left(), f.width() - k["details"].right()
-    assert abs(left - right) < 1.5 and left > 100  # centred, not at the edges
+    assert k["library"].left() < 20 and f.width() - k["notices"].right() < 20
+    wall = c.mapTo(window, QPoint(0, 0)).x() - f.mapTo(window, QPoint(0, 0)).x() + c.width() / 2
+    assert abs(play.center().x() - wall) < 1.5
     _mouse(f, "press", play.center(), Qt.LeftButton, Qt.LeftButton)
     _mouse(f, "release", play.center(), Qt.NoButton, Qt.LeftButton)
     assert _wait(app, lambda: c.all_paused() and not f.playing)
@@ -3482,9 +3484,11 @@ def test_bookmarks_flip_per_file_and_keys_follow_the_mouse(app, window, talks, t
     window._mouse_pos = lambda: centre(s)
     assert window._send_paths_now() == [str(talks / "t2.mp4")]
     ctl = f.controls()
-    assert abs(ctl["library"].left() - (f.width() - ctl["details"].right())) < 2
-    assert ctl["context_left"].right() < ctl["library"].left()  # either side of the controls
-    assert ctl["context_right"].left() > ctl["details"].right()
+    # Either side of the centre group, which sits under the preview's middle.
+    assert ctl["library"].right() < ctl["context_left"].left()
+    assert ctl["context_left"].right() < ctl["mode"].left()
+    assert ctl["volume"].right() < ctl["context_right"].left()
+    assert ctl["context_right"].right() < ctl["details"].left()
     window.set_app_mode("playback")
 
 
@@ -4331,7 +4335,7 @@ def test_videos_dragged_from_the_library_land_on_the_wall(app, window, talks):
 def test_browse_footer_volume_reaches_the_preview_and_subfolders_show_when_on(app, window,
                                                                              talks):
     from mosaicplayer import browse
-    s, f = window.sidebar, window.footer
+    s = window.sidebar
     window.resize(1600, 900)
     (talks / "Inner").mkdir()
     shutil.copy(talks / "t1.mp4", talks / "Inner" / "deep.mp4")
@@ -4343,18 +4347,22 @@ def test_browse_footer_volume_reaches_the_preview_and_subfolders_show_when_on(ap
     pv = window.preview
     assert _wait(app, lambda: pv.path == str(talks / "t3.mp4") and pv.canvas.tiles)
     tile = pv.canvas.tiles[0]
-    # The footer's volume slider, clicked a quarter of the way along: the preview's level.
-    r = f.controls()["volume"].adjusted(4, 0, -4, 0)
-    at = QPointF(r.left() + r.width() * 0.25, r.center().y())
-    _mouse(f, "press", at, Qt.LeftButton, Qt.LeftButton)
-    _mouse(f, "release", at, Qt.NoButton, Qt.LeftButton)
+    # The footer's volume slider (its popup's widget, not shown), a quarter of the
+    # way up: the preview's level.
+    from mosaicplayer.footer import VolumePopup
+    pop = VolumePopup(window.canvas.master)
+    r = pop.track_rect()
+    at = QPointF(r.center().x(), r.bottom() - r.height() * 0.25)
+    _mouse(pop, "press", at, Qt.LeftButton, Qt.LeftButton)
+    _mouse(pop, "release", at, Qt.NoButton, Qt.LeftButton)
     assert abs(pv.canvas.master.volume - 0.25) < 0.05
     assert abs(tile._effective_volume() - window.canvas.master.volume * tile.entry.volume) < 0.01
-    mute = f.controls()["mute"].center()
-    _mouse(f, "press", mute, Qt.LeftButton, Qt.LeftButton)
+    mute = pop.mute_rect().center()
+    _mouse(pop, "press", mute, Qt.LeftButton, Qt.LeftButton)
     assert pv.canvas.master.muted and tile._silent()
-    _mouse(f, "press", mute, Qt.LeftButton, Qt.LeftButton)
+    _mouse(pop, "press", mute, Qt.LeftButton, Qt.LeftButton)
     assert not pv.canvas.master.muted
+    pop.deleteLater()
     window.canvas.master.set_volume(1.0)
     window.set_app_mode(browse.PLAYBACK)
     # Include subfolders: when on, the status and the button say so.
@@ -4924,9 +4932,23 @@ def test_footer_follows_playback_and_browse(app, window, talks):
     window.set_app_mode(browse.BROWSE)
     assert f.context == pv.info_parts and all(w.isVisible() for w in pv.info_parts)
     assert "clear" not in f.controls() and "context_left" in f.controls()
-    # The controls stay exactly where they are on the Mosaic Wall.
-    for name in ("library", "play", "mute", "volume", "maximize", "fullscreen", "details"):
+    # The side buttons stay where they are on the Mosaic Wall; play goes under the
+    # preview's middle.
+    for name in ("library", "fullscreen", "details", "notices"):
         assert f.controls()[name] == wall[name], name
+    pump(app, 0.2)
+    middle = (pv.mapTo(window, QPoint(0, 0)).x() - f.mapTo(window, QPoint(0, 0)).x()
+              + pv.width() / 2)
+    assert abs(f.controls()["play"].center().x() - middle) < 1.5
+    # The mode button is the preview's Loop toggle there.
+    looping = bool(window.cfg.browse_loop)
+    assert f.browse_loop == looping and f.tip("mode").startswith("Loop")
+    point = f.controls()["mode"].center()
+    _mouse(f, "press", point, Qt.LeftButton, Qt.LeftButton)
+    assert window.cfg.browse_loop == (not looping) and f.browse_loop == (not looping)
+    assert pv.loop_button.isChecked() == (not looping) and not pv.loop_button.isVisible()
+    _mouse(f, "press", point, Qt.LeftButton, Qt.LeftButton)
+    assert window.cfg.browse_loop == looping
     row = s.model.row_of_path(str(talks / "t3.mp4"))
     s.grid.setCurrentIndex(s.model.index(row, 0))
     assert _wait(app, lambda: pv.canvas.tiles and pv.canvas.tiles[0].frames_drawn)
@@ -4942,7 +4964,6 @@ def test_footer_follows_playback_and_browse(app, window, talks):
     # No room for their names beside the controls: icons only, the name in the tooltip.
     pv._fit_buttons(120)
     assert pv.add_button.text() == "" and pv.add_button.toolTip() == "Add to wall"
-    assert pv.loop_button.toolTip().startswith("Loop\n\nOn: the video")
     pv._fit_buttons(2000)
     assert pv.add_button.text() == "Add to wall" and pv.add_button.toolTip() == ""
     # Play/pause acts on the preview, not the (paused) wall.
@@ -5045,7 +5066,7 @@ def test_adding_from_browse_carries_on_at_the_preview_time(app, window, tmp_path
     assert not new.error
     assert 4.8 <= new.progress()[0] < 8  # started there, not at the beginning
 
-def test_footer_shows_performance_at_the_right(app, window, talks):
+def test_footer_shows_performance_at_the_left(app, window, talks):
     from mosaicplayer import browse
     c, f = window.canvas, window.footer
     window.resize(1600, 800)
@@ -5055,14 +5076,14 @@ def test_footer_shows_performance_at_the_right(app, window, talks):
     text = f.stats
     assert "fps" in text and "GPU" in text and "/2" in text and "dropped" in text and "GB" in text
     r = f.controls()["stats"]
-    assert abs(r.right() - (f.width() - 10)) < 1  # bottom right
-    assert r.left() > f.controls()["details"].right()
+    k = f.controls()
+    assert k["library"].right() < r.left() and r.right() < k["mode"].left()  # bottom left
     assert f._control_at(r.center()) is None  # just a readout
     window.set_app_mode(browse.BROWSE)
     window._update_stats()
     assert f.stats == "" and "stats" not in f.controls()
     window.set_app_mode(browse.PLAYBACK)
-    window.resize(700, 800)  # no room beside the controls: left out
+    window.resize(500, 800)  # no room beside the controls: left out
     pump(app, 0.2)
     window._update_stats()
     assert "stats" not in f.controls()

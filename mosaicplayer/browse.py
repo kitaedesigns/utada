@@ -182,7 +182,10 @@ class PreviewPane(QWidget):
         row = QHBoxLayout(self.info_right)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(8)
-        self._buttons = (self.loop_button, self.add_button, self.cut_button, self.delete_button)
+        # Loop is the footer's mode button in Browse; this one only keeps the state.
+        self.loop_button.setParent(self)
+        self.loop_button.hide()
+        self._buttons = (self.add_button, self.cut_button, self.delete_button)
         self._labels = {b: b.text() for b in self._buttons}
         self._tips = {b: b.toolTip() for b in self._buttons}
         for b in self._buttons:

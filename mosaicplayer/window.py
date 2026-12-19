@@ -126,7 +126,6 @@ class MainWindow(QMainWindow):
         theme.apply()  # the one dark look (plan 2.14), before the widgets are made
         self.canvas = Canvas(config, self)
         self.footer = Footer(self.canvas.master, self)
-        self.footer.maximize_clicked.connect(self.toggle_maximized)
         self.footer.fullscreen_clicked.connect(self.toggle_fullscreen)
         self.footer.library_clicked.connect(self.toggle_library)
         self.footer.details_clicked.connect(self.toggle_details)
@@ -199,6 +198,7 @@ class MainWindow(QMainWindow):
         self.details_tab = details.EdgeTab("right", self.canvas)
         self.details_tab.clicked.connect(self.toggle_details)
         self.canvas.installEventFilter(self)
+        self.preview.installEventFilter(self)  # the footer's centre follows it
         self.app_mode = browse.PLAYBACK
         self._browse_paused: list[Tile] = []  # wall tiles paused for Browse mode
         self._auto_enhanced: Tile | None = None  # enhanced because it was focused
@@ -1718,8 +1718,9 @@ class MainWindow(QMainWindow):
         r = self.footer.controls().get("tasks")
         if r is None:
             return
-        at = self.footer.mapToGlobal(r.topLeft().toPoint())
-        menu.exec(at - QPoint(0, menu.sizeHint().height() + 4))  # above the button
+        at = self.footer.mapToGlobal(r.topRight().toPoint())
+        size = menu.sizeHint()
+        menu.exec(at - QPoint(size.width(), size.height() + 4))  # above the button
 
     def clear_finished_tasks(self):
         self.tasks = [t for t in self.tasks if t.state == tasks.RUNNING]
@@ -2146,6 +2147,7 @@ class MainWindow(QMainWindow):
             s.set_browse(True)
             self.preview.show()
             self.footer.set_context(self.preview.info_parts)  # the preview's info, below
+            self.footer.set_browse_loop(bool(self.cfg.browse_loop))
             self._remember_details_width()
             self.details_panel.hide()
             self._apply_panel_sizes()  # the library as wide as in Playback
@@ -2570,12 +2572,25 @@ class MainWindow(QMainWindow):
     def eventFilter(self, obj, event):
         if obj is self.menuBar() and event.type() in (QEvent.Resize, QEvent.Show):
             self._place_mode_switch()
-        elif obj is self.canvas and event.type() in (QEvent.Resize, QEvent.Show):
+        elif obj is self.canvas and event.type() in (QEvent.Resize, QEvent.Show, QEvent.Move):
             self.library_tab.place()
             self.details_tab.place()
+            self._place_footer_span()
+        elif obj is self.preview and event.type() in (QEvent.Resize, QEvent.Show, QEvent.Move):
+            self._place_footer_span()
         elif obj is self.footer and event.type() in (QEvent.Resize, QEvent.Move):
             self._place_task_card()
+            self._place_footer_span()
         return super().eventFilter(obj, event)
+
+    def _place_footer_span(self):
+        """The footer's play group sits under the middle of the viewport: the
+        wall, or Browse's preview."""
+        view = self.preview if self.app_mode == browse.BROWSE else self.canvas
+        if not view.isVisible():
+            return
+        left = view.mapTo(self, QPoint(0, 0)).x() - self.footer.mapTo(self, QPoint(0, 0)).x()
+        self.footer.set_span(left, left + view.width())
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -2648,7 +2663,12 @@ class MainWindow(QMainWindow):
         self.cfg.save()
 
     def cycle_all_end_action(self):
-        """The footer's "All: Loop / Next / Stop" (plan 2.13)."""
+        """The footer's end-mode button: Loop / Next / Stop for every tile (plan
+        2.13); in Browse, the preview's Loop on or off."""
+        if self.app_mode == browse.BROWSE:
+            self.preview.set_loop(not self.cfg.browse_loop)
+            self.footer.set_browse_loop(bool(self.cfg.browse_loop))
+            return
         modes = (LOOP, NEXT, STOP)
         current = self.cfg.end_action if self.cfg.end_action in modes else STOP
         new = modes[(modes.index(current) + 1) % len(modes)]
@@ -2930,9 +2950,10 @@ class MainWindow(QMainWindow):
     def show_notices(self):
         panel = self.notices_panel()
         r = self.footer.controls()["notices"]
-        at = self.footer.mapToGlobal(r.topLeft().toPoint())
+        at = self.footer.mapToGlobal(r.topRight().toPoint())
         panel.adjustSize()
-        panel.move(at - QPoint(0, panel.sizeHint().height() + 6))  # above the bell
+        size = panel.sizeHint()
+        panel.move(at - QPoint(size.width(), size.height() + 6))  # above the bell, at the right
         panel.show()
 
     def close_notice(self, notice):

@@ -1,48 +1,45 @@
 """The footer strip under the wall (plan 2.14).
 
-Left: the Library button (plan 2.7) and "All: Loop/Next/Stop" (plan 2.13).
-Centre: play/pause every tile, then the master mute, volume and level (plan
-2.5). Right: Close all, then the window buttons, Maximize and Full screen
-(plan 2.6), and last the Details panel button. It stays visible in full screen,
-so the buttons can undo it.
+Left: the Library button, then the performance readout. Centre, under the
+viewport (the wall, or Browse's preview), not the whole window: the end mode
+(an icon: Loop / Next / Stop), play/pause, and the volume button, which opens a
+vertical slider above it (``VolumePopup``). Right: Close all, the Tasks button
+while there are tasks, Details, Full screen and, at the far right, the
+notifications bell.
 
 It follows the mode: in Browse, the window gives it the preview's info, in two
-parts (``set_context``). Every control stays where it is on the Mosaic Wall
-("All: Loop" and Close all are left out); the name and facts sit to the left of
-the group, the file's buttons to its right, and play/pause acts on the preview."""
+parts (``set_context``): the name and facts between the Library button and the
+centre, the file's buttons between the centre and the right. Close all and the
+readout are left out; the mode button is the preview's Loop toggle, and
+play/pause acts on the preview."""
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QToolTip, QWidget
 
 from . import hoverbar
 from .audio import MasterAudio
-from .winmode import FULLSCREEN, MAXIMIZED, NORMAL
+from .winmode import FULLSCREEN, NORMAL
 
 HEIGHT = 40
 PAD = 10
 BTN = 28.0
-SLIDER_W = 120.0
-PLAY = 32.0  # the round play/pause-all button in the middle
-GROUP_GAP = 22.0  # between the three groups (a faint divider sits in the middle)
-WIDEST_LEVEL = "100% (muted)"  # the readout's box fits this
+PLAY = 32.0  # the round play/pause button in the middle
+CENTRE_GAP = 10.0  # between mode, play and volume
+GROUP_GAP = 22.0  # between the groups
 BACKGROUND = QColor(20, 20, 23)  # theme.PANEL
 EDGE = QColor(255, 255, 255, 20)
 ACTIVE = QColor(76, 141, 255, 70)  # the accent, as a soft tint behind an active toggle
 WHEEL_STEP = 0.05
 
-TIPS = {  # short; the volume slider and Close all say what they are
+TIPS = {  # short; Close all says what it is
     "library": "Library (Ctrl+B)",
     "details": "Details (Ctrl+I)",
     "play": "Play all (Shift+Space)",
-    "mute": "Mute all (Ctrl+M)",
-    "volume": "",
-    "maximize": "Maximize (F10)",
     "fullscreen": "Full screen (F11)",
     "clear": "",
-    "mode": "At the end of each file",
     "tasks": "Tasks: copying and moving files",
     "notices": "Notifications",
 }
@@ -51,7 +48,6 @@ ACTIVE_TIPS = {
     "library": "Library (Ctrl+B)",
     "details": "Details (Ctrl+I)",
     "play": "Pause all (Shift+Space)",
-    "maximize": "Restore (F10)",
     "fullscreen": "Leave full screen (F11)",
 }
 
@@ -59,19 +55,19 @@ ACTIVE_TIPS = {
 BROWSE_TIPS = {  # (inactive, active)
     "play": ("Play (Shift+Space)", "Pause (Shift+Space)"),
     "library": ("Back to the wall", "Back to the wall"),
+    "mode": ("Loop: off (the video stops at its end)", "Loop: on (the video plays again)"),
 }
 
 
 class Footer(QWidget):
-    maximize_clicked = Signal()
     fullscreen_clicked = Signal()
     library_clicked = Signal()
     details_clicked = Signal()
     clear_clicked = Signal()
-    mode_clicked = Signal()  # cycle the end mode for all tiles (plan 2.13)
+    mode_clicked = Signal()  # the wall: cycle the end mode (plan 2.13); Browse: Loop on/off
     play_clicked = Signal()  # pause every tile, or play them all if all are paused
     tasks_clicked = Signal()  # the Tasks button: the list of file tasks
-    notices_clicked = Signal()  # the bell at the far left: the notifications
+    notices_clicked = Signal()  # the bell at the far right: the notifications
 
     def __init__(self, master: MasterAudio, parent=None):
         super().__init__(parent)
@@ -82,20 +78,24 @@ class Footer(QWidget):
         self.details_open = False
         self.has_tiles = False  # "Clear all" is greyed out on an empty wall
         self.end_mode = hoverbar.LOOP
+        self.browse_loop = False  # Browse: the preview loops (the mode button is lit)
         self.context: tuple[QWidget, QWidget] | None = None  # Browse: the preview's info
-        self.stats = ""  # Playback: the performance readout at the right
-        # The Tasks button, after Details: None (no tasks this session), else the
-        # running task's fraction (0-1), or -1 when they have all finished.
+        self.stats = ""  # Playback: the performance readout at the left
+        # The Tasks button: None (no tasks this session), else the running task's
+        # fraction (0-1), or -1 when they have all finished.
         self.tasks: float | None = None
         self.notices = 0  # notifications in the bell's list (its badge)
+        # The viewport's left and right edges in this widget's coordinates (the
+        # window keeps them up to date); None: the whole width.
+        self.span: tuple[float, float] | None = None
+        self.popup: VolumePopup | None = None
         self.setFixedHeight(HEIGHT)
         # Never so narrow that the controls overlap.
-        self.setMinimumWidth(int(self._group_width() + 2 * PAD + 2 * (BTN + GROUP_GAP)))
+        self.setMinimumWidth(int(self._group_width() + 2 * PAD + 2 * GROUP_GAP))
         self.setMouseTracking(True)
         self.setAttribute(Qt.WA_OpaquePaintEvent)
         self._hot: str | None = None
-        self._dragging = False
-        master.changed.connect(self.update)
+        master.changed.connect(self._master_changed)
 
     # --- geometry -------------------------------------------------------------
 
@@ -104,19 +104,29 @@ class Footer(QWidget):
         font.setPixelSize(12)
         return font
 
-    def _mode_width(self) -> float:
-        return BTN + QFontMetricsF(self._font()).horizontalAdvance("All: Loop") + 12
-
-    def _level_width(self) -> float:
-        return QFontMetricsF(self._font()).horizontalAdvance(WIDEST_LEVEL) + 4
-
     def _centre_width(self) -> float:
-        return PLAY + 14 + BTN + 4 + SLIDER_W + 6 + self._level_width()
+        return BTN + CENTRE_GAP + PLAY + CENTRE_GAP + BTN
+
+    def _right_width(self) -> float:
+        """Close all (on the wall), Tasks (if any), Details, Full screen, the bell."""
+        w = 3 * BTN + 2 * 4 + 8
+        if self.context is None:
+            w += self._clear_width() + 8
+        if self.tasks is not None:
+            w += BTN + 4
+        return w
 
     def _group_width(self) -> float:
-        """Every control in one row: library, mode | play, volume | Close all, window."""
-        return (BTN + 8 + self._mode_width() + GROUP_GAP + self._centre_width() + GROUP_GAP
-                + self._clear_width() + 8 + BTN + 4 + BTN + 8 + BTN)
+        return BTN + GROUP_GAP + self._centre_width() + GROUP_GAP + self._right_width()
+
+    def set_span(self, left: float, right: float):
+        """Centre the play group under ``left``..``right`` (the viewport)."""
+        span = (float(left), float(right))
+        if span != self.span:
+            self.span = span
+            self._hot = None
+            self._place_context()
+            self.update()
 
     def set_context(self, parts: tuple[QWidget, QWidget] | None):
         """Show the preview's info (left part, right part) beside the controls
@@ -145,48 +155,53 @@ class Footer(QWidget):
         self._place_context()
 
     def controls(self) -> dict[str, QRectF]:
-        """name -> rect, all in one group in the bottom centre (2.14): "library",
-        "mode"; "play", "mute", "volume" (the slider's hit area), "level"
-        (readout); "clear", "maximize", "fullscreen", "details". With a context
-        (Browse) the same places, without "mode" and "clear", and
-        "context_left" / "context_right" filling the room on either side."""
+        """name -> rect. Left: "library", then "stats" (the readout, Playback,
+        if it fits). Centre, under the viewport: "mode", "play", "volume" (the
+        button that opens the slider). Right: "clear" (the wall only), "tasks"
+        (if any), "details", "fullscreen", "notices" (far right). With a context
+        (Browse): "context_left" / "context_right" fill the room either side of
+        the centre."""
         y = (HEIGHT - BTN) / 2
-        bell = QRectF(PAD, y, BTN, BTN)  # the notifications, at the far left
-        x = max(bell.right() + GROUP_GAP, (self.width() - self._group_width()) / 2)
-        library = QRectF(x, y, BTN, BTN)
-        mode = QRectF(library.right() + 8, y, self._mode_width(), BTN)
-        play = QRectF(mode.right() + GROUP_GAP, (HEIGHT - PLAY) / 2, PLAY, PLAY)
-        mute = QRectF(play.right() + 14, y, BTN, BTN)
-        volume = QRectF(mute.right() + 4, y, SLIDER_W, BTN)
-        level = QRectF(volume.right() + 6, y, self._level_width(), BTN)
-        clear = QRectF(level.right() + GROUP_GAP, y, self._clear_width(), BTN)
-        maximize = QRectF(clear.right() + 8, y, BTN, BTN)
-        fullscreen = QRectF(maximize.right() + 4, y, BTN, BTN)
-        details = QRectF(fullscreen.right() + 8, y, BTN, BTN)
-        end = details.right()
-        tasks = None
+        library = QRectF(PAD, y, BTN, BTN)
+        out = {"library": library}
+        # The right group, from the far right inwards.
+        x = self.width() - PAD - BTN
+        out["notices"] = QRectF(x, y, BTN, BTN)
+        x -= 8 + BTN
+        out["fullscreen"] = QRectF(x, y, BTN, BTN)
+        x -= 4 + BTN
+        out["details"] = QRectF(x, y, BTN, BTN)
         if self.tasks is not None:
-            tasks = QRectF(details.right() + 8, y, BTN, BTN)
-            end = tasks.right()
-        out = {"details": details, "library": library, "mode": mode, "clear": clear, "play": play,
-               "mute": mute, "volume": volume, "level": level, "maximize": maximize,
-               "fullscreen": fullscreen}
-        out["notices"] = bell
-        if tasks is not None:
-            out["tasks"] = tasks
+            x -= 4 + BTN
+            out["tasks"] = QRectF(x, y, BTN, BTN)
+        if self.context is None:
+            x -= 8 + self._clear_width()
+            out["clear"] = QRectF(x, y, self._clear_width(), BTN)
+        right_start = x
+        # The centre group: play under the middle of the viewport, as far as the
+        # other groups let it.
+        left, right = self.span if self.span is not None else (0.0, float(self.width()))
+        half = self._centre_width() / 2
+        lo = library.right() + GROUP_GAP + half
+        hi = right_start - GROUP_GAP - half
+        mid = (left + right) / 2
+        mid = max(lo, min(mid, hi)) if lo <= hi else (lo + hi) / 2
+        play = QRectF(mid - PLAY / 2, (HEIGHT - PLAY) / 2, PLAY, PLAY)
+        out["mode"] = QRectF(play.left() - CENTRE_GAP - BTN, y, BTN, BTN)
+        out["play"] = play
+        out["volume"] = QRectF(play.right() + CENTRE_GAP, y, BTN, BTN)
         if self.context is not None:
-            del out["mode"], out["clear"]
-            left = bell.right() + 8
-            out["context_left"] = QRectF(left, 4, max(0.0, library.left() - GROUP_GAP - left),
+            start = library.right() + GROUP_GAP
+            out["context_left"] = QRectF(start, 4, max(0.0, out["mode"].left() - GROUP_GAP - start),
                                          HEIGHT - 8)
-            right = end + GROUP_GAP
-            out["context_right"] = QRectF(right, 4, max(0.0, self.width() - PAD - right),
+            start = out["volume"].right() + GROUP_GAP
+            out["context_right"] = QRectF(start, 4, max(0.0, right_start - GROUP_GAP - start),
                                           HEIGHT - 8)
             return out
-        if self.stats:  # bottom right, if there's room beside the controls
+        if self.stats:  # after the Library button, if there's room before the centre
             w = QFontMetricsF(self._stats_font()).horizontalAdvance(self.stats) + 2
-            stats = QRectF(self.width() - PAD - w, y, w, BTN)
-            if stats.left() >= end + GROUP_GAP:
+            stats = QRectF(library.right() + 12, y, w, BTN)
+            if stats.right() <= out["mode"].left() - GROUP_GAP:
                 out["stats"] = stats
         return out
 
@@ -204,7 +219,7 @@ class Footer(QWidget):
             self.update()
 
     def set_stats(self, text: str):
-        """The performance readout at the right (Playback); "" hides it."""
+        """The performance readout at the left (Playback); "" hides it."""
         if text != self.stats:
             self.stats = text
             self.update()
@@ -230,6 +245,11 @@ class Footer(QWidget):
             self.end_mode = mode
             self.update()
 
+    def set_browse_loop(self, on: bool):
+        if on != self.browse_loop:
+            self.browse_loop = on
+            self.update()
+
     def set_has_tiles(self, on: bool):
         if on != self.has_tiles:
             self.has_tiles = on
@@ -237,7 +257,7 @@ class Footer(QWidget):
 
     def _control_at(self, pos: QPointF) -> str | None:
         for name, r in self.controls().items():
-            if name not in ("level", "context_left", "context_right", "stats") and r.contains(pos) and (
+            if name not in ("context_left", "context_right", "stats") and r.contains(pos) and (
                     name not in ("clear", "play") or self.has_tiles):
                 return name
         return None
@@ -262,17 +282,23 @@ class Footer(QWidget):
         return ((name == "library" and self.library_open)
                 or (name == "details" and self.details_open)
                 or (name == "play" and self.playing)
-                or (name == "maximize" and self.mode == MAXIMIZED)
-                or (name == "fullscreen" and self.mode == FULLSCREEN))
+                or (name == "fullscreen" and self.mode == FULLSCREEN)
+                or (name == "mode" and self.context is not None and self.browse_loop)
+                or (name == "volume" and self.popup is not None and self.popup.isVisible()))
 
     def tip(self, name: str) -> str:
+        if name == "volume":
+            return f"Volume: {self.level_text()} (click for the slider; Ctrl+M mutes)"
         if self.context is not None and name in BROWSE_TIPS:
             return BROWSE_TIPS[name][self._is_active(name)]
+        if name == "mode":
+            mode = self.end_mode if self.end_mode in hoverbar.MODES else hoverbar.LOOP
+            return f"At the end of each file: {hoverbar.MODE_LABELS[mode]} (click to change)"
         return (ACTIVE_TIPS if self._is_active(name) else TIPS)[name]
 
-    def volume_at(self, x: float) -> float:
-        r = self.controls()["volume"].adjusted(4, 0, -4, 0)
-        return max(0.0, min((x - r.left()) / r.width(), 1.0))
+    def level_text(self) -> str:
+        level = f"{round(self.master.volume * 100)}%"
+        return f"{level} (muted)" if self.master.muted else level
 
     # --- painting -------------------------------------------------------------
 
@@ -283,15 +309,9 @@ class Footer(QWidget):
         p.fillRect(QRectF(0, 0, self.width(), 1), EDGE)
         p.setFont(self._font())
         c = self.controls()
-        browsing = "context_left" in c
-        pairs = ((("library", "play"), ("level", "maximize")) if browsing
-                 else (("mode", "play"), ("level", "clear")))
-        for a, b in pairs:  # dividers between the groups
-            x = round((c[a].right() + c[b].left()) / 2) + 0.5
-            p.fillRect(QRectF(x, (HEIGHT - 16) / 2, 1, 16), EDGE)
         self._paint_play(p, c["play"])
-        for name in ("library", "mute", "mode", "clear", "maximize", "fullscreen", "details",
-                     "tasks", "notices"):
+        for name in ("library", "mode", "volume", "clear", "fullscreen", "details", "tasks",
+                     "notices"):
             if name not in c:
                 continue
             fill = (ACTIVE if self._is_active(name)
@@ -300,42 +320,35 @@ class Footer(QWidget):
                 p.setPen(Qt.NoPen)
                 p.setBrush(fill)
                 p.drawRoundedRect(c[name], 6, 6)
-        if not browsing:
-            self._paint_wall_controls(p, c)
+        if "clear" in c:
+            self._paint_clear(p, c["clear"])
+        if self.context is not None:
+            mode = hoverbar.LOOP
+        else:
+            mode = self.end_mode if self.end_mode in hoverbar.MODES else hoverbar.LOOP
+        hoverbar._icon(p, mode, c["mode"])
         _library_icon(p, c["library"])
         _library_icon(p, c["details"], right=True)
-        _maximize_icon(p, c["maximize"], restore=self.mode == MAXIMIZED)
         hoverbar._icon(p, "unfocus" if self.mode == FULLSCREEN else "focus", c["fullscreen"])
-        hoverbar._icon(p, "mute" if self.master.muted else "vol", c["mute"])
-        hoverbar._slider(p, c["volume"].adjusted(4, 0, -4, 0), self.master.volume,
-                         hoverbar.MUTED if self.master.muted else hoverbar.ACCENT_COLOR)
-        p.setPen(hoverbar.MUTED if self.master.muted else hoverbar.TEXT)
-        p.drawText(c["level"], Qt.AlignVCenter | Qt.AlignLeft, self.level_text())
+        hoverbar._icon(p, "mute" if self.master.muted else "vol", c["volume"])
         if "tasks" in c:
             _tasks_icon(p, c["tasks"], self.tasks)
         _bell_icon(p, c["notices"], self.notices)
         if "stats" in c:
             p.setFont(self._stats_font())
             p.setPen(hoverbar.MUTED)
-            p.drawText(c["stats"], Qt.AlignVCenter | Qt.AlignRight, self.stats)
+            p.drawText(c["stats"], Qt.AlignVCenter | Qt.AlignLeft, self.stats)
         p.end()
 
-    def _paint_wall_controls(self, p: QPainter, c: dict):
-        """Close all and "All: Loop" (Mosaic Wall only)."""
+    def _paint_clear(self, p: QPainter, r: QRectF):
+        """Close all (Mosaic Wall only)."""
         color = hoverbar.TEXT if self.has_tiles else QColor(110, 110, 114)
-        r = c["clear"]
         x, cy = r.left() + 13, r.center().y()  # a small X before the label
         p.setPen(QPen(color, 1.4))
         p.drawLine(QPointF(x - 3.5, cy - 3.5), QPointF(x + 3.5, cy + 3.5))
         p.drawLine(QPointF(x - 3.5, cy + 3.5), QPointF(x + 3.5, cy - 3.5))
         p.setPen(color)
         p.drawText(r.adjusted(22, 0, 0, 0), Qt.AlignVCenter | Qt.AlignLeft, CLEAR_LABEL)
-        mode = self.end_mode if self.end_mode in hoverbar.MODES else hoverbar.LOOP
-        r = c["mode"]
-        hoverbar._icon(p, mode, QRectF(r.left() + 2, r.top(), BTN - 4, BTN))
-        p.setPen(hoverbar.TEXT)
-        p.drawText(QRectF(r.left() + BTN, r.top(), r.width() - BTN, r.height()),
-                   Qt.AlignVCenter | Qt.AlignLeft, f"All: {hoverbar.MODE_LABELS[mode]}")
 
     def _paint_play(self, p: QPainter, r: QRectF):
         """A round button: white when it can act, with Pause while anything plays."""
@@ -353,9 +366,26 @@ class Footer(QWidget):
         else:
             p.drawPolygon([QPointF(x - 3.5, y - 6.5), QPointF(x + 6.5, y), QPointF(x - 3.5, y + 6.5)])
 
-    def level_text(self) -> str:
-        level = f"{round(self.master.volume * 100)}%"
-        return f"{level} (muted)" if self.master.muted else level
+    # --- the volume slider ------------------------------------------------------
+
+    def show_volume(self):
+        """Open the vertical slider above the volume button (or close it)."""
+        if self.popup is not None and self.popup.isVisible():
+            self.popup.hide()
+            return
+        if self.popup is None:
+            self.popup = VolumePopup(self.master, self)
+            self.popup.closed.connect(self.update)
+        r = self.controls()["volume"]
+        top = self.mapToGlobal(QPoint(round(r.center().x()), round(r.top())))
+        self.popup.move(top.x() - self.popup.width() // 2, top.y() - self.popup.height() - 6)
+        self.popup.show()
+        self.update()
+
+    def _master_changed(self):
+        self.update()
+        if self.popup is not None:
+            self.popup.update()
 
     # --- mouse ----------------------------------------------------------------
 
@@ -369,17 +399,12 @@ class Footer(QWidget):
             self.details_clicked.emit()
         elif name == "play":
             self.play_clicked.emit()
-        elif name == "mute":
-            self.master.set_muted(not self.master.muted)
         elif name == "volume":
-            self._dragging = True
-            self._slide(event.position().x())
+            self.show_volume()
         elif name == "clear":
             self.clear_clicked.emit()
         elif name == "mode":
             self.mode_clicked.emit()
-        elif name == "maximize":
-            self.maximize_clicked.emit()
         elif name == "fullscreen":
             self.fullscreen_clicked.emit()
         elif name == "tasks":
@@ -388,11 +413,7 @@ class Footer(QWidget):
             self.notices_clicked.emit()
 
     def mouseMoveEvent(self, event):
-        pos = event.position()
-        if self._dragging:
-            self._slide(pos.x())
-            return
-        hot = self._control_at(pos)
+        hot = self._control_at(event.position())
         if hot != self._hot:
             self._hot = hot
             self.update()
@@ -400,11 +421,6 @@ class Footer(QWidget):
                 QToolTip.showText(event.globalPosition().toPoint(), self.tip(hot), self)
             else:
                 QToolTip.hideText()
-
-    def mouseReleaseEvent(self, event):
-        if event.button() == Qt.LeftButton and self._dragging:
-            self._dragging = False
-            self._slide(event.position().x())
 
     def mouseDoubleClickEvent(self, event):
         pass  # Qt already sent a press for the second click; acting again would undo it
@@ -415,16 +431,111 @@ class Footer(QWidget):
             self.update()
 
     def wheelEvent(self, event):
-        if self._control_at(event.position()) not in ("mute", "volume"):
+        if self._control_at(event.position()) != "volume":
             return
         steps = event.angleDelta().y() / 120
         if steps:
             self.master.set_volume(self.master.volume + steps * WHEEL_STEP)
 
-    def _slide(self, x: float):
+
+class VolumePopup(QWidget):
+    """The footer's volume: a vertical slider in a small panel above the button,
+    with the level at the top and a mute button at the bottom. A click outside
+    closes it (a Qt popup)."""
+
+    closed = Signal()
+    WIDTH, HEIGHT = 52, 190
+    TRACK_TOP, TRACK_BOTTOM = 30.0, 150.0  # the slider's ends, from the top
+
+    def __init__(self, master: MasterAudio, parent=None):
+        super().__init__(parent, Qt.Popup | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
+        self.master = master
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setFixedSize(self.WIDTH, self.HEIGHT)
+        self.setMouseTracking(True)
+        self._dragging = False
+        self._hot = False  # the mouse is on the mute button
+
+    def mute_rect(self) -> QRectF:
+        return QRectF((self.WIDTH - BTN) / 2, self.HEIGHT - BTN - 6, BTN, BTN)
+
+    def track_rect(self) -> QRectF:
+        x = self.WIDTH / 2
+        return QRectF(x - 2, self.TRACK_TOP, 4, self.TRACK_BOTTOM - self.TRACK_TOP)
+
+    def volume_at(self, y: float) -> float:
+        span = self.TRACK_BOTTOM - self.TRACK_TOP
+        return max(0.0, min((self.TRACK_BOTTOM - y) / span, 1.0))
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(QPen(EDGE, 1))
+        p.setBrush(BACKGROUND)
+        p.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 8, 8)
+        font = QFont(self.font())
+        font.setPixelSize(11)
+        p.setFont(font)
+        p.setPen(hoverbar.MUTED if self.master.muted else hoverbar.TEXT)
+        p.drawText(QRectF(0, 6, self.WIDTH, 18), Qt.AlignCenter,
+                   f"{round(self.master.volume * 100)}%")
+        track = self.track_rect()
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(255, 255, 255, 40))
+        p.drawRoundedRect(track, 2, 2)
+        y = self.TRACK_BOTTOM - self.master.volume * (self.TRACK_BOTTOM - self.TRACK_TOP)
+        p.setBrush(hoverbar.MUTED if self.master.muted else hoverbar.ACCENT_COLOR)
+        p.drawRoundedRect(QRectF(track.left(), y, track.width(), self.TRACK_BOTTOM - y), 2, 2)
+        p.setBrush(QColor(255, 255, 255))
+        p.drawEllipse(QPointF(track.center().x(), y), 6, 6)
+        m = self.mute_rect()
+        if self._hot or self.master.muted:
+            p.setBrush(ACTIVE if self.master.muted else hoverbar.HOVER_FILL)
+            p.drawRoundedRect(m, 6, 6)
+        hoverbar._icon(p, "mute" if self.master.muted else "vol", m)
+        p.end()
+
+    def _slide(self, y: float):
         if self.master.muted:
             self.master.set_muted(False)  # dragging the volume unmutes, like the tiles
-        self.master.set_volume(self.volume_at(x))
+        self.master.set_volume(self.volume_at(y))
+
+    def mousePressEvent(self, event):
+        if not self.rect().contains(event.position().toPoint()):
+            super().mousePressEvent(event)  # outside: the popup closes
+            return
+        if event.button() != Qt.LeftButton:
+            return
+        pos = event.position()
+        if self.mute_rect().contains(pos):
+            self.master.set_muted(not self.master.muted)
+        elif pos.y() < self.mute_rect().top() - 4:
+            self._dragging = True
+            self._slide(pos.y())
+
+    def mouseMoveEvent(self, event):
+        if self._dragging:
+            self._slide(event.position().y())
+            return
+        hot = self.mute_rect().contains(event.position())
+        if hot != self._hot:
+            self._hot = hot
+            self.update()
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton and self._dragging:
+            self._dragging = False
+            self._slide(event.position().y())
+
+    def wheelEvent(self, event):
+        steps = event.angleDelta().y() / 120
+        if steps:
+            self.master.set_volume(self.master.volume + steps * WHEEL_STEP)
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self._dragging = False
+        self.closed.emit()
 
 
 def _library_icon(p: QPainter, box: QRectF, right=False):
@@ -435,19 +546,6 @@ def _library_icon(p: QPainter, box: QRectF, right=False):
     p.drawRoundedRect(QRectF(x - 7, y - 5.5, 14, 11), 2, 2)
     bar = x + 2.5 if right else x - 2.5
     p.drawLine(QPointF(bar, y - 5.5), QPointF(bar, y + 5.5))
-
-
-def _maximize_icon(p: QPainter, box: QRectF, restore: bool):
-    """One square; two overlapping ones for Restore (as on a Windows title bar)."""
-    x, y = box.center().x(), box.center().y()
-    p.setPen(QPen(hoverbar.TEXT, 1.4))
-    p.setBrush(Qt.NoBrush)
-    if restore:
-        p.drawPolyline([QPointF(x - 2, y - 3), QPointF(x - 2, y - 5.5), QPointF(x + 5.5, y - 5.5),
-                        QPointF(x + 5.5, y + 2), QPointF(x + 3, y + 2)])
-        p.drawRect(QRectF(x - 5.5, y - 2.5, 8, 8))
-    else:
-        p.drawRect(QRectF(x - 5.5, y - 5.5, 11, 11))
 
 
 def _tasks_icon(p: QPainter, r: QRectF, value: float | None):
