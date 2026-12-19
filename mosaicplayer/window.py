@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import random
 import sys
 import time
 from dataclasses import fields
@@ -255,6 +256,7 @@ class MainWindow(QMainWindow):
                 "The tags and playlists file was damaged, so a new one was started. "
                 f"The old one was kept as {self.library_db.recovered_from}.", 15000))
         self.footer.mode_clicked.connect(self.cycle_all_end_action)
+        self.footer.dice_clicked.connect(self.feeling_lucky)
         self.footer.play_clicked.connect(self.toggle_play_all)
         # Ctrl+K: search files, tags, playlists, folders and commands.
         self.file_index = quickopen.FileIndex(self)
@@ -2661,6 +2663,22 @@ class MainWindow(QMainWindow):
         self._applied_end_action = action
         self.footer.set_end_mode(action)
         self.cfg.save()
+
+    def feeling_lucky(self, count: int = 4):
+        """The footer's dice: ``count`` random videos from the library's list (the
+        folder, playlist or tag shown, as filtered; not ones already on the wall)
+        are added to the wall. From Browse, it goes back to the wall first."""
+        shown = {os.path.normcase(t.entry.path) for t in self.canvas.tiles}
+        videos = [i.path for i in self.sidebar.model.rows
+                  if i.kind == VIDEO and os.path.normcase(i.path) not in shown]
+        if not videos:
+            self.toast("No videos to pick from: open a folder in the library first.")
+            return []
+        picks = random.sample(videos, min(count, len(videos)))
+        if self.app_mode == browse.BROWSE:
+            self.set_app_mode(browse.PLAYBACK)
+        self.load(picks)
+        return picks
 
     def cycle_all_end_action(self):
         """The footer's end-mode button: Loop / Next / Stop for every tile (plan

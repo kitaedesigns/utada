@@ -4376,6 +4376,27 @@ def test_browse_footer_volume_reaches_the_preview_and_subfolders_show_when_on(ap
     assert "subfolders" not in s.status.text()
 
 
+def test_the_dice_adds_four_random_videos_from_the_library(app, window, talks):
+    from mosaicplayer import browse
+    c, s, f = window.canvas, window.sidebar, window.footer
+    s.add_root(str(talks))
+    s.show_location(str(talks))
+    assert _wait(app, lambda: len(s.model.rows) == 10)
+    k = f.controls()
+    assert k["library"].right() < k["dice"].left() < k["dice"].right() < k["mode"].left()
+    window.set_app_mode(browse.BROWSE)
+    point = k["dice"].center()
+    _mouse(f, "press", point, Qt.LeftButton, Qt.LeftButton)  # from Browse: back to the wall
+    assert window.app_mode == browse.PLAYBACK
+    assert _wait(app, lambda: len(c.tiles) == 4)
+    first = {t.entry.path for t in c.tiles}
+    assert first <= {str(talks / n) for n in os.listdir(talks)}
+    picks = window.feeling_lucky()  # never one that is already on the wall
+    assert len(picks) == 4 and not set(picks) & first
+    assert _wait(app, lambda: len(c.tiles) == 8)
+    c.remove_tiles(list(c.tiles))  # (Close all would ask first)
+
+
 def test_searching_looks_in_subfolders_without_the_button(app, window, talks):
     from mosaicplayer import library
     s = window.sidebar

@@ -1,6 +1,7 @@
 """The footer strip under the wall (plan 2.14).
 
-Left: the Library button, then the performance readout. Centre, under the
+Left: the Library button, the dice (four random videos from the library's
+list onto the wall), then the performance readout. Centre, under the
 viewport (the wall, or Browse's preview), not the whole window: the end mode
 (an icon: Loop / Next / Stop), play/pause, and the volume button, which opens a
 vertical slider above it (``VolumePopup``). Right: Close all, the Tasks button
@@ -42,6 +43,7 @@ TIPS = {  # short; Close all says what it is
     "clear": "",
     "tasks": "Tasks: copying and moving files",
     "notices": "Notifications",
+    "dice": "Feeling lucky: 4 random videos from the library's list, onto the wall",
 }
 CLEAR_LABEL = "Close all"
 ACTIVE_TIPS = {
@@ -68,6 +70,7 @@ class Footer(QWidget):
     play_clicked = Signal()  # pause every tile, or play them all if all are paused
     tasks_clicked = Signal()  # the Tasks button: the list of file tasks
     notices_clicked = Signal()  # the bell at the far right: the notifications
+    dice_clicked = Signal()  # feeling lucky: random videos from the library onto the wall
 
     def __init__(self, master: MasterAudio, parent=None):
         super().__init__(parent)
@@ -117,7 +120,7 @@ class Footer(QWidget):
         return w
 
     def _group_width(self) -> float:
-        return BTN + GROUP_GAP + self._centre_width() + GROUP_GAP + self._right_width()
+        return 2 * BTN + 4 + GROUP_GAP + self._centre_width() + GROUP_GAP + self._right_width()
 
     def set_span(self, left: float, right: float):
         """Centre the play group under ``left``..``right`` (the viewport)."""
@@ -155,7 +158,7 @@ class Footer(QWidget):
         self._place_context()
 
     def controls(self) -> dict[str, QRectF]:
-        """name -> rect. Left: "library", then "stats" (the readout, Playback,
+        """name -> rect. Left: "library", "dice", then "stats" (the readout, Playback,
         if it fits). Centre, under the viewport: "mode", "play", "volume" (the
         button that opens the slider). Right: "clear" (the wall only), "tasks"
         (if any), "details", "fullscreen", "notices" (far right). With a context
@@ -163,7 +166,8 @@ class Footer(QWidget):
         the centre."""
         y = (HEIGHT - BTN) / 2
         library = QRectF(PAD, y, BTN, BTN)
-        out = {"library": library}
+        dice = QRectF(library.right() + 4, y, BTN, BTN)
+        out = {"library": library, "dice": dice}
         # The right group, from the far right inwards.
         x = self.width() - PAD - BTN
         out["notices"] = QRectF(x, y, BTN, BTN)
@@ -182,7 +186,7 @@ class Footer(QWidget):
         # other groups let it.
         left, right = self.span if self.span is not None else (0.0, float(self.width()))
         half = self._centre_width() / 2
-        lo = library.right() + GROUP_GAP + half
+        lo = dice.right() + GROUP_GAP + half
         hi = right_start - GROUP_GAP - half
         mid = (left + right) / 2
         mid = max(lo, min(mid, hi)) if lo <= hi else (lo + hi) / 2
@@ -191,7 +195,7 @@ class Footer(QWidget):
         out["play"] = play
         out["volume"] = QRectF(play.right() + CENTRE_GAP, y, BTN, BTN)
         if self.context is not None:
-            start = library.right() + GROUP_GAP
+            start = dice.right() + GROUP_GAP
             out["context_left"] = QRectF(start, 4, max(0.0, out["mode"].left() - GROUP_GAP - start),
                                          HEIGHT - 8)
             start = out["volume"].right() + GROUP_GAP
@@ -200,7 +204,7 @@ class Footer(QWidget):
             return out
         if self.stats:  # after the Library button, if there's room before the centre
             w = QFontMetricsF(self._stats_font()).horizontalAdvance(self.stats) + 2
-            stats = QRectF(library.right() + 12, y, w, BTN)
+            stats = QRectF(dice.right() + 12, y, w, BTN)
             if stats.right() <= out["mode"].left() - GROUP_GAP:
                 out["stats"] = stats
         return out
@@ -310,7 +314,7 @@ class Footer(QWidget):
         p.setFont(self._font())
         c = self.controls()
         self._paint_play(p, c["play"])
-        for name in ("library", "mode", "volume", "clear", "fullscreen", "details", "tasks",
+        for name in ("library", "dice", "mode", "volume", "clear", "fullscreen", "details", "tasks",
                      "notices"):
             if name not in c:
                 continue
@@ -328,6 +332,7 @@ class Footer(QWidget):
             mode = self.end_mode if self.end_mode in hoverbar.MODES else hoverbar.LOOP
         hoverbar._icon(p, mode, c["mode"])
         _library_icon(p, c["library"])
+        _dice_icon(p, c["dice"])
         _library_icon(p, c["details"], right=True)
         hoverbar._icon(p, "unfocus" if self.mode == FULLSCREEN else "focus", c["fullscreen"])
         hoverbar._icon(p, "mute" if self.master.muted else "vol", c["volume"])
@@ -411,6 +416,8 @@ class Footer(QWidget):
             self.tasks_clicked.emit()
         elif name == "notices":
             self.notices_clicked.emit()
+        elif name == "dice":
+            self.dice_clicked.emit()
 
     def mouseMoveEvent(self, event):
         hot = self._control_at(event.position())
@@ -546,6 +553,21 @@ def _library_icon(p: QPainter, box: QRectF, right=False):
     p.drawRoundedRect(QRectF(x - 7, y - 5.5, 14, 11), 2, 2)
     bar = x + 2.5 if right else x - 2.5
     p.drawLine(QPointF(bar, y - 5.5), QPointF(bar, y + 5.5))
+
+
+def _dice_icon(p: QPainter, box: QRectF):
+    """A die showing four (the four videos it picks)."""
+    p.save()
+    c = box.center()
+    p.setPen(QPen(hoverbar.TEXT, 1.4))
+    p.setBrush(Qt.NoBrush)
+    p.drawRoundedRect(QRectF(c.x() - 7, c.y() - 7, 14, 14), 3, 3)
+    p.setPen(Qt.NoPen)
+    p.setBrush(hoverbar.TEXT)
+    for dx in (-3.2, 3.2):
+        for dy in (-3.2, 3.2):
+            p.drawEllipse(QPointF(c.x() + dx, c.y() + dy), 1.4, 1.4)
+    p.restore()
 
 
 def _tasks_icon(p: QPainter, r: QRectF, value: float | None):
