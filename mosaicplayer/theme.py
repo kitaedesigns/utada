@@ -39,8 +39,9 @@ STYLE = f"""
 * {{ outline: 0; }}
 QWidget {{ color: {TEXT}; font-size: 13px; }}
 QMainWindow, QDialog {{ background: {BG}; }}
-QToolTip {{ background: {RAISED}; color: {TEXT}; border: 1px solid {BORDER};
-    border-radius: 6px; padding: 4px 8px; }}
+QToolTip {{ background: rgba(32, 32, 37, 0.80); color: rgba(245, 245, 247, 0.92);
+    border: 1px solid rgba(255, 255, 255, 0.10); border-radius: 8px; padding: 3px 8px;
+    font-size: 12px; }}
 
 QMenuBar {{ background: {PANEL}; color: {MUTED}; border-bottom: 1px solid {BORDER};
     padding: 2px 4px; }}
@@ -259,11 +260,18 @@ def dark_title_bar(widget: QWidget) -> bool:
 
 
 class _Chrome(QObject):
-    """Rounded menu popups, and dark title bars on every new window."""
+    """Rounded menu popups and tooltips (see-through, so the round corners and
+    the glassy tooltip background show), and dark title bars on every new window."""
 
     def eventFilter(self, obj, event):
         kind = event.type()
         if kind == QEvent.Polish and isinstance(obj, QMenu):
+            if not obj.property("_diva_round"):
+                obj.setProperty("_diva_round", True)
+                obj.setWindowFlags(obj.windowFlags() | Qt.FramelessWindowHint
+                                   | Qt.NoDropShadowWindowHint)
+                obj.setAttribute(Qt.WA_TranslucentBackground)
+        elif kind == QEvent.Polish and obj.inherits("QTipLabel"):
             if not obj.property("_diva_round"):
                 obj.setProperty("_diva_round", True)
                 obj.setWindowFlags(obj.windowFlags() | Qt.FramelessWindowHint

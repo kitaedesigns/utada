@@ -43,7 +43,7 @@ TIPS = {  # short; Close all says what it is
     "clear": "",
     "tasks": "Tasks: copying and moving files",
     "notices": "Notifications",
-    "dice": "Feeling lucky: 4 random videos from the library's list, onto the wall",
+    "dice": "Feeling lucky: 4 random videos",
 }
 CLEAR_LABEL = "Close all"
 ACTIVE_TIPS = {
@@ -57,7 +57,7 @@ ACTIVE_TIPS = {
 BROWSE_TIPS = {  # (inactive, active)
     "play": ("Play (Shift+Space)", "Pause (Shift+Space)"),
     "library": ("Back to the wall", "Back to the wall"),
-    "mode": ("Loop: off (the video stops at its end)", "Loop: on (the video plays again)"),
+    "mode": ("Loop off", "Loop on"),
 }
 
 
@@ -292,12 +292,12 @@ class Footer(QWidget):
 
     def tip(self, name: str) -> str:
         if name == "volume":
-            return f"Volume: {self.level_text()} (click for the slider; Ctrl+M mutes)"
+            return f"Volume {self.level_text()}"
         if self.context is not None and name in BROWSE_TIPS:
             return BROWSE_TIPS[name][self._is_active(name)]
         if name == "mode":
             mode = self.end_mode if self.end_mode in hoverbar.MODES else hoverbar.LOOP
-            return f"At the end of each file: {hoverbar.MODE_LABELS[mode]} (click to change)"
+            return f"End of file: {hoverbar.MODE_LABELS[mode]}"
         return (ACTIVE_TIPS if self._is_active(name) else TIPS)[name]
 
     def level_text(self) -> str:
