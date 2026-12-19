@@ -239,3 +239,26 @@ def test_rename_takes_its_subtitles_along_and_undoes(tmp_path):
     undo(result.source, result.target, False, result.sidecars)
     assert sorted(os.listdir(tmp_path)) == ["clip.en.srt", "clip.mp4", "clip.srt", "other.srt"]
 
+
+def test_destination_checks_never_wait_and_are_remembered(tmp_path, monkeypatch):
+    import threading
+    import time as _time
+    from mosaicplayer import destinations
+    release, calls = threading.Event(), []
+
+    def slow(self):
+        calls.append(self.path)
+        release.wait(5)  # an offline network drive
+        return "the folder is missing or offline"
+    monkeypatch.setattr(destinations.Destination, "problem", slow)
+    cache = destinations.StatusCache(max_age=60)
+    dest = destinations.Destination("Far", str(tmp_path / "far"))
+    started = _time.monotonic()
+    assert cache.problem(dest) is None  # not known yet: usable, and no waiting
+    assert cache.problem(dest) is None and _time.monotonic() - started < 0.5
+    release.set()
+    end = _time.monotonic() + 5
+    while cache.problem(dest) is None and _time.monotonic() < end:
+        _time.sleep(0.01)
+    assert cache.problem(dest) == "the folder is missing or offline"
+    assert len(calls) == 1  # asked once, then remembered

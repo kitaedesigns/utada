@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 from dataclasses import asdict, dataclass, field
 
@@ -30,6 +31,43 @@ class Destination:
     def problem(self) -> str | None:
         """Why the folder can't be used right now (shown with a warning icon)."""
         return fileops.check_destination(self.path, self.create_missing)
+
+
+class StatusCache:
+    """Destinations' problems (``Destination.problem``), checked on background
+    threads and remembered for ``max_age`` seconds. A folder on an offline
+    network drive can take seconds to answer, and the right-click ring and its
+    menus must open at once. Until a folder's first answer it counts as usable;
+    the move itself checks again before it starts."""
+
+    def __init__(self, max_age: float = 5.0):
+        self.max_age = max_age
+        self._known: dict[tuple, tuple[float, str | None]] = {}
+        self._pending: set[tuple] = set()
+        self._lock = threading.Lock()
+
+    def problem(self, dest: "Destination") -> str | None:
+        key = (dest.path, dest.create_missing)
+        with self._lock:
+            hit = self._known.get(key)
+            stale = hit is None or time.monotonic() - hit[0] > self.max_age
+            start = stale and key not in self._pending
+            if start:
+                self._pending.add(key)
+        if start:
+            # A daemon thread each: a stuck network check never holds up closing.
+            threading.Thread(target=self._check, args=(key, dest), name="dest-check",
+                             daemon=True).start()
+        return hit[1] if hit is not None else None
+
+    def _check(self, key, dest):
+        try:
+            found = dest.problem()
+        except Exception:  # noqa: BLE001 - unknown: let the move itself say
+            found = None
+        with self._lock:
+            self._known[key] = (time.monotonic(), found)
+            self._pending.discard(key)
 
 
 def _valid_color(value) -> bool:

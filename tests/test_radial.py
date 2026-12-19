@@ -78,3 +78,27 @@ def test_many_items_widen_the_ring_so_bubbles_never_touch(ring):
     assert ring.index_at(ring.item_center(10)) == 10
     ring.items = six
     assert ring.ring == radial.RING  # six fit at the usual size
+
+
+def test_opening_draws_the_disc_once_and_hover_repaints_only_it(ring, monkeypatch):
+    """No window shown: no backdrop can be copied, so the glass is plain."""
+    from PySide6.QtCore import QPoint
+    parent = ring.parentWidget()
+    items = [radial.Item(f"k{i}", f"Item {i}") for i in range(6)]
+    ring.popup(QPoint(400, 300), items, radial.Item("more", "More"))
+    try:
+        disc = ring._disc
+        assert disc is not None and not disc.isNull()
+        side = 2 * ring.outer
+        assert abs(disc.deviceIndependentSize().width() - side) < 4
+        assert ring._backdrop(parent) is None  # (hidden: nothing to copy)
+        regions = []
+        monkeypatch.setattr(ring, "update", lambda *a: regions.append(a))
+        ring._hover(ring.item_center(2))
+        assert ring.hot == 2 and regions
+        r = regions[-1][0]  # a rectangle: the disc's square, not the whole window
+        assert r.width() < parent.width() and r.width() <= side + 6
+        assert ring._disc is disc  # hovering doesn't draw the glass again
+    finally:
+        ring.dismiss()
+    assert ring._disc is None

@@ -238,6 +238,9 @@ class MainWindow(QMainWindow):
         self._ask_before_disk_delete = True  # "Don't ask again this session"
         # Plan 2.11: destination folders, the recent moves, the running file job.
         self.destinations = destinations.load()
+        self.dest_status = destinations.StatusCache()
+        for dest in self.destinations[:3]:
+            self.dest_status.problem(dest)  # checked now, in the background
         self.recent_moves = destinations.load_recent()
         self._job: sendto.Worker | None = None
         self.canvas.send_handler = lambda tiles, i, copy: self.send_paths(
@@ -776,7 +779,7 @@ class MainWindow(QMainWindow):
             return []
         items = []
         for i, dest in enumerate(self.destinations[:3] if self.cfg.send_chips else []):
-            problem = dest.problem()
+            problem = self.dest_status.problem(dest)  # (never waits on a slow drive)
             items.append(radial.Item(
                 f"dest{i}", dest.label, color=dest.color, enabled=not problem,
                 run=lambda m, i=i: self.send_paths(paths, i, bool(m & Qt.ShiftModifier)),
@@ -1505,7 +1508,7 @@ class MainWindow(QMainWindow):
         """``paths``: a callable giving the files, asked when an item is chosen."""
         menu.clear()
         for i, dest in enumerate(self.destinations):
-            problem = dest.problem()
+            problem = self.dest_status.problem(dest)  # (never waits on a slow drive)
             keys = (f"\tCtrl+{'Shift+' if copy else ''}{i + 1}"
                     if i < destinations.MAX_HOTKEYS else "")
             act = menu.addAction(sendto.swatch(dest.color, warn=bool(problem)),

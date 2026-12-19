@@ -4,6 +4,13 @@ glass around the mouse, with the classic menu one click away in the middle.
 It is a child widget laid over the window (no top-level popup: no focus
 stealing, nothing outside the app). Hover highlights an item; a click, its
 number key or Enter runs it; Esc, a click outside or a right-click closes.
+
+Opening it is cheap: the glass is made from the window's pixels under the disc
+only, copied as shown on screen (``grabWindow``), not by re-rendering the
+window (``QWidget.grab`` repainted the video wall's GL scene and read back the
+whole framebuffer). That small copy is shrunk once; painting stretches it back
+over the disc, which blurs it. The disc with its glass is drawn once per opening
+(``_disc``); hovering repaints only the disc's square.
 """
 
 from __future__ import annotations
@@ -26,6 +33,7 @@ OUTER = RING + BUBBLE + 26.0  # the glass disc (labels sit inside it)
 BLUR = 12  # backdrop: shrink by this much and back (a cheap, smooth blur)
 
 GLASS = QColor(18, 18, 22, 150)  # dark frosted glass: labels stay legible on any video
+GLASS_PLAIN = QColor(22, 22, 27, 215)  # the same without a backdrop (it couldn't be copied)
 GLASS_EDGE = QColor(255, 255, 255, 60)
 BUBBLE_FILL = QColor(255, 255, 255, 26)
 BUBBLE_HOT = QColor(255, 255, 255, 64)
@@ -65,7 +73,8 @@ class RadialMenu(QWidget):
         self.hub: Item | None = None
         self.center = QPointF()
         self.hot: int | None = None  # index into items, -1 = the hub
-        self._backdrop: QPixmap | None = None
+        self._disc: QPixmap | None = None  # the glass disc, drawn once per opening
+        self._backdrop_rect = QRectF()  # where the backdrop came from (this widget's coords)
         self._font = QFont(self.font())
         self._font.setPointSizeF(8.5)
         self._badge_font = QFont(self.font())
@@ -92,32 +101,76 @@ class RadialMenu(QWidget):
         x = min(max(center.x(), m), max(m, self.width() - m))
         y = min(max(center.y(), m), max(m, self.height() - m))
         self.center = QPointF(x, y)
-        self._backdrop = self._blurred(parent)
+        self._disc = self._make_disc(self._backdrop(parent))  # (before showing: not of itself)
         self.raise_()
         self.show()
         self.setFocus(Qt.PopupFocusReason)
         self._hover(self.mapFromGlobal(self.cursor().pos()).toPointF())
         self.update()
 
-    def _blurred(self, parent: QWidget) -> QPixmap | None:
+    def disc_rect(self) -> QRectF:
+        o = self.outer
+        return QRectF(self.center.x() - o, self.center.y() - o, 2 * o, 2 * o)
+
+    def _backdrop(self, parent: QWidget) -> QPixmap | None:
+        """The window's pixels under the disc, shrunk (stretched back when painted,
+        that is the blur). None if they can't be had: plain glass then."""
+        r = self.disc_rect().toAlignedRect().intersected(parent.rect())
+        if r.isEmpty():
+            return None
+        shot = None
         try:
-            shot = parent.grab()
+            window = parent.window()
+            screen = window.screen()
+            if screen is not None and window.isVisible():
+                at = parent.mapTo(window, r.topLeft()) if parent is not window else r.topLeft()
+                shot = screen.grabWindow(window.winId(), at.x(), at.y(), r.width(), r.height())
         except Exception:  # noqa: BLE001 - only a backdrop
+            shot = None
+        if shot is None or shot.isNull():
             return None
-        if shot.isNull():
-            return None
-        dpr = shot.devicePixelRatio()
         small = shot.scaled(max(1, shot.width() // BLUR), max(1, shot.height() // BLUR),
                             Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
-        big = small.scaled(shot.width(), shot.height(), Qt.IgnoreAspectRatio,
-                           Qt.SmoothTransformation)
-        big.setDevicePixelRatio(dpr)
-        return big
+        small.setDevicePixelRatio(1.0)
+        self._backdrop_rect = QRectF(r)
+        return small
+
+    def _make_disc(self, backdrop: QPixmap | None) -> QPixmap:
+        """The glass disc (blurred backdrop, tint, edge) as one picture: hovering
+        then only draws this and the items."""
+        disc = self.disc_rect()
+        dpr = self.devicePixelRatioF() or 1.0
+        out = QPixmap(round(disc.width() * dpr) + 2, round(disc.height() * dpr) + 2)
+        out.setDevicePixelRatio(dpr)
+        out.fill(Qt.transparent)
+        p = QPainter(out)
+        p.setRenderHint(QPainter.Antialiasing)
+        local = QRectF(0.5, 0.5, disc.width(), disc.height())
+        clip = QPainterPath()
+        clip.addEllipse(local)
+        if backdrop is not None:
+            p.save()
+            p.setClipPath(clip)
+            p.setRenderHint(QPainter.SmoothPixmapTransform)  # stretching it back blurs it
+            where = self._backdrop_rect.translated(-disc.left() + 0.5, -disc.top() + 0.5)
+            p.drawPixmap(where, backdrop, QRectF(backdrop.rect()))
+            p.restore()
+            p.setBrush(GLASS)
+        else:
+            p.setBrush(GLASS_PLAIN)  # nothing behind: a little more solid
+        p.setPen(QPen(GLASS_EDGE, 1))
+        p.drawEllipse(local)
+        p.end()
+        return out
+
+    def _update_disc(self):
+        """Repaint the disc's square only (hover changes): not the whole window."""
+        self.update(self.disc_rect().toAlignedRect().adjusted(-2, -2, 2, 2))
 
     def dismiss(self):
         if not self.isHidden():
             self.hide()
-            self._backdrop = None
+            self._disc = None
             self.closed.emit()
 
     # --- geometry ----------------------------------------------------------------
@@ -162,7 +215,7 @@ class RadialMenu(QWidget):
             self.hot = hot
             item = self._item(hot)
             self.setToolTip(item.tip if item is not None else "")
-            self.update()
+            self._update_disc()
 
     def _item(self, index: int | None) -> Item | None:
         if index is None:
@@ -195,7 +248,7 @@ class RadialMenu(QWidget):
         if item.run is not None:
             item.run(modifiers)
         if item.stay:
-            self.update()
+            self._update_disc()
 
     def keyPressEvent(self, event):
         key = event.key()
@@ -220,20 +273,12 @@ class RadialMenu(QWidget):
     def paintEvent(self, _event):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        p.fillRect(self.rect(), QColor(0, 0, 0, 70))  # dim the rest a little
-        c = self.center
-        o = self.outer
-        disc = QRectF(c.x() - o, c.y() - o, 2 * o, 2 * o)
-        clip = QPainterPath()
-        clip.addEllipse(disc)
-        if self._backdrop is not None:
-            p.save()
-            p.setClipPath(clip)
-            p.drawPixmap(0, 0, self._backdrop)
-            p.restore()
-        p.setPen(QPen(GLASS_EDGE, 1))
-        p.setBrush(GLASS)
-        p.drawEllipse(disc)
+        p.fillRect(self.rect(), QColor(0, 0, 0, 70))  # dim the rest a little (clipped to
+        c = self.center                               # what needs repainting)
+        disc = self.disc_rect()
+        if self._disc is None:
+            self._disc = self._make_disc(None)
+        p.drawPixmap(QPointF(disc.left() - 0.5, disc.top() - 0.5), self._disc)
         p.setFont(self._font)
         for i, item in enumerate(self.items):
             self._paint_item(p, item, self.item_center(i), i == self.hot, str(i + 1))
