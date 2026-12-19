@@ -272,16 +272,25 @@ _RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)),
              *(f"LPT{i}" for i in range(1, 10))}
 
 
+def valid_name(name: str) -> str:
+    """``name`` tidied (Windows drops trailing dots and spaces itself), if it can
+    be a file name; else OperationError with the reason."""
+    name = name.strip().rstrip(". ")
+    if not name:
+        raise OperationError("the name is empty")
+    if any(c in _BAD_CHARS or ord(c) < 32 for c in name):
+        raise OperationError('a name can\'t hold any of < > : " / \\ | ? *')
+    if os.path.splitext(name)[0].split(".")[0].upper() in _RESERVED:
+        raise OperationError("Windows keeps that name for itself")
+    return name
+
+
 def rename_target(source: str, name: str) -> str:
     """The full path ``source`` gets when renamed to ``name`` (in its folder).
     The extension stays: typed without it (or with another one), the file's own
     is added. Raises OperationError with a readable reason when the name can't be
     used. A change of case only is allowed."""
-    name = name.strip().rstrip(". ")  # Windows drops trailing dots and spaces itself
-    if not name:
-        raise OperationError("the name is empty")
-    if any(c in _BAD_CHARS or ord(c) < 32 for c in name):
-        raise OperationError('a name can\'t hold any of < > : " / \\ | ? *')
+    name = valid_name(name)
     ext = os.path.splitext(source)[1]
     if os.path.splitext(name)[1].lower() != ext.lower():
         name += ext

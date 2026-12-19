@@ -4445,6 +4445,56 @@ def test_footer_tags_button_shows_and_ticks_the_current_files_tags(app, window, 
     c.remove_tiles(list(c.tiles))
 
 
+def test_saved_walls_keep_the_wall_and_bring_it_back(app, window, talks, monkeypatch):
+    from mosaicplayer import walls
+    from mosaicplayer import sidebar as sidebar_module
+    from mosaicplayer import window as window_module
+    c, s = window.canvas, window.sidebar
+    for name, path in walls.list_walls():  # (DIVA_CONFIG_DIR: the test's own folder)
+        os.remove(path)
+    window._sync_walls()
+    first = [str(talks / f"t{i}.mp4") for i in range(3)]
+    window.load(first)
+    assert _wait(app, lambda: len(c.tiles) == 3)
+    c.tiles[0].entry.size_weight = 2.0  # a bigger tile: kept with the wall
+    window.cfg.gap = 6
+    monkeypatch.setattr(window, "_ask_name", lambda *a: ("Keynotes", True))
+    window.wall_action("save", "")
+    saved = walls.path_for("Keynotes")
+    assert os.path.isfile(saved) and s.walls == [("Keynotes", saved)]
+    # The section lists it; a click on it opens it.
+    group = next(s.tree.topLevelItem(i) for i in range(s.tree.topLevelItemCount())
+                 if s.tree.topLevelItem(i).text(0) == "Saved walls")
+    texts = [group.child(i).text(0) for i in range(group.childCount())]
+    assert texts == ["Keynotes", "Save current wall…"]
+    opened = []
+    s.wall_action.connect(lambda action, path: opened.append((action, path)))
+    s._tree_clicked(group.child(0))
+    assert opened[-1] == ("open", saved)
+    # Something else on the wall, then the saved one back: files, size, layout.
+    c.remove_tiles(list(c.tiles))
+    window.cfg.gap = 0
+    window.load([str(talks / "t9.mp4")])
+    assert _wait(app, lambda: len(c.tiles) == 1)
+    window.open_wall(saved)
+    assert _wait(app, lambda: [t.entry.path for t in c.tiles] == first)
+    assert c.tiles[0].entry.size_weight == 2.0 and window.cfg.gap == 6
+    window.undo()  # the wall before it comes back
+    assert _wait(app, lambda: [t.entry.path for t in c.tiles] == [str(talks / "t9.mp4")])
+    assert window.cfg.gap == 0
+    # Rename and delete.
+    monkeypatch.setattr(window, "_ask_name", lambda *a: ("Best of", True))
+    window.wall_action("rename", saved)
+    assert [n for n, _ in s.walls] == ["Best of"]
+    deleted = []
+    monkeypatch.setattr(window_module.trash, "recycle",
+                        lambda p: deleted.append(p) or os.remove(p))
+    window.wall_action("delete", walls.path_for("Best of"))
+    assert s.walls == [] and deleted
+    assert sidebar_module.SAVE_WALL.startswith(sidebar_module.GROUP)
+    c.remove_tiles(list(c.tiles))
+
+
 def test_browse_wheel_over_the_black_steps_files(app, window, talks):
     from mosaicplayer import browse
     s, pv = window.sidebar, window.preview

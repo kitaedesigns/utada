@@ -64,6 +64,8 @@ THIS_PC = "::thispc"  # the tree's This PC heading: your usual folders and the d
 PLAYLIST = "::playlist:"  # + id: a playlist in the tree (R22)
 TAG = "::tag:"  # + id: a tag in the tree
 GROUP = "::group:"  # the Playlists and Tags headings
+WALL = "::wall:"  # + a saved wall's file: click to open it on the wall
+SAVE_WALL = GROUP + "walls:save"  # the "Save current wall…" row
 ITEMS_MIME = "application/x-diva-playlist-items"  # a drag inside a manual playlist
 SOURCE_MIME = "application/x-diva-library-pane"  # the pane a drag started in
 ROLE_PATH = Qt.UserRole + 1
@@ -1650,6 +1652,7 @@ class Sidebar(QWidget):
     remove_from_wall_requested = Signal(str)  # the dot on a file that is in a tile
     delete_requested = Signal(list)  # send to the Recycle Bin (only if turned on)
     rename_requested = Signal(str)  # a file to rename (F2)
+    wall_action = Signal(str, str)  # saved walls: (open | save | update | rename | delete, path)
     favorite_requested = Signal(list, bool)  # paths, on (the Favorite tag)
     cut_requested = Signal(str)  # open in LosslessCut
     other_folder_requested = Signal(list, bool)  # paths, copy: to a folder picked now
@@ -1671,6 +1674,7 @@ class Sidebar(QWidget):
                  secondary=False):
         super().__init__(parent)
         self.secondary = secondary  # the second pane (opened with the split button)
+        self.walls: list[tuple[str, str]] = []  # saved walls: (name, file)
         self.pane: Sidebar | None = None  # the second pane, once opened
         self.host = self  # the first pane, which arranges both (set on the second)
         self.active = self  # the pane Places drives: the one you used last
@@ -1830,6 +1834,8 @@ class Sidebar(QWidget):
         self.tree.customContextMenuRequested.connect(self._tree_menu)
         self.tree.itemExpanded.connect(self._expanded)
         self.tree.currentItemChanged.connect(self._tree_selected)
+        self.tree.itemClicked.connect(self._tree_clicked)
+        self.tree.itemActivated.connect(self._tree_clicked)  # Enter on a saved wall
         self.tree.installEventFilter(self._keys)
         tree_col.addWidget(self.tree, 1)
         self.split.addWidget(self.tree_panel)
@@ -2394,6 +2400,7 @@ class Sidebar(QWidget):
         if not pinned:
             self._hint(group, "Star a folder to add it")
         group.setExpanded(True)
+        self._walls_tree()
         if self.db is not None:
             self._db_tree()
         self._destinations_tree()
@@ -2408,6 +2415,66 @@ class Sidebar(QWidget):
             self.tree.blockSignals(True)
             self.tree.setCurrentItem(item)
             self.tree.blockSignals(False)
+
+    def set_walls(self, items: list[tuple[str, str]]):
+        """The saved walls: (name, file)."""
+        if list(items) != self.walls:
+            self.walls = list(items)
+            if not self.secondary:
+                self._load_tree()
+
+    def _walls_tree(self):
+        """Saved walls: a click puts that wall back, layout and all."""
+        group = self._group("Saved walls", path=GROUP + "walls",
+                            tip="The wall as it was saved: its videos, their sizes and the "
+                                "layout. Click one to bring it back.")
+        for name, path in self.walls:
+            item = QTreeWidgetItem([name])
+            item.setIcon(0, theme.icon("grid"))
+            item.setData(0, ROLE_PATH, WALL + path)
+            item.setToolTip(0, f"Open “{name}” on the wall (it replaces what is there; "
+                               "Ctrl+Z brings that back)")
+            group.addChild(item)
+        save = QTreeWidgetItem(["Save current wall…"])
+        save.setIcon(0, theme.icon("plus"))
+        save.setData(0, ROLE_PATH, SAVE_WALL)
+        save.setForeground(0, QColor(theme.MUTED))
+        save.setToolTip(0, "Keep the wall as it is now, by name")
+        group.addChild(save)
+        group.setExpanded(True)
+
+    def _wall_menu(self, menu: QMenu, path: str):
+        """Right-click in Saved walls: on a wall, open, update, rename, delete it."""
+        if path.startswith(WALL):
+            wall = path[len(WALL):]
+            menu.addAction(theme.icon("grid", theme.MUTED), "Open",
+                           lambda: self.wall_action.emit("open", wall))
+            menu.addAction("Save the current wall here",
+                           lambda: self.wall_action.emit("update", wall))
+            menu.addAction("Rename…", lambda: self.wall_action.emit("rename", wall))
+            menu.addSeparator()
+            menu.addAction(theme.icon("trash", theme.DANGER), "Delete",
+                           lambda: self.wall_action.emit("delete", wall))
+            menu.addSeparator()
+        menu.addAction(theme.icon("plus", theme.MUTED), "Save current wall…",
+                       lambda: self.wall_action.emit("save", ""))
+
+    def _tree_clicked(self, item, _column=0):
+        """Saved walls act on every click (not only when the row changes)."""
+        path = item.data(0, ROLE_PATH) if item is not None else None
+        if not isinstance(path, str):
+            return
+        if path == SAVE_WALL:
+            self.wall_action.emit("save", "")
+        elif path.startswith(WALL):
+            self.wall_action.emit("open", path[len(WALL):])
+        else:
+            return
+        self.tree.blockSignals(True)
+        self.tree.setCurrentItem(None)  # (a wall isn't a place: nothing stays selected)
+        for marked in self._items_for(self.location)[:1]:
+            self.tree.setCurrentItem(marked)
+        self.tree.blockSignals(False)
 
     def _destinations_tree(self):
         """The folders Ctrl+1…9 move files to (plan 2.11), in their colours."""
@@ -2501,6 +2568,8 @@ class Sidebar(QWidget):
         if item is None:
             return
         path = item.data(0, ROLE_PATH)
+        if path and path.startswith(WALL):
+            return  # (a click opens it: _tree_clicked)
         if path and not path.startswith(GROUP):
             if self.active is not self and self.pane is not None and self.pane.isVisible():
                 self.active.show_location(path)  # the second pane is the current one
@@ -3310,6 +3379,10 @@ class Sidebar(QWidget):
         item = self.tree.itemAt(pos)
         path = item.data(0, ROLE_PATH) if item is not None else None
         menu = QMenu(self)
+        if path in (GROUP + "walls", SAVE_WALL) or (path or "").startswith(WALL):
+            self._wall_menu(menu, path)
+            menu.exec(self.tree.viewport().mapToGlobal(pos))
+            return
         ref = _ref(path)
         if self.tagging is not None and (ref is not None or (path or "").startswith(GROUP)):
             if ref is not None and ref[0] == "playlist":

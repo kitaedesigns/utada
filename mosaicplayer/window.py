@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QFileDialog, QInputDialog, QL
                                QVBoxLayout, QWidget)
 
 from . import (APP_NAME, __version__, browse, destinations, details, dropwork, fileops, hoverbar, librarydb, sendto, settings_file,
-               losslesscut, notices, quickopen, radial, tagui, tasks, theme, trash, winmode)
+               losslesscut, notices, quickopen, radial, tagui, tasks, theme, trash, walls, winmode)
 from .canvas import FREE_TILES, MAX_TILES, TILE_MIME, WALL_FULL_TEXT, Canvas
 from .undo import Step, UndoStack
 from .zoom import KEY_STEP as ZOOM_KEY_STEP
@@ -283,6 +283,9 @@ class MainWindow(QMainWindow):
         self.sidebar.favorite_requested.connect(self.set_favorite)
         self.sidebar.cut_requested.connect(self.open_in_losslesscut)
         self.sidebar.other_folder_requested.connect(self.send_to_folder)
+        # Saved walls (the library's section): the wall kept by name, layout and all.
+        self.sidebar.wall_action.connect(self.wall_action)
+        self._sync_walls()
         self.file_index.updated.connect(self.quick_open.refresh_entries)
         # The footer's play/pause shows whether anything plays; tiles pause and
         # play from many places (keys, bars, ends of clips), so it looks often.
@@ -455,6 +458,7 @@ class MainWindow(QMainWindow):
         self._act(m, "Save wall layout", self.save_playlist, ["Ctrl+S"])
         self._act(m, "Save wall layout as…", lambda: self.save_playlist(ask=True),
                   ["Ctrl+Shift+S"])
+        self._act(m, "Save to Saved walls…", self.save_wall)  # (the library's section)
         self._act(m, "Save wall as playlist…", self.save_wall_as_playlist)
         self._act(m, "Import playlist…", lambda: self.tagging.import_playlist(
             start_dir=self._last_dir()))
@@ -1223,6 +1227,109 @@ class MainWindow(QMainWindow):
                    save_positions=self.cfg.save_positions, save_paused=self.cfg.save_paused)
         self._remember_playlist(path)
         self.toast(f"Saved {Path(path).name}")
+
+    # --- saved walls ---------------------------------------------------------------
+
+    def _sync_walls(self):
+        self.sidebar.set_walls(walls.list_walls())
+
+    def wall_action(self, action: str, path: str):
+        """The library's Saved walls: open | save | update | rename | delete."""
+        {"open": lambda: self.open_wall(path), "save": lambda: self.save_wall(),
+         "update": lambda: self.save_wall(path), "rename": lambda: self.rename_wall(path),
+         "delete": lambda: self.delete_wall(path)}.get(action, lambda: None)()
+
+    def _wall_playlist(self) -> Playlist:
+        """The wall as it is: files, each tile's settings and position, layout."""
+        self.canvas.snapshot_positions()
+        params = dict(self._playlist_params)
+        params[PLAYLIST_SETTINGS_KEY] = {**self.cfg.playlist_settings(),
+                                         "seed": self.canvas.layout_seed}
+        return Playlist(self.canvas.entries(), params)
+
+    def save_wall(self, path: str | None = None):
+        """Save the wall under a name (asked), or into the saved wall ``path``."""
+        if not self.canvas.tiles:
+            self.toast("Nothing on the wall to save yet.", 3000)
+            return
+        if path is None:
+            n = len(walls.list_walls()) + 1
+            name, ok = self._ask_name("Save wall", "Name:", f"Wall {n}")
+            if not ok:
+                return
+            try:
+                path = walls.path_for(name)
+            except fileops.OperationError as e:
+                self.toast(f"Can't use that name: {e}.", NOTICE_MS)
+                return
+            if os.path.exists(path) and QMessageBox.question(
+                    self, "Save wall", f"Replace the saved wall “{walls.name_of(path)}”?",
+                    QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel) != QMessageBox.Yes:
+                return
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            write_gpls(path, self._wall_playlist(), save_positions=True,
+                       save_paused=self.cfg.save_paused)
+        except OSError as e:
+            self.toast(f"Couldn't save the wall: {e}", NOTICE_MS)
+            return
+        self._sync_walls()
+        self.toast(f"Saved the wall as “{walls.name_of(path)}”.", 3000)
+
+    def open_wall(self, path: str):
+        """Put a saved wall back (it replaces the wall; one undo step brings the
+        previous wall and its layout settings back)."""
+        if not os.path.isfile(path):
+            self.toast(f"“{walls.name_of(path)}” is no longer saved.", 3000)
+            self._sync_walls()
+            return
+        if self.app_mode == browse.BROWSE:
+            self.set_app_mode(browse.PLAYBACK)
+        name = walls.name_of(path)
+        before: dict = {}
+
+        def do():  # (also the redo)
+            before.update(states=self.canvas.remove_tiles(list(self.canvas.tiles)),
+                          settings=self.cfg.playlist_settings(), seed=self.canvas.layout_seed,
+                          params=dict(self._playlist_params), path=self._playlist_path)
+            self._playlist_path, self._playlist_params = None, {}
+            self.load([path])  # an empty wall and one playlist: its layout settings come too
+            self._playlist_path = None  # (a saved wall updates from its own menu)
+
+        def undo():
+            self.canvas.remove_tiles(list(self.canvas.tiles))
+            self.cfg.use_defaults()
+            self.cfg.apply_playlist_settings(before["settings"])
+            self.canvas.set_seed(before["seed"])
+            self._playlist_params, self._playlist_path = before["params"], before["path"]
+            self._settings_changed()
+            self.canvas.restore_tiles(before["states"])
+
+        do()
+        self.history.push(Step(f"Opened the wall “{name}”", undo, do))
+        self.toast(f"Opened the wall “{name}”.", 3000, action=("Undo", self.undo))
+
+    def rename_wall(self, path: str):
+        old = walls.name_of(path)
+        name, ok = self._ask_name("Rename wall", "Name:", old)
+        if not ok or name.strip() == old:
+            return
+        try:
+            walls.rename(path, name)
+        except (fileops.OperationError, OSError) as e:
+            self.toast(f"Can't rename “{old}”: {e}.", NOTICE_MS)
+            return
+        self._sync_walls()
+
+    def delete_wall(self, path: str):
+        """To the Recycle Bin (it can be put back from there)."""
+        reason = trash.recycle(path)
+        if reason:
+            self.toast(f"Couldn't delete “{walls.name_of(path)}”: {reason}.", NOTICE_MS)
+            return
+        self._sync_walls()
+        self.toast(f"Deleted the saved wall “{walls.name_of(path)}” (it is in the Recycle Bin).",
+                   NOTICE_MS)
 
     # --- last session (plan 2.8) ----------------------------------------------
 
