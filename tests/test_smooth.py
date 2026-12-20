@@ -53,3 +53,18 @@ def test_make_ready_writes_the_script_and_gives_the_vf(tmp_path, monkeypatch):
     assert os.environ["PATH"].split(os.pathsep)[0] == str(tmp_path.parent)
     assert os.environ["VSSCRIPT_PATH"] == str(tmp_path)
     compile(smooth.script_text(None, None), "smooth.vpy", "exec")
+
+
+def test_a_pip_vapoursynth_needs_its_config(tmp_path, monkeypatch):
+    package = tmp_path / "venv" / "Lib" / "site-packages" / "vapoursynth"
+    package.mkdir(parents=True)
+    dll = str(package / "vsscript.dll")
+    monkeypatch.setattr(smooth, "_package_folder", lambda: str(package))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    assert not smooth.configured(dll)  # a venv: no python.exe next to Lib
+    assert smooth.configured(str(tmp_path / "VSScript.dll"))  # another install: nothing needed
+    conf = tmp_path / "appdata" / "vapoursynth" / "vapoursynth.toml"
+    conf.parent.mkdir(parents=True)
+    conf.write_text(f'"{dll.lower()}" = ["python.exe","python312.dll",1]\n'.replace("\\", "\\\\"),
+                    encoding="utf-8")
+    assert smooth.configured(dll)

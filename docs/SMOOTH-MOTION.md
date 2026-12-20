@@ -1,9 +1,18 @@
 # Smooth motion (RIFE)
 
 The **Smooth** button in the dock (right of the volume button) turns on frame
-interpolation: a 24 or 30 fps video plays at your screen's refresh rate, with
-the in-between frames made by RIFE on the GPU. A video that already plays at
-or near the screen's rate is left as it is.
+interpolation: RIFE, on the GPU, makes in-between frames so a 24 or 30 fps
+video plays at a whole multiple of its rate that fits your screen (30 fps
+becomes 60 on a 60 Hz screen, 120 on a 120 or 144 Hz one). A video already at
+the screen's rate is left as it is.
+
+RIFE only keeps up with about 100 megapixels of frames a second (measured on
+an RTX 5070 Ti with the rife-v4.6 model: ~50 fps of 1080p, ~100 fps of 720p;
+the "lite" v4.22 and v4.25 models were slower, 39 to 41 fps). So the in-between
+frames are made smaller when needed and mpv scales them up as it draws: a
+1080p 30 fps video becomes 60 fps at 1616×912, or 120 fps at 1152×648. Never
+below 540 lines: then fewer in-between frames instead. In a tile, or Browse's
+preview, the picture is usually drawn smaller than that anyway.
 
 The approach follows [mpv-RIFE](https://github.com/Lafourkad/mpv-RIFE) (MIT):
 mpv's `vapoursynth` video filter runs the
@@ -32,6 +41,11 @@ installs:
   VapourSynth inside the app's process, and its `vsscript.dll` joins the
   Python already running there. A separate Python (the portable VapourSynth's
   own) in the same process would clash with the app's over `python3.dll`.
+- `python -m vapoursynth config`, which tells that `vsscript.dll` which Python
+  to use (VapourSynth's own `%APPDATA%\vapoursynth\vapoursynth.toml`). Without
+  it libmpv can't start VapourSynth ("Python executable and library path
+  couldn't be determined") and mpv plays on without the filter, so nothing
+  looks different. The app also runs it by itself when it is missing.
 - The **VapourSynth-RIFE-ncnn-Vulkan** plugin (r9_mod_v33, MIT) and its
   **rife-v4.6** model into `vendor\rife` (`models\rife-v4.6_ensembleFalse` next
   to the DLL, where the plugin looks).
@@ -55,10 +69,14 @@ scene cuts (if VapourSynth's `misc` filters are there) so RIFE doesn't blend
 across them, interpolates to the screen's rate (`display_fps`, given by mpv)
 and converts back to the video's own format.
 
+## Checked
+
+Headless, with the app's libmpv (no window): a 720p 30 fps video comes out at
+60 fps with no dropped frames; 1080p 30 fps comes out at 60 fps (9 frames
+dropped while RIFE starts, none after) and at 120 fps for a 144 Hz screen (50
+dropped in the first 4 seconds, none after).
+
 ## Not verified
 
-It hasn't been run yet. Still to check: that libmpv loads VapourSynth inside the
-app this way, real-time speed, and what mpv does if the filter fails while a
-video plays (it is expected to drop the filter and keep playing). VapourSynth
-R82 has no `misc` filters, so scene cuts aren't marked: RIFE may blend a frame
-across a cut.
+Watching it in the app itself. VapourSynth R82 has no `misc` filters, so scene
+cuts aren't marked: RIFE may blend a frame across a cut.

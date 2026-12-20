@@ -53,4 +53,7 @@ if (-not (Test-Path $wheel)) {
 if ((Get-FileHash $wheel -Algorithm SHA256).Hash -ne $wheelSha) { Remove-Item $wheel; throw 'Checksum mismatch: VapourSynth wheel' }
 & $python -m pip install --no-warn-script-location $wheel
 if ($LASTEXITCODE -ne 0) { throw 'pip install of the VapourSynth wheel failed' }
+# Tell VapourSynth's vsscript.dll which Python to use (%APPDATA%\vapoursynth\vapoursynth.toml);
+# without it libmpv's filter fails and mpv plays on without it. (The app also does this.)
+& $python -m vapoursynth config
 "Smooth motion ready: VapourSynth in .venv, RIFE in $rifeDir"

@@ -12,7 +12,8 @@ from pathlib import Path
 
 import shiboken6
 from PySide6.QtCore import QByteArray, QEvent, QPoint, QPointF, Qt, QTimer, QUrl
-from PySide6.QtGui import QAction, QActionGroup, QCursor, QDesktopServices, QKeySequence
+from PySide6.QtGui import (QAction, QActionGroup, QCursor, QDesktopServices, QGuiApplication,
+                           QKeySequence)
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDialog, QFileDialog, QInputDialog, QLabel, QLineEdit,
                                QMainWindow, QMenu, QMessageBox, QPushButton,
                                QVBoxLayout, QWidget)
@@ -2971,7 +2972,8 @@ class MainWindow(QMainWindow):
             try:
                 vf = smooth.make_ready(found)
             except OSError as e:
-                found.problem = f"its script couldn't be written ({e})"
+                found.problem = str(e) if "VapourSynth" in str(e) else \
+                    f"its script couldn't be written ({e})"
         if vf is None:
             log.warning("Smooth motion unavailable: %s", found.problem)
             if self.cfg.smooth_motion:
@@ -3013,6 +3015,8 @@ class MainWindow(QMainWindow):
         if not hasattr(self, "_smooth_vf"):
             return  # (signals during start-up)
         want = self._smooth_tiles()
+        screen = self.screen() or QGuiApplication.primaryScreen()
+        smooth.set_rate(screen.refreshRate() if screen is not None else 0.0)
         for t in [*self.canvas.tiles, *self.preview.canvas.tiles]:
             t.set_smooth(self._smooth_vf if t in want else None)
 

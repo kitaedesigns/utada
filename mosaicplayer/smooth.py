@@ -17,7 +17,9 @@ from __future__ import annotations
 import glob
 import importlib.util
 import os
+import subprocess
 import sys
+import tomllib
 from dataclasses import dataclass
 
 from .settings_file import config_dir
@@ -138,6 +140,45 @@ def find() -> Found:
     return Found(vsscript, plugin, model, problem)
 
 
+def _config_file() -> str:
+    """VapourSynth's own runtime configuration (``vapoursynth config`` writes it)."""
+    return os.path.join(os.environ.get("APPDATA", ""), "vapoursynth", "vapoursynth.toml")
+
+
+def configured(vsscript: str) -> bool:
+    """A pip-installed VapourSynth needs ``vapoursynth config`` once, telling its
+    vsscript.dll which Python to use; without it libmpv's filter fails ("Python
+    executable and library path couldn't be determined") and mpv plays on
+    without it. Other installs (the installer, a portable one) need nothing."""
+    package = _package_folder()
+    if not package or os.path.normcase(os.path.dirname(vsscript)) != os.path.normcase(package):
+        return True
+    root = os.path.dirname(os.path.dirname(os.path.dirname(package)))  # (python.exe's folder)
+    if os.path.isfile(os.path.join(root, "python.exe")) and os.path.isfile(
+            os.path.join(root, "python3.dll")):
+        return True  # VapourSynth's "implicit config": a plain (not venv) Python
+    try:
+        with open(_config_file(), "rb") as f:
+            keys = tomllib.load(f)
+    except (OSError, tomllib.TOMLDecodeError):
+        return False
+    return any(os.path.normcase(k) == os.path.normcase(vsscript) for k in keys)
+
+
+def configure() -> bool:
+    """Run ``python -m vapoursynth config`` for this Python (no console window)."""
+    folder = os.path.dirname(sys.executable)
+    python = os.path.join(folder, "python.exe")
+    if not os.path.isfile(python):
+        python = sys.executable
+    try:
+        subprocess.run([python, "-m", "vapoursynth", "config"], capture_output=True, timeout=60,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return True
+
+
 _path_added: set[str] = set()
 
 
@@ -145,6 +186,11 @@ def make_ready(found: Found) -> str:
     """Let libmpv load VSScript.dll (it reads VSSCRIPT_PATH; the folder also
     goes on PATH, once) and write the filter script; returns the ``vf`` value
     for a tile."""
+    if found.vsscript and not configured(found.vsscript):
+        configure()
+        if not configured(found.vsscript):
+            raise OSError("VapourSynth isn't configured for this Python "
+                          "(run: python -m vapoursynth config)")
     if found.vsscript:
         os.environ["VSSCRIPT_PATH"] = found.vsscript
         here = os.path.dirname(found.vsscript)
@@ -160,6 +206,19 @@ def make_ready(found: Found) -> str:
     return vf_value(str(script))
 
 
+RATE_VARIABLE = "DIVA_SMOOTH_FPS"
+RIFE_MPX = 90  # megapixels of new frames a second RIFE keeps up with (RTX 5070 Ti: ~100)
+MIN_HEIGHT = 540  # frames made no smaller than this (fewer of them instead)
+
+
+def set_rate(fps: float):
+    """The rate to make: the screen's refresh rate. mpv doesn't know it while
+    it draws into the app (its ``display_fps`` stays 0), and the script runs
+    in this process's Python, so it reads it from here (each file it opens)."""
+    if fps and fps > 1:
+        os.environ[RATE_VARIABLE] = f"{fps:.3f}"
+
+
 def vf_value(script: str) -> str:
     # mpv's %length% quoting: the path's colon and backslashes stay as they are.
     return f"{LABEL}:vapoursynth=file=%{len(script.encode('utf-8'))}%{script}"
@@ -167,27 +226,54 @@ def vf_value(script: str) -> str:
 
 def script_text(plugin: str | None, model: str | None) -> str:
     """The VapourSynth script. mpv gives it ``video_in``, ``container_fps`` and
-    ``display_fps``. The video goes up to the screen's rate (RIFE makes any
-    rate: 24 fps becomes 60 on a 60 Hz screen); one already at or near the
-    screen's rate passes through untouched."""
+    ``display_fps``; the app gives the screen's rate (``set_rate``).
+
+    The rate made is a whole multiple of the video's (no judder): as many
+    times as fit the screen's rate (30 fps: 60 on a 60 Hz screen, 120 on a
+    120 or 144 Hz one). RIFE can only make about RIFE_MPX megapixels of frames
+    a second (measured: an RTX 5070 Ti makes ~50 fps of 1080p, ~100 of 720p),
+    so the frames are made smaller when needed to keep up, never below
+    MIN_HEIGHT lines (fewer multiples instead), and mpv scales them up as it
+    draws. A video already at the screen's rate passes through."""
     return f'''# Written by Diva Video Player (smooth.py): RIFE frame interpolation.
+import math
+import os
 import vapoursynth as vs
 core = vs.core
 PLUGIN = {plugin!r}
 MODEL = {model!r}
+RIFE_MPX = {RIFE_MPX}  # megapixels a second RIFE keeps up with
+MIN_HEIGHT = {MIN_HEIGHT}
 if not hasattr(core, "rife") and PLUGIN:
     core.std.LoadPlugin(PLUGIN)
 clip = video_in
 src = container_fps if container_fps and container_fps > 1 else 24000 / 1001
-target = display_fps if display_fps and display_fps > 1 else 60.0
-if target > src * 1.05:
+try:
+    rate = float(os.environ.get("{RATE_VARIABLE}") or 0)  # the app's screen
+except ValueError:
+    rate = 0.0
+if rate <= 1:
+    rate = display_fps if display_fps and display_fps > 1 else 60.0
+times = int(rate / src + 0.05)
+w, h = clip.width, clip.height
+low_h = min(h, MIN_HEIGHT)
+low_px = w * low_h / h * low_h
+while times > 2 and src * times * low_px / 1e6 > RIFE_MPX:
+    times -= 1  # fewer in-between frames before a picture too small
+if times >= 2:
+    scale = min(1.0, math.sqrt(RIFE_MPX * 1e6 / (src * times * w * h)))
+    if scale < 1.0:
+        h2 = max(low_h, int(h * scale) // 8 * 8)
+        w2 = max(16, int(w * h2 / h) // 8 * 8)
+    else:
+        w2, h2 = w, h
     clip = core.std.AssumeFPS(clip, fpsnum=round(src * 1000), fpsden=1000)
-    matrix = "709" if clip.height >= 720 else "170m"
+    matrix = "709" if h >= 720 else "170m"
     if hasattr(core, "misc"):
         clip = core.misc.SCDetect(clip, threshold=0.1)  # no blends across cuts
-    rgb = core.resize.Bicubic(clip, format=vs.RGBS, matrix_in_s=matrix)
-    args = dict(fps_num=round(target * 1000), fps_den=1000, gpu_id=0, gpu_thread=2,
-                sc=hasattr(core, "misc"), tta=False, uhd=clip.height > 1440)
+    rgb = core.resize.Bicubic(clip, width=w2, height=h2, format=vs.RGBS, matrix_in_s=matrix)
+    args = dict(fps_num=round(src * times * 1000), fps_den=1000, gpu_id=0, gpu_thread=4,
+                sc=hasattr(core, "misc"), tta=False, uhd=h2 > 1440)
     if MODEL:
         args["model_path"] = MODEL  # (supersedes model)
     rgb = core.rife.RIFE(rgb, model={MODEL_INDEX}, **args)

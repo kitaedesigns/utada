@@ -56,7 +56,11 @@ def _while_open(method):
 
 
 def _mpv_log(level, prefix, text):
-    log.debug("mpv[%s] %s: %s", level, prefix, text.rstrip())
+    # Smooth motion's filter fails quietly otherwise (mpv plays on without it).
+    if prefix in ("vapoursynth", "user_filter_wrapper") and level in ("fatal", "error", "warn"):
+        log.warning("mpv %s: %s", prefix, text.rstrip())
+    else:
+        log.debug("mpv[%s] %s: %s", level, prefix, text.rstrip())
 
 
 def _get_proc_address(_ctx, name):
@@ -285,7 +289,7 @@ class Tile(QObject):
             terminal=False,
             ytdl=False,  # local files only: no network (build plan rule 7)
             sub_auto="no",
-            log_handler=_mpv_log if log.isEnabledFor(logging.DEBUG) else None,
+            log_handler=_mpv_log,  # (warnings only, unless debugging)
             loglevel="v" if log.isEnabledFor(logging.DEBUG) else "warn",
             **SCALING.get(scaling, SCALING["balanced"]),
         )
@@ -440,10 +444,7 @@ class Tile(QObject):
         if use_gpu != self.uses_gpu:
             self.uses_gpu = use_gpu
             # Asynchronous for the same reason.
-            self.player.command_async("set", "hwdec",
-                                      self.policy.gpu_hwdec if use_gpu else "no")
-            if self.smooth:
-                self._sync_smooth()  # (its copy-back form)
+            self.player.command_async("set", "hwdec", self._hwdec(use_gpu))
 
     @property
     def on_gpu(self) -> bool:
@@ -735,14 +736,18 @@ class Tile(QObject):
         self.smooth = vf
         self._sync_smooth()
 
+    def _hwdec(self, use_gpu: bool) -> str:
+        if not use_gpu:
+            return "no"
+        hwdec = self.policy.gpu_hwdec
+        if self.smooth:
+            hwdec = ",".join(a if a.endswith("-copy") else f"{a}-copy" for a in hwdec.split(","))
+        return hwdec
+
     @_while_open
     def _sync_smooth(self):
         if self.uses_gpu:
-            hwdec = self.policy.gpu_hwdec
-            if self.smooth:
-                hwdec = ",".join(a if a.endswith("-copy") else f"{a}-copy"
-                                 for a in hwdec.split(","))
-            self.player.command_async("set", "hwdec", hwdec)
+            self.player.command_async("set", "hwdec", self._hwdec(True))
         self.player.command_async("set", "vf", self.smooth or "")
 
     def set_drawn_scale(self, scale: float):
