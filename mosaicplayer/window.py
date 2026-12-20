@@ -12,7 +12,7 @@ from pathlib import Path
 import shiboken6
 from PySide6.QtCore import QByteArray, QEvent, QPoint, QPointF, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QActionGroup, QCursor, QDesktopServices, QKeySequence
-from PySide6.QtWidgets import (QCheckBox, QDialog, QFileDialog, QInputDialog, QLabel, QLineEdit,
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDialog, QFileDialog, QInputDialog, QLabel, QLineEdit,
                                QMainWindow, QMenu, QMessageBox, QPushButton,
                                QVBoxLayout, QWidget)
 
@@ -61,7 +61,7 @@ HELP = f"""<h3>{APP_NAME} keys</h3><table cellspacing=4>
 <tr><td><b>Alt++ / Alt+−</b>, <b>Alt+wheel</b></td><td>make current tile bigger / smaller</td><td><b>Alt+0</b></td><td>normal size</td></tr>
 <tr><td><b>S</b></td><td>random positions for all</td><td></td><td></td></tr>
 <tr><td><b>Y</b></td><td>sync all to current video's time</td><td><b>Home</b></td><td>restart all</td></tr>
-<tr><td><b>F</b>, <b>F11</b></td><td>full screen</td><td><b>F10</b></td><td>maximize / restore</td></tr>
+<tr><td><b>F</b>, <b>F11</b></td><td>full screen (F in Browse: find the file in the library)</td><td><b>F10</b></td><td>maximize / restore</td></tr>
 <tr><td><b>Ctrl+T</b></td><td>always on top</td><td><b>F3</b>, <b>H</b></td><td>diagnostics (GPU, decoders, drops, switch times)</td></tr>
 <tr><td><b>Ctrl+O</b></td><td>open videos</td><td><b>Ctrl+Shift+O</b></td><td>add folder (with subfolders)</td></tr>
 <tr><td><b>Ctrl+L</b></td><td>open a wall layout</td><td></td><td></td></tr>
@@ -620,7 +620,9 @@ class MainWindow(QMainWindow):
         # mark following a change made in the footer or by Windows.
         self.maximize_action = self._act(m, "Maximize", self.toggle_maximized, ["F10"])
         self.maximize_action.setCheckable(True)
-        self.fullscreen_action = self._act(m, "Full screen", self.toggle_fullscreen, ["F11", "F"])
+        self.fullscreen_action = self._act(m, "Full screen", self.toggle_fullscreen, ["F11"])
+        # F: full screen on the wall; in Browse, the previewed file in the library.
+        self._act(None, "Find in library (Browse) / Full screen", self._f_key, ["F"])
         self.fullscreen_action.setCheckable(True)
         # Bare T is kept free for tags (R22).
         self.top_action = self._act(m, "Always on top", self.set_stay_on_top, ["Ctrl+T"],
@@ -3123,6 +3125,37 @@ class MainWindow(QMainWindow):
             s.show_location(f"{LIBRARY_PLAYLIST}{entry.payload}")
         elif entry.kind == Q.FOLDER:
             s.show_location(entry.payload)
+
+    def _f_key(self):
+        if self.app_mode == browse.BROWSE:
+            self.find_in_library()
+        else:
+            self.toggle_fullscreen()
+
+    def find_in_library(self) -> bool:
+        """F in Browse: select the previewed file in the library pane that lists
+        it, scroll it to the middle and give that list the keys. If no pane
+        lists it, its folder is opened and it is selected there."""
+        path = self.preview.path
+        if not path:
+            return False
+        s = self.sidebar
+        s.setVisible(True)
+        panes = [s.active, s, s.pane]
+        for pane in dict.fromkeys(p for p in panes if p is not None and not p.isHidden()):
+            row = pane.model.row_of_path(path)
+            if row < 0:
+                continue
+            view = pane._view()
+            index = pane.model.index(row, 0)
+            if view.currentIndex().row() != row:
+                view.setCurrentIndex(index)  # (the preview shows it already: no reload)
+            pane.select_paths([path])
+            view.scrollTo(index, QAbstractItemView.PositionAtCenter)
+            view.setFocus()
+            return True
+        self._reveal_in_library(path)
+        return True
 
     def _reveal_in_library(self, path: str, tries: int = 20):
         """Show the file's folder in the library and select it once it is listed."""

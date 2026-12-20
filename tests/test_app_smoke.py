@@ -4624,6 +4624,34 @@ def test_browse_delete_shows_the_next_file(app, window, talks, monkeypatch):
         window.set_app_mode(browse.PLAYBACK)
 
 
+def test_f_in_browse_finds_the_previewed_file_in_the_library(app, window, talks, monkeypatch):
+    from PySide6.QtGui import QKeySequence
+    from mosaicplayer import browse
+    s, pv = window.sidebar, window.preview
+    f_actions = [a for a in window.actions() if QKeySequence("F") in a.shortcuts()]
+    assert len(f_actions) == 1 and f_actions[0] is not window.fullscreen_action
+    s.add_root(str(talks))
+    s.show_location(str(talks))
+    assert _wait(app, lambda: len(s.model.rows) == 10)
+    window.set_app_mode(browse.BROWSE)
+    here = str(talks / "t7.mp4")
+    s.grid.setCurrentIndex(s.model.index(s.model.row_of_path(here), 0))
+    assert _wait(app, lambda: pv.path == here)
+    s.grid.selectionModel().clearSelection()
+    s.grid.scrollToTop()
+    pv.canvas.setFocus()
+    f_actions[0].trigger()
+    assert s.selected_paths() == [here]
+    assert s.current_item().path == here and pv.path == here  # the same file, not reloaded
+    assert s._view().visualRect(s.model.index(s.model.row_of_path(here), 0)).intersects(
+        s._view().viewport().rect())  # in sight
+    window.set_app_mode(browse.PLAYBACK)
+    toggled = []
+    monkeypatch.setattr(window, "toggle_fullscreen", lambda: toggled.append(1))
+    f_actions[0].trigger()  # on the wall: full screen, as before
+    assert toggled == [1]
+
+
 def test_rename_from_the_library_follows_tiles_tags_and_undoes(app, window, talks,
                                                                 monkeypatch):
     c, s = window.canvas, window.sidebar
