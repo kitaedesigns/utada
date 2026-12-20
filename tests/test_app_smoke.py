@@ -3138,6 +3138,113 @@ def test_new_folder_in_the_library_is_made_shown_and_undoable(app, window, talks
     assert sorted(p.name for p in talks.iterdir() if p.is_dir()) == ["Clips"]
 
 
+def _drag_to_folder_cell(app, window, name, folder_name, pause=0.6):
+    """Select ``name`` in the library's grid (Browse previews it) and drop it on the
+    folder ``folder_name``'s cell, as the grid's own drag does (inside dropwork.dragging)."""
+    from PySide6.QtCore import QItemSelectionModel
+    from PySide6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent
+    from mosaicplayer import dropwork
+    s = window.sidebar
+    row = next(k for k, i in enumerate(s.model.rows) if i.name == name)
+    s.grid.selectionModel().setCurrentIndex(s.model.index(row, 0),
+                                            QItemSelectionModel.ClearAndSelect)
+    pump(app, pause)
+    rows = sorted({i.row() for i in s.grid.selectionModel().selectedIndexes()})
+    data = s.model.mimeData([s.model.index(k, 0) for k in rows])
+    cell = next(k for k, i in enumerate(s.model.rows) if i.name == folder_name)
+    rect = s.grid.visualRect(s.model.index(cell, 0))
+    at = QPointF(rect.center().x(), rect.top() + 2)  # the cell's edge counts too
+    acts = Qt.CopyAction | Qt.MoveAction
+    with dropwork.dragging("test drag"):
+        s.grid.dragEnterEvent(QDragEnterEvent(at.toPoint(), acts, data, Qt.LeftButton,
+                                              Qt.NoModifier))
+        move = QDragMoveEvent(at.toPoint(), acts, data, Qt.LeftButton, Qt.NoModifier)
+        s.grid.dragMoveEvent(move)
+        assert move.isAccepted() and s.grid.drop_target is not None  # highlighted
+        drop = QDropEvent(at, acts, data, Qt.LeftButton, Qt.NoModifier)
+        s.grid.dropEvent(drop)
+        # Told "copied": the app moves the file itself, the drag's source must not.
+        assert drop.isAccepted() and drop.dropAction() == Qt.CopyAction
+
+
+def _browse_library(app, window, talks):
+    from mosaicplayer import browse
+    (talks / "A").mkdir()
+    s = window.sidebar
+    s.add_root(str(talks))
+    window.set_app_mode(browse.BROWSE)
+    assert _wait(app, lambda: any(i.name == "t1.mp4" for i in s.model.rows)
+                 and any(i.name == "A" for i in s.model.rows))
+    return s
+
+
+def test_a_file_pressed_while_the_folder_is_listed_again_stays_selected(app, window, talks):
+    """After a move the folder is listed again; the file pressed meanwhile (to drag it
+    next) lost its selection to the one remembered when the listing began, so the next
+    drag carried nothing."""
+    from PySide6.QtCore import QItemSelectionModel
+    s = _browse_library(app, window, talks)
+
+    def pick(name):
+        row = next(k for k, i in enumerate(s.model.rows) if i.name == name)
+        s.grid.selectionModel().setCurrentIndex(s.model.index(row, 0),
+                                                QItemSelectionModel.ClearAndSelect)
+    pick("t9.mp4")
+    pump(app, 0.3)
+    window.preview.show_file("")  # (the player lets go of it)
+    pump(app, 0.3)
+    os.remove(talks / "t9.mp4")  # it leaves the folder, as a moved file does
+    s._list(keep=True)  # the listing begins, with t9 selected
+    pick("t8.mp4")  # pressed meanwhile
+    assert _wait(app, lambda: not any(i.name == "t9.mp4" for i in s.model.rows), timeout=8)
+    pump(app, 0.3)
+    assert [os.path.basename(p) for p in s.selected_paths()] == ["t8.mp4"]
+
+
+def test_drops_on_a_folder_move_one_after_another_even_during_a_move(app, window, talks,
+                                                                     monkeypatch):
+    from mosaicplayer import fileops
+    _browse_library(app, window, talks)
+    _drag_to_folder_cell(app, window, "t1.mp4", "A")
+    assert _wait(app, lambda: (talks / "A" / "t1.mp4").exists(), timeout=8)
+    real_send = fileops.send
+
+    def slow(*args, **kwargs):
+        time.sleep(1.2)
+        return real_send(*args, **kwargs)
+    monkeypatch.setattr(fileops, "send", slow)
+    _drag_to_folder_cell(app, window, "t2.mp4", "A", pause=0.3)
+    assert _wait(app, lambda: window._job is not None, timeout=3)
+    _drag_to_folder_cell(app, window, "t3.mp4", "A", pause=0.3)  # while t2 is moving
+    assert _wait(app, lambda: len(window._send_queue) == 1, timeout=3)  # it waits, not refused
+    assert _wait(app, lambda: (talks / "A" / "t2.mp4").exists()
+                 and (talks / "A" / "t3.mp4").exists(), timeout=12)
+    assert _wait(app, lambda: window._job is None and not window._send_queue)
+
+
+def test_a_file_open_in_another_program_is_named_and_the_preview_shows_it_again(
+        app, window, talks, monkeypatch):
+    from mosaicplayer import fileops
+    _browse_library(app, window, talks)
+    real_replace = os.replace
+
+    def held(source, target):
+        if source.endswith("t5.mp4"):
+            error = OSError("in use")
+            error.winerror = 32
+            raise error
+        return real_replace(source, target)
+    monkeypatch.setattr(fileops.os, "replace", held)
+    monkeypatch.setattr(fileops, "holders", lambda path: ["Other App"])
+    monkeypatch.setattr(fileops, "OTHER_PROGRAM_WAIT_S", 0.2)
+    _drag_to_folder_cell(app, window, "t5.mp4", "A")
+    assert _wait(app, lambda: "open in Other App" in window._toast.text(), timeout=8)
+    assert (talks / "t5.mp4").exists() and not (talks / "A" / "t5.mp4").exists()
+    assert _wait(app, lambda: os.path.basename(window.preview.path or "") == "t5.mp4")
+    _drag_to_folder_cell(app, window, "t6.mp4", "A")  # the next one still moves
+    assert _wait(app, lambda: (talks / "A" / "t6.mp4").exists(), timeout=8)
+
+
 def test_list_columns_can_be_reordered_and_the_order_is_kept(app, window):
     from mosaicplayer.sidebar import COLUMNS
     s = window.sidebar

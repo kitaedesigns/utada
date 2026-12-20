@@ -280,6 +280,7 @@ def test_a_move_waits_while_the_file_is_in_use(tmp_path, monkeypatch):
         return real(a, b)
     monkeypatch.setattr(F.os, "replace", busy)
     monkeypatch.setattr(F.time, "sleep", lambda s: None)
+    monkeypatch.setattr(F, "holders", lambda path: [])  # (this app's own player has it)
     result = F.transfer(str(source), str(tmp_path / "in" / "a.mp4"), copy=False)
     assert len(refused) == 3 and (tmp_path / "in" / "a.mp4").exists() and not source.exists()
     assert not result.copied
@@ -295,9 +296,36 @@ def test_a_move_gives_up_on_a_file_that_stays_in_use(tmp_path, monkeypatch):
         raise error
     monkeypatch.setattr(F.os, "replace", busy)
     monkeypatch.setattr(F, "IN_USE_WAIT_S", 0.05)
+    monkeypatch.setattr(F, "holders", lambda path: [])
     with pytest.raises(F.OperationError, match="in use"):
         F.transfer(str(source), str(tmp_path / "in" / "a.mp4"), copy=False)
     assert source.exists()
+
+
+def test_a_file_open_in_another_program_is_named_and_not_waited_for(tmp_path, monkeypatch):
+    """Seen: a file dropped into Topaz Video AI stays open there; no wait helps."""
+    source = tmp_path / "a.mp4"
+    source.write_bytes(b"x")
+    tries = []
+
+    def busy(a, b):
+        tries.append(a)
+        error = OSError("in use")
+        error.winerror = 32
+        raise error
+    monkeypatch.setattr(F.os, "replace", busy)
+    monkeypatch.setattr(F, "OTHER_PROGRAM_WAIT_S", 0.0)
+    monkeypatch.setattr(F, "holders", lambda path: ["Topaz Video AI"])
+    with pytest.raises(F.OperationError, match="open in Topaz Video AI"):
+        F.transfer(str(source), str(tmp_path / "in" / "a.mp4"), copy=False)
+    assert len(tries) == 1 and source.exists()
+
+
+def test_holders_names_nobody_for_a_file_that_is_free(tmp_path):
+    source = tmp_path / "a.mp4"
+    source.write_bytes(b"x")
+    assert F.holders(str(source)) == []
+    assert F.holders(str(tmp_path / "missing.mp4")) == []
 
 
 def test_move_to_offers_recent_folders_newest_first_each_once():

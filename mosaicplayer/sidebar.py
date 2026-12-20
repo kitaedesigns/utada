@@ -2628,6 +2628,7 @@ class Sidebar(QWidget):
     def _on_children(self, folder: str, children: list[str]):
         if folder == self.location:
             self.model.set_folders(children)
+            self._select_wanted()  # (a new folder: its row comes with the folders)
         for item in self._items_for(folder):
             item.takeChildren()
             for path, *_times in children:
@@ -2880,19 +2881,30 @@ class Sidebar(QWidget):
             self._update_status()
             return
         self._relisting = False
+        # Keeping the selection: as it is now, not as it was when the listing began.
+        # After a move the folder is listed again; a file pressed meanwhile (to drag
+        # it next) lost its selection to the old one, the file that had just left,
+        # so nothing was selected and the drag carried nothing.
+        keep = self.selected_paths() if getattr(self, "_keep_selection", None) else []
+        self._keep_selection = []
         self.model.set_items(items)
         self._prefetch.start()
         if self.db is not None:
             self.model.set_tag_text(self.db.tags_for([i.path for i in items]))
-        if getattr(self, "_keep_selection", None):
-            self.select_paths(self._keep_selection)
+        if keep:
+            self.select_paths(keep)
+        self._select_wanted()
+        self._update_status()
+
+    def _select_wanted(self):
+        """Select the row asked for (``_select_next``: a renamed file, the file after
+        a deleted one, a new folder) once the list shows it."""
         wanted = getattr(self, "_select_next", None)
         if wanted and self.model.row_of_path(wanted) >= 0:
             self._select_next = None
             row = self.model.row_of_path(wanted)
             self.select_paths([wanted])
             self._view().setCurrentIndex(self.model.index(row, 0))  # (Browse previews it)
-        self._update_status()
 
     def files_changed(self):
         """Files were moved, copied, put back or deleted: every pane lists its
@@ -3111,8 +3123,8 @@ class Sidebar(QWidget):
         for p in (self, self.pane):
             if p is None:
                 continue
-            if folder:
-                p._select_next = folder
+            if folder and _key(p.location or "") == _key(parent):
+                p._select_next = folder  # (only where it will show)
             p._relist.start(RELIST_MS)
             items = [i for i in p._items_for(parent)
                      if i.parent() is None or i.parent().text(0) != "Favorites"]

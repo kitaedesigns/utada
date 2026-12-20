@@ -252,6 +252,9 @@ class MainWindow(QMainWindow):
         for dest in self.destinations[:3]:
             self.dest_status.problem(dest)  # checked now, in the background
         self.recent_moves = destinations.load_recent()
+        self._send_queue: list[tuple] = []  # moves asked for while one was running
+        self._send_starting = False  # a move is letting go of its files, about to run
+        self._preview_let_go: str | None = None  # the file Browse's preview gave up for a move
         self._job: sendto.Worker | None = None
         self.canvas.send_handler = lambda tiles, i, copy: self.send_paths(
             [t.entry.path for t in tiles], i, copy)
@@ -1506,14 +1509,14 @@ class MainWindow(QMainWindow):
         self.canvas.select_all()
 
     def undo(self):
-        if self._job is not None:
+        if self._job is not None or self._send_starting:
             self.toast("Wait for the files being moved first.", 2500)
             return
         step = self.history.undo()
         self.toast(f"Undone: {step.label}" if step else "Nothing to undo", 2500)
 
     def redo(self):
-        if self._job is not None:
+        if self._job is not None or self._send_starting:
             self.toast("Wait for the files being moved first.", 2500)
             return
         step = self.history.redo()
@@ -1754,9 +1757,13 @@ class MainWindow(QMainWindow):
 
     def send_paths(self, paths: list[str], index: int, copy: bool, dest=None):
         """Move or copy files to destination ``index`` in the background; tiles
-        showing a moved file close first (Windows won't move an open file)."""
-        if self._job is not None:
-            self.toast("Wait for the files being moved first.", 2500)
+        showing a moved file close first (Windows won't move an open file). Asked
+        for while another move runs, it waits its turn (it was refused before: a
+        drop during a slow move did nothing)."""
+        if self._job is not None or self._send_starting:
+            self._send_queue.append((list(paths), index, copy, dest))
+            log.info("move waits for the one running (%d waiting)", len(self._send_queue))
+            self.toast("It moves next, after the files being moved now.", 2500)
             return
         if dest is None and not 0 <= index < len(self.destinations):
             self.toast(f"There is no destination {index + 1}: add folders in "
@@ -1804,10 +1811,20 @@ class MainWindow(QMainWindow):
                                                      policies.get(p, fileops.KEEP_BOTH),
                                                      options[0], progress, options[1]))
                  for p in paths]
-        self._after_release([t for t, _ in advanced], lambda: self._run_job(
-            tasks, "Copying" if copy else "Moving",
-            lambda results: self._send_done(paths, results, states, dest, copy, notes,
-                                             advanced)))
+        self._send_starting = True
+
+        def start():
+            self._send_starting = False
+            self._run_job(tasks, "Copying" if copy else "Moving",
+                          lambda results: self._send_done(paths, results, states, dest, copy,
+                                                          notes, advanced))
+        self._after_release([t for t, _ in advanced], start)
+
+    def _next_send(self):
+        """A file job ended: the next move that was waiting for it, if any. (One that
+        ends without starting a job, its file gone say, hands on to the one after.)"""
+        while self._send_queue and self._job is None and not self._send_starting:
+            self.send_paths(*self._send_queue.pop(0))
 
     def _free_files(self, paths) -> tuple[list, list]:
         """Before moving or deleting files: their tiles let go of them. A tile in
@@ -1823,7 +1840,9 @@ class MainWindow(QMainWindow):
                         self.canvas.replace_tile(t, following)
         moved_on = {id(t) for t, _ in advanced}
         closing = [t for t in self._tiles_showing(paths) if id(t) not in moved_on]
+        self._preview_let_go = None
         if self.preview.path and _key(self.preview.path) in {_key(p) for p in paths}:
+            self._preview_let_go = self.preview.path
             self.preview.show_file("")  # Browse's preview lets go of it too
         return self.canvas.remove_tiles(closing), advanced
 
@@ -1871,7 +1890,10 @@ class MainWindow(QMainWindow):
             self.task_card.hide()
             self.footer.set_tasks(-1)
             self.sidebar.files_changed()  # moved files leave their old folder's list
-            on_done(results)
+            try:
+                on_done(results)
+            finally:
+                QTimer.singleShot(0, self._next_send)  # moves that waited for this one
 
         job.progress.connect(progress)
         job.done.connect(done)
@@ -2096,6 +2118,13 @@ class MainWindow(QMainWindow):
             else:
                 failed.append((p, r))
         new_paths = {_key(m.source): m.target for m in moves}
+        shown, self._preview_let_go = self._preview_let_go, None
+        stayed = {_key(p) for p, _ in failed} | {_key(p) for p in skipped}
+        if (shown and _key(shown) in stayed and not self.preview.path
+                and self.app_mode == browse.BROWSE and os.path.isfile(shown)):
+            # Not moved after all (open in another program, say): the preview that
+            # let go of it shows it again.
+            self.preview.show_file(shown, os.path.dirname(shown))
         self._db_follow([(m.source, m.target) for m in moves if not m.copy],
                         [(m.source, m.target) for m in moves if m.copy])
         left = self._place_tiles(states, new_paths, self.cfg.after_move == "keep")
