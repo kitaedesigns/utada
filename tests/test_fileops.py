@@ -262,3 +262,39 @@ def test_destination_checks_never_wait_and_are_remembered(tmp_path, monkeypatch)
         _time.sleep(0.01)
     assert cache.problem(dest) == "the folder is missing or offline"
     assert len(calls) == 1  # asked once, then remembered
+
+
+def test_a_move_waits_while_the_file_is_in_use(tmp_path, monkeypatch):
+    """A file just pressed to drag it is opening in Browse's preview: Windows refuses
+    the rename for a moment (WinError 32); the move tries again instead of failing."""
+    source = tmp_path / "a.mp4"
+    source.write_bytes(b"x")
+    real, refused = os.replace, []
+
+    def busy(a, b):
+        if len(refused) < 3:
+            refused.append(a)
+            error = OSError("in use")
+            error.winerror = 32
+            raise error
+        return real(a, b)
+    monkeypatch.setattr(F.os, "replace", busy)
+    monkeypatch.setattr(F.time, "sleep", lambda s: None)
+    result = F.transfer(str(source), str(tmp_path / "in" / "a.mp4"), copy=False)
+    assert len(refused) == 3 and (tmp_path / "in" / "a.mp4").exists() and not source.exists()
+    assert not result.copied
+
+
+def test_a_move_gives_up_on_a_file_that_stays_in_use(tmp_path, monkeypatch):
+    source = tmp_path / "a.mp4"
+    source.write_bytes(b"x")
+
+    def busy(a, b):
+        error = OSError("in use")
+        error.winerror = 32
+        raise error
+    monkeypatch.setattr(F.os, "replace", busy)
+    monkeypatch.setattr(F, "IN_USE_WAIT_S", 0.05)
+    with pytest.raises(F.OperationError, match="in use"):
+        F.transfer(str(source), str(tmp_path / "in" / "a.mp4"), copy=False)
+    assert source.exists()

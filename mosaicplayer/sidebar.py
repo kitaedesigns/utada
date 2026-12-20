@@ -1199,6 +1199,16 @@ def paint_drop_target(p: QPainter, rect: QRectF, label: str):
     p.restore()
 
 
+def _accept_as_copy(event):
+    """Accept a drop of files the app moves itself: the drag's source is told it was
+    copied, so it never deletes them too (Explorer would after a "move")."""
+    if event.possibleActions() & Qt.CopyAction:
+        event.setDropAction(Qt.CopyAction)
+        event.accept()
+    else:
+        event.acceptProposedAction()
+
+
 def _drop_label(event, folder: str) -> str:
     paths = [u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile()]
     return "Copy here" if drop_copies(paths, folder) else "Move here"
@@ -1254,22 +1264,51 @@ class _FileDrag:
             self.setDropIndicatorShown(target is None)  # the highlight says it instead
             self.viewport().update()
 
-    def dragMoveEvent(self, event):
-        super().dragMoveEvent(event)
-        target = None
+    def _folder_under(self, event) -> tuple[int, str, list[str]] | None:
+        """Files over a folder's cell: (row, folder, the files that can go in it).
+        Handled here, not by Qt's item-view drops: those refused the cell's edges and,
+        for a drag from this same grid, could take it for moving icons around, so a
+        drop on a folder sometimes did nothing."""
+        if not event.mimeData().hasUrls():
+            return None
         index = self.indexAt(event.position().toPoint())
         item = self.model().item(index.row()) if index.isValid() else None
-        if event.isAccepted() and item is not None and item.kind == FOLDER:
-            target = (index.row(), _drop_label(event, item.path))
-        self._set_drop_target(target)
+        if item is None or item.kind != FOLDER:
+            return None
+        paths = self.model()._files_for(event.mimeData(), item.path)
+        return (index.row(), item.path, paths) if paths else None
+
+    def dragEnterEvent(self, event):
+        super().dragEnterEvent(event)
+        if not event.isAccepted() and event.mimeData().hasUrls():
+            event.acceptProposedAction()  # (the moves say where a drop can land)
+
+    def dragMoveEvent(self, event):
+        folder = self._folder_under(event)
+        if folder is not None:
+            row, path, _ = folder
+            _accept_as_copy(event)
+            self._set_drop_target((row, _drop_label(event, path)))
+            return
+        super().dragMoveEvent(event)
+        self._set_drop_target(None)
 
     def dragLeaveEvent(self, event):
         super().dragLeaveEvent(event)
         self._set_drop_target(None)
 
     def dropEvent(self, event):
-        super().dropEvent(event)
+        folder = self._folder_under(event)
         self._set_drop_target(None)
+        if folder is None:
+            super().dropEvent(event)
+            return
+        _, path, paths = folder
+        log.info("drop on a folder in the file list: %d file(s)", len(paths))
+        _accept_as_copy(event)
+        self.stopAutoScroll()
+        self.setState(QAbstractItemView.NoState)  # (what Qt's own drop would do)
+        self.model().move_to_folder.emit(paths, path, drop_copies(paths, path))
 
     def paintEvent(self, event):
         super().paintEvent(event)
@@ -1387,7 +1426,7 @@ class _Tree(QTreeWidget):
                 self._open_timer.stop()
         target = self._target(event) if event.mimeData().hasUrls() else None
         if target:
-            event.acceptProposedAction()
+            _accept_as_copy(event)
             item = self.itemAt(event.position().toPoint())
             ref = _ref(target)
             label = (_drop_label(event, target) if ref is None
@@ -1433,7 +1472,7 @@ class _Tree(QTreeWidget):
         log.info("drop on the folder tree: %d file(s)%s", len(paths),
                  "" if location else ", no folder there")
         if location and paths:
-            event.acceptProposedAction()
+            _accept_as_copy(event)
             self.files_dropped.emit(location, paths)
         else:
             event.ignore()

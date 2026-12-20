@@ -21,6 +21,7 @@ import logging
 import os
 import shutil
 import sys
+import time
 from dataclasses import dataclass, field
 
 
@@ -168,6 +169,25 @@ def _copy_verified(source: str, target: str, progress=None, verify_bytes=None,
         raise
 
 
+IN_USE_WAIT_S = 5.0  # how long a move waits for a player to let go of the file
+
+
+def _when_free(action, *args):
+    """``action(*args)``, tried again while Windows says the file is in use, for up
+    to IN_USE_WAIT_S. A file pressed to drag it starts playing in Browse's preview,
+    and a hover filmstrip or a search may be reading it: they let go within moments,
+    but asynchronously, so the move came first and was refused (WinError 32).
+    Runs on the file worker's thread, never the UI's."""
+    end = time.monotonic() + IN_USE_WAIT_S
+    while True:
+        try:
+            return action(*args)
+        except OSError as e:
+            if getattr(e, "winerror", None) not in (32, 33) or time.monotonic() >= end:
+                raise
+        time.sleep(0.1)
+
+
 def transfer(source: str, target: str, copy: bool, progress=None, verify_bytes=None,
              fail_after: int | None = None) -> Result:
     """Move (or copy) one file to ``target`` (a full path from ``target_for``).
@@ -190,13 +210,13 @@ def transfer(source: str, target: str, copy: bool, progress=None, verify_bytes=N
         elif rename:
             # A rename: instant, and Windows refuses it while another program has
             # the file open (the tile closed its own handle first).
-            os.replace(long_path(source), long_path(target))
+            _when_free(os.replace, long_path(source), long_path(target))
             if progress:
                 progress(1, 1)
         else:
             _copy_verified(source, target, progress, verify_bytes, fail_after)
             try:
-                os.remove(long_path(source))
+                _when_free(os.remove, long_path(source))
             except OSError as e:
                 # The original can't go (in use): take the copy back, change nothing.
                 try:
