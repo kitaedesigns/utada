@@ -1243,8 +1243,9 @@ class _FileDrag:
         drag.setPixmap(drag_picture(model.thumbnail(first) if first is not None else None,
                                     len(rows), self.devicePixelRatioF()))
         drag.setHotSpot(DRAG_OFFSET)
-        with dropwork.dragging():  # what the drop sets off waits for the drag to end
-            drag.exec(actions, self.defaultDropAction())
+        with dropwork.dragging(f"library drag of {len(rows)}"):  # drops wait for it to end
+            result = drag.exec(actions, self.defaultDropAction())
+        log.info("library drag: %s", getattr(result, "name", result))
         self._set_drop_target(None)
 
     def _set_drop_target(self, target):
@@ -1429,6 +1430,8 @@ class _Tree(QTreeWidget):
         location = self._target(event)
         paths = [u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile()]
         paths = [p for p in paths if librarydb.is_media(p)]
+        log.info("drop on the folder tree: %d file(s)%s", len(paths),
+                 "" if location else ", no folder there")
         if location and paths:
             event.acceptProposedAction()
             self.files_dropped.emit(location, paths)
