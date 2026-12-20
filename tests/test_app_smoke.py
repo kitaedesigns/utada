@@ -3114,6 +3114,30 @@ def test_open_folders_stay_open_when_the_tree_is_rebuilt(app, window, talks):
     assert row(talks).isExpanded() and not row(talks / "Session B").isExpanded()
 
 
+def test_new_folder_in_the_library_is_made_shown_and_undoable(app, window, talks, monkeypatch):
+    s = window.sidebar
+    s.add_root(str(talks))
+    assert _wait(app, lambda: any(i.name == "t0.mp4" for i in s.model.rows))
+    asked = []
+    monkeypatch.setattr(window, "_ask_name", lambda title, label, text, select=False: (
+        asked.append(text) or ("Clips", True)))
+    shown = []
+    monkeypatch.setattr(type(s), "_show_menu", lambda self, menu, where: shown.append(
+        [a.text() for a in menu.actions()]))
+    s._file_menu(QPoint(-5, -5))  # empty space: sort, and New folder
+    assert any(t.startswith("New folder") for t in shown[-1])
+    _run(window, "Ctrl+Shift+N").trigger()
+    assert asked == ["New folder"] and (talks / "Clips").is_dir()
+    assert _wait(app, lambda: any(i.name == "Clips" and i.kind == "folder" for i in s.model.rows))
+    assert _wait(app, lambda: any(os.path.normcase(p) == os.path.normcase(str(talks / "Clips"))
+                                  for p in s.selected_paths()))
+    window.undo()
+    assert not (talks / "Clips").exists()
+    (talks / "Clips").mkdir(exist_ok=True)
+    window.new_folder(str(talks))  # the name is taken: refused, nothing else made
+    assert sorted(p.name for p in talks.iterdir() if p.is_dir()) == ["Clips"]
+
+
 def test_list_columns_can_be_reordered_and_the_order_is_kept(app, window):
     from mosaicplayer.sidebar import COLUMNS
     s = window.sidebar

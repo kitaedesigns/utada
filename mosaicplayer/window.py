@@ -67,7 +67,7 @@ HELP = f"""<h3>{APP_NAME} keys</h3><table cellspacing=4>
 <tr><td><b>F</b>, <b>F11</b></td><td>full screen (F in Browse: find the file in the library)</td><td><b>F10</b></td><td>maximize / restore</td></tr>
 <tr><td><b>Ctrl+T</b></td><td>always on top</td><td><b>F3</b>, <b>H</b></td><td>diagnostics (GPU, decoders, drops, switch times)</td></tr>
 <tr><td><b>Ctrl+O</b></td><td>open videos</td><td><b>Ctrl+Shift+O</b></td><td>add folder (with subfolders)</td></tr>
-<tr><td><b>Ctrl+L</b></td><td>open a wall layout</td><td></td><td></td></tr>
+<tr><td><b>Ctrl+L</b></td><td>open a wall layout</td><td><b>Ctrl+Shift+N</b></td><td>new folder in the library's folder</td></tr>
 <tr><td><b>Ctrl+S</b></td><td>save the wall layout</td><td><b>Ctrl+Shift+S</b></td><td>save the wall layout as</td></tr>
 <tr><td><b>Ctrl+N</b>, <b>Ctrl+W</b></td><td>new: clear all videos</td><td><b>Ctrl+Q</b></td><td>quit</td></tr>
 <tr><td colspan=4><i>Current tile: the one under the mouse, else the focused one, else the last one under the mouse, else the only one.</i></td></tr>
@@ -147,6 +147,7 @@ class MainWindow(QMainWindow):
         self.sidebar.remove_from_wall_requested.connect(self._remove_path_from_wall)
         self.sidebar.delete_requested.connect(self.delete_files)
         self.sidebar.rename_requested.connect(self.rename_file)
+        self.sidebar.new_folder_requested.connect(self.new_folder)
         self.sidebar.send_requested.connect(self.send_paths)
         self.sidebar.move_to_folder_requested.connect(self.move_into_folder)
         self.sidebar.manage_destinations_requested.connect(self.manage_destinations)
@@ -515,6 +516,7 @@ class MainWindow(QMainWindow):
         self._act(m, "Show in Explorer", self.reveal_current, ["Ctrl+E"], icon="folder")
         self._act(m, "Find similar videos…", lambda: self.find_similar(), ["Ctrl+Shift+F"],
                   icon="search")
+        self._act(m, "New folder…", lambda: self.new_folder(), ["Ctrl+Shift+N"], icon="plus")
         self._act(m, "Tags…", lambda: self.tagging.edit_tags(self._send_paths_now()), ["T"],
                   icon="tag")
         self._act(m, "Add to playlist…", lambda: self.tagging.pick_playlist(
@@ -1983,7 +1985,56 @@ class MainWindow(QMainWindow):
         self._run_job([(old, lambda progress: fileops.rename(path, target, progress))],
                       "Renaming", lambda results: self._rename_done(path, results, closed))
 
-    def _ask_name(self, title: str, label: str, text: str) -> tuple[str, bool]:
+    def new_folder(self, parent: str | None = None):
+        """Make a folder: in ``parent``, or in the folder the library shows. It shows
+        in the library selected; Ctrl+Z takes it away again while it's empty."""
+        if parent is None:
+            parent = self.sidebar.active.location
+        if not parent or parent.startswith("::") or not os.path.isdir(parent):
+            self.toast("Open a folder in the library first: the new folder goes in it.",
+                       NOTICE_MS)
+            return
+        name, n = "New folder", 1
+        while os.path.exists(fileops.long_path(os.path.join(parent, name))):
+            n += 1
+            name = f"New folder ({n})"
+        name, ok = self._ask_name("New folder", "Name:", name, select=True)
+        if not ok:
+            return
+        try:
+            name = fileops.valid_name(name)
+            folder = os.path.join(parent, name)
+            if os.path.exists(fileops.long_path(folder)):
+                raise fileops.OperationError("something with that name is already there")
+            os.mkdir(fileops.long_path(folder))
+        except fileops.OperationError as e:
+            self.toast(f"Can't make “{name.strip()}”: {e}.", NOTICE_MS)
+            return
+        except OSError as e:
+            self.toast(f"Can't make “{name}”: {e.strerror or e}.", NOTICE_MS)
+            return
+        log.info("folder made")
+        self.sidebar.folder_made(parent, folder)
+
+        def undo():
+            try:
+                os.rmdir(fileops.long_path(folder))
+            except OSError:
+                self.toast(f"“{name}” isn't empty any more: it stays.", NOTICE_MS)
+                return
+            self.sidebar.folder_made(parent, None)
+
+        def redo():
+            try:
+                os.mkdir(fileops.long_path(folder))
+            except OSError as e:
+                self.toast(f"Can't make “{name}”: {e.strerror or e}.", NOTICE_MS)
+                return
+            self.sidebar.folder_made(parent, folder)
+        self.history.push(Step(f"New folder “{name}”", undo, redo))
+
+    def _ask_name(self, title: str, label: str, text: str,
+                  select: bool = False) -> tuple[str, bool]:
         """A name box twice the usual width, showing the start of the name (the
         cursor at the beginning, nothing selected), so a long file name reads
         from its first word. (One place, so tests can answer without a dialog.)"""
@@ -2001,7 +2052,8 @@ class MainWindow(QMainWindow):
             if edit is not None:
                 edit.deselect()
                 edit.setCursorPosition(0)
-        QTimer.singleShot(0, to_start)  # after Qt selects it all on showing
+        if not select:  # (a new name to type: all of it selected, as Qt does)
+            QTimer.singleShot(0, to_start)  # after Qt selects it all on showing
         ok = dlg.exec() == QDialog.Accepted
         name = dlg.textValue()
         dlg.deleteLater()

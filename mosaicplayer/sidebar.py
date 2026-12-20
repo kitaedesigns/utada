@@ -1660,6 +1660,7 @@ class Sidebar(QWidget):
     cut_requested = Signal(str)  # open in LosslessCut
     lucky_requested = Signal(list, int)  # the dice: this pane's videos, how many to add
     similar_requested = Signal(str)  # visual search: videos sharing this one's frames
+    new_folder_requested = Signal(str)  # make a folder in this one
     other_folder_requested = Signal(list, bool)  # paths, copy: to a folder picked now
     send_requested = Signal(list, int, bool)  # paths, destination index, copy (plan 2.11)
     move_to_folder_requested = Signal(list, str, bool)  # files dropped on a folder
@@ -1673,6 +1674,7 @@ class Sidebar(QWidget):
                  "delete_requested", "rename_requested", "send_requested",
                  "move_to_folder_requested", "favorite_requested", "cut_requested",
                  "other_folder_requested", "lucky_requested", "similar_requested",
+                 "new_folder_requested",
                  "manage_destinations_requested", "destination_toggled", "current_changed")
 
     def __init__(self, config: Config, parent=None, service: ThumbService | None = None,
@@ -3063,6 +3065,24 @@ class Sidebar(QWidget):
             self.db.relocate(old, new)
             self.refresh_db()
 
+    def folder_made(self, parent: str, folder: str | None):
+        """A folder was made in ``parent`` (or taken away again: None): the panes
+        list it, the tree shows it under its parent (opened), and it's selected."""
+        for p in (self, self.pane):
+            if p is None:
+                continue
+            if folder:
+                p._select_next = folder
+            p._relist.start(RELIST_MS)
+            items = [i for i in p._items_for(parent)
+                     if i.parent() is None or i.parent().text(0) != "Favorites"]
+            if items:
+                p.lister.subfolders(parent)  # its rows in the tree, listed again
+                if folder:
+                    for item in items[:1]:
+                        item.setChildIndicatorPolicy(QTreeWidgetItem.ShowIndicator)
+                        item.setExpanded(True)
+
     def select_after_listing(self, path: str):
         """Select ``path`` once a listing shows it (a renamed file, after the relist)."""
         for p in (self, self.pane):
@@ -3345,7 +3365,13 @@ class Sidebar(QWidget):
         view = self._view()
         index = view.indexAt(pos)
         if not index.isValid():
-            self.sort_menu().exec(view.viewport().mapToGlobal(pos))
+            menu = self.sort_menu()
+            if _is_folder(self.location) and os.path.isdir(self.location):
+                menu.addSeparator()
+                folder = self.location
+                menu.addAction(theme.icon("plus", theme.MUTED), "New folder…\tCtrl+Shift+N",
+                               lambda: self.new_folder_requested.emit(folder))
+            self._show_menu(menu, view.viewport().mapToGlobal(pos))
             return
         if index.isValid() and not view.selectionModel().isSelected(index):
             view.selectionModel().select(
@@ -3360,6 +3386,8 @@ class Sidebar(QWidget):
                            lambda: self.show_location(folders[0]))
             menu.addAction(theme.icon("plus", theme.MUTED), "Add its videos to the wall",
                            lambda: self.add_requested.emit(folders[:1]))
+            menu.addAction("New folder inside…",
+                           lambda: self.new_folder_requested.emit(folders[0]))
             pinned = folders[0] in self.cfg.library_pinned
             menu.addAction(theme.icon("star", theme.MUTED),
                            "Remove from Favorites" if pinned else "Add to Favorites",
@@ -3471,6 +3499,8 @@ class Sidebar(QWidget):
             return
         if _is_folder(path):
             menu.addAction("Show here", lambda: self.show_location(path))
+            menu.addAction(theme.icon("plus", theme.MUTED), "New folder…",
+                           lambda: self.new_folder_requested.emit(path))
             pinned = path in self.cfg.library_pinned
             menu.addAction("Remove from Favorites" if pinned else "Add to Favorites",
                            lambda: self.set_pinned(path, not pinned))
