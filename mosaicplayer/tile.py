@@ -209,6 +209,7 @@ class Tile(QObject):
         self._video_pixels = 0
         self.size = (0, 0)  # picture size as shown (after rotation), once known
         self.enhance: str | None = None  # Enhance preset on this tile (plan 2.16), or off
+        self.smooth: str | None = None  # Smooth motion: the vf value (smooth.py), or off
         self._shaders_on: str | None = None  # the preset whose shaders mpv has now
         self._drawn_scale = 0.0  # how much larger than its source the picture is drawn
         # Phase 3: the wall's limit on videos playing at once. ``play_gate(tile)``
@@ -441,6 +442,8 @@ class Tile(QObject):
             # Asynchronous for the same reason.
             self.player.command_async("set", "hwdec",
                                       self.policy.gpu_hwdec if use_gpu else "no")
+            if self.smooth:
+                self._sync_smooth()  # (its copy-back form)
 
     @property
     def on_gpu(self) -> bool:
@@ -720,6 +723,27 @@ class Tile(QObject):
             preset = None
         self.enhance = preset
         self._sync_shaders()
+
+    def set_smooth(self, vf: str | None):
+        """Smooth motion (smooth.py) on (mpv's ``vf`` value) or off (None), for
+        videos only. Hardware decoding goes to its copy-back form while it is
+        on: the filter needs the frames in memory."""
+        if self.entry.kind != VIDEO:
+            vf = None
+        if vf == self.smooth:
+            return
+        self.smooth = vf
+        self._sync_smooth()
+
+    @_while_open
+    def _sync_smooth(self):
+        if self.uses_gpu:
+            hwdec = self.policy.gpu_hwdec
+            if self.smooth:
+                hwdec = ",".join(a if a.endswith("-copy") else f"{a}-copy"
+                                 for a in hwdec.split(","))
+            self.player.command_async("set", "hwdec", hwdec)
+        self.player.command_async("set", "vf", self.smooth or "")
 
     def set_drawn_scale(self, scale: float):
         """How many screen pixels per source pixel the picture is drawn at now."""

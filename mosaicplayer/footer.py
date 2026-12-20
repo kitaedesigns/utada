@@ -4,7 +4,8 @@ Left: the Library button, then the performance readout. Centre, under the
 viewport (the wall, or Browse's preview), not the whole window: the layout
 button (the Layout menu), the end mode (an icon:
 Loop / Next / Stop), play/pause, and the volume button, which opens a
-vertical slider above it (``VolumePopup``). Right: the Tags button (a tag
+vertical slider above it (``VolumePopup``), then Smooth (RIFE frame
+interpolation on/off; smooth.py). Right: the Tags button (a tag
 icon and the current file's tags; a click opens ``tagui.TagPicker``), Close
 all, the Tasks button while there are tasks, Details, Full screen and, at the
 far right, the notifications bell.
@@ -47,6 +48,7 @@ TIPS = {  # short; Close all says what it is
     "notices": "Notifications",
     "tags": "Tags of the current file",
     "layout": "Layout",
+    "smooth": "Smooth motion off (RIFE)",
 }
 CLEAR_LABEL = "Close all"
 ACTIVE_TIPS = {
@@ -54,6 +56,7 @@ ACTIVE_TIPS = {
     "details": "Details (Ctrl+I)",
     "play": "Pause all (Shift+Space)",
     "fullscreen": "Leave full screen (F11)",
+    "smooth": "Smooth motion on (RIFE)",
 }
 
 
@@ -75,6 +78,7 @@ class Footer(QWidget):
     notices_clicked = Signal()  # the bell at the far right: the notifications
     tags_clicked = Signal()  # the current file's tags: the checklist
     layout_clicked = Signal()  # the Layout menu (modes, puzzle sizes, reshuffle)
+    smooth_clicked = Signal()  # Smooth motion (RIFE frame interpolation) on/off
 
     def __init__(self, master: MasterAudio, parent=None):
         super().__init__(parent)
@@ -94,6 +98,7 @@ class Footer(QWidget):
         self.notices = 0  # notifications in the bell's list (its badge)
         self.tag_names: list[str] | None = None  # the current file's tags; None: no file
         self.layout_name = ""  # the layout mode's name (the layout button's tooltip)
+        self.smooth = False  # Smooth motion is on (the button is lit)
         # The viewport's left and right edges in this widget's coordinates (the
         # window keeps them up to date); None: the whole width.
         self.span: tuple[float, float] | None = None
@@ -118,8 +123,8 @@ class Footer(QWidget):
         return PLAY / 2 + CENTRE_GAP + BTN + 4 + BTN
 
     def _centre_right(self) -> float:
-        """From play's middle to the volume button's right edge."""
-        return PLAY / 2 + CENTRE_GAP + BTN
+        """From play's middle to the Smooth button's right edge."""
+        return PLAY / 2 + CENTRE_GAP + BTN + 4 + BTN
 
     def _centre_width(self) -> float:
         return self._centre_left() + self._centre_right()
@@ -210,11 +215,12 @@ class Footer(QWidget):
         out["layout"] = QRectF(out["mode"].left() - 4 - BTN, y, BTN, BTN)
         out["play"] = play
         out["volume"] = QRectF(play.right() + CENTRE_GAP, y, BTN, BTN)
+        out["smooth"] = QRectF(out["volume"].right() + 4, y, BTN, BTN)
         if self.context is not None:
             start = library.right() + GROUP_GAP
             out["context_left"] = QRectF(start, 4, max(0.0, out["layout"].left() - GROUP_GAP - start),
                                          HEIGHT - 8)
-            start = out["volume"].right() + GROUP_GAP
+            start = out["smooth"].right() + GROUP_GAP
             out["context_right"] = QRectF(start, 4, max(0.0, right_start - GROUP_GAP - start),
                                           HEIGHT - 8)
             return out
@@ -277,6 +283,11 @@ class Footer(QWidget):
             return "Tags"
         return ", ".join(self.tag_names) if self.tag_names else "No tags"
 
+    def set_smooth(self, on: bool):
+        if on != self.smooth:
+            self.smooth = on
+            self.update()
+
     def set_browse_loop(self, on: bool):
         if on != self.browse_loop:
             self.browse_loop = on
@@ -316,6 +327,7 @@ class Footer(QWidget):
                 or (name == "play" and self.playing)
                 or (name == "fullscreen" and self.mode == FULLSCREEN)
                 or (name == "mode" and self.context is not None and self.browse_loop)
+                or (name == "smooth" and self.smooth)
                 or (name == "volume" and self.popup is not None and self.popup.isVisible()))
 
     def tip(self, name: str) -> str:
@@ -346,7 +358,7 @@ class Footer(QWidget):
         p.setFont(self._font())
         c = self.controls()
         self._paint_play(p, c["play"])
-        for name in ("library", "layout", "mode", "volume", "tags", "clear", "fullscreen", "details", "tasks",
+        for name in ("library", "layout", "mode", "volume", "smooth", "tags", "clear", "fullscreen", "details", "tasks",
                      "notices"):
             if name not in c:
                 continue
@@ -372,6 +384,7 @@ class Footer(QWidget):
         _library_icon(p, c["details"], right=True)
         hoverbar._icon(p, "unfocus" if self.mode == FULLSCREEN else "focus", c["fullscreen"])
         hoverbar._icon(p, "mute" if self.master.muted else "vol", c["volume"])
+        _smooth_icon(p, c["smooth"], self.smooth)
         if "tasks" in c:
             _tasks_icon(p, c["tasks"], self.tasks)
         _bell_icon(p, c["notices"], self.notices)
@@ -469,6 +482,8 @@ class Footer(QWidget):
             self.tags_clicked.emit()
         elif name == "layout":
             self.layout_clicked.emit()
+        elif name == "smooth":
+            self.smooth_clicked.emit()
 
     def mouseMoveEvent(self, event):
         hot = self._control_at(event.position())
@@ -604,6 +619,20 @@ def _library_icon(p: QPainter, box: QRectF, right=False):
     p.drawRoundedRect(QRectF(x - 7, y - 5.5, 14, 11), 2, 2)
     bar = x + 2.5 if right else x - 2.5
     p.drawLine(QPointF(bar, y - 5.5), QPointF(bar, y + 5.5))
+
+
+def _smooth_icon(p: QPainter, box: QRectF, on: bool):
+    """A ball with motion lines behind it (accent-coloured while on)."""
+    p.save()
+    c = box.center()
+    color = hoverbar.ACCENT_COLOR if on else hoverbar.TEXT
+    p.setPen(QPen(color, 1.5, Qt.SolidLine, Qt.RoundCap))
+    for dy, x0 in ((-3.5, -7.0), (0.0, -8.5), (3.5, -7.0)):
+        p.drawLine(QPointF(c.x() + x0, c.y() + dy), QPointF(c.x() - 1.5, c.y() + dy))
+    p.setPen(Qt.NoPen)
+    p.setBrush(color)
+    p.drawEllipse(QPointF(c.x() + 3.5, c.y()), 4.0, 4.0)
+    p.restore()
 
 
 def _tasks_icon(p: QPainter, r: QRectF, value: float | None):

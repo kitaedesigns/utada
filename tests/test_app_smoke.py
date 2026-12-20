@@ -2920,7 +2920,7 @@ def test_footer_play_pauses_and_plays_every_tile(app, window, clips):
     play = f.controls()["play"]
     # Library at the left, the bell at the right, play under the wall's middle.
     k = f.controls()
-    order = ["library", "layout", "mode", "play", "volume", "tags", "clear", "details",
+    order = ["library", "layout", "mode", "play", "volume", "smooth", "tags", "clear", "details",
              "fullscreen", "notices"]
     assert all(k[a].right() < k[b].left() for a, b in zip(order, order[1:]))
     assert k["library"].left() < 20 and f.width() - k["notices"].right() < 20
@@ -4650,6 +4650,46 @@ def test_f_in_browse_finds_the_previewed_file_in_the_library(app, window, talks,
     monkeypatch.setattr(window, "toggle_fullscreen", lambda: toggled.append(1))
     f_actions[0].trigger()  # on the wall: full screen, as before
     assert toggled == [1]
+
+
+def test_smooth_button_puts_rife_on_one_video(app, window, talks, tmp_path, monkeypatch):
+    from mosaicplayer import browse, smooth
+    c, f, s, pv = window.canvas, window.footer, window.sidebar, window.preview
+    k = f.controls()
+    assert k["volume"].right() < k["smooth"].left() < k["smooth"].right() < k["tags"].left()
+    # Not installed: a notice says what is missing; the button stays off.
+    monkeypatch.setattr(smooth, "find", lambda: smooth.Found(None, None, None, "VapourSynth "
+                                                             "isn't installed"))
+    window.toggle_smooth()
+    assert not f.smooth and not window.cfg.smooth_motion
+    assert any("VapourSynth" in n.text for n in window.notices)
+    # Installed (pretend): on for the wall's only video, then the focused one.
+    monkeypatch.setattr(smooth, "find", lambda: smooth.Found(str(tmp_path), "librife.dll",
+                                                             None, None))
+    window.load([str(talks / "t0.mp4")])
+    assert _wait(app, lambda: c.tiles and c.tiles[0].frames_drawn)
+    window.toggle_smooth()
+    assert f.smooth and window.cfg.smooth_motion
+    assert c.tiles[0].smooth and c.tiles[0].smooth.startswith("@smooth:vapoursynth=file=")
+    window.load([str(talks / "t1.mp4")])
+    assert _wait(app, lambda: len(c.tiles) == 2)
+    assert not any(t.smooth for t in c.tiles)  # two videos, none focused: off
+    c.set_solo(c.tiles[1])
+    assert [bool(t.smooth) for t in c.tiles] == [False, True]
+    c.set_solo(None)
+    # Browse: the preview only.
+    s.add_root(str(talks))
+    s.show_location(str(talks))
+    assert _wait(app, lambda: len(s.model.rows) == 10)
+    window.set_app_mode(browse.BROWSE)
+    s.grid.setCurrentIndex(s.model.index(s.model.row_of_path(str(talks / "t2.mp4")), 0))
+    assert _wait(app, lambda: pv.canvas.tiles and pv.canvas.tiles[0].frames_drawn)
+    assert pv.canvas.tiles[0].smooth and not any(t.smooth for t in c.tiles)
+    window.set_app_mode(browse.PLAYBACK)
+    window.toggle_smooth()  # off everywhere
+    assert not f.smooth and not window.cfg.smooth_motion
+    assert not any(t.smooth for t in [*c.tiles, *pv.canvas.tiles])
+    c.remove_tiles(list(c.tiles))
 
 
 def test_rename_from_the_library_follows_tiles_tags_and_undoes(app, window, talks,

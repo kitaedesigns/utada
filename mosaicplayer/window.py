@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import random
 import sys
@@ -17,7 +18,8 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDialog, QFileDialo
                                QVBoxLayout, QWidget)
 
 from . import (APP_NAME, __version__, browse, destinations, details, dropwork, fileops, hoverbar, librarydb, sendto, settings_file,
-               losslesscut, notices, quickopen, radial, tagui, tasks, theme, trash, walls, winmode)
+               losslesscut, notices, quickopen, radial, smooth, tagui, tasks, theme, trash, walls,
+               winmode)
 from .canvas import FREE_TILES, MAX_TILES, TILE_MIME, WALL_FULL_TEXT, Canvas
 from .undo import Step, UndoStack
 from .zoom import KEY_STEP as ZOOM_KEY_STEP
@@ -78,6 +80,7 @@ VIDEO_FILTER = ("Videos, GIFs, images and playlists ("
                 + " ".join(f"*{x}" for x in sorted(MEDIA_EXTENSIONS | PLAYLIST_EXTENSIONS))
                 + ");;All files (*)")
 NOTICE_MS = 6000  # how long notices about skipped files stay up
+log = logging.getLogger(__name__)
 
 
 class _Skipped:
@@ -271,6 +274,14 @@ class MainWindow(QMainWindow):
         self.footer.mode_clicked.connect(self.cycle_all_end_action)
         self.footer.layout_clicked.connect(self.show_layout_menu)
         self._sync_layout_button()
+        # Smooth motion (RIFE): on again at start if it was, and still installed.
+        self._smooth_vf: str | None = None
+        self.footer.smooth_clicked.connect(self.toggle_smooth)
+        for canvas in (self.canvas, self.preview.canvas):
+            canvas.tiles_changed.connect(self._sync_smooth)
+            canvas.solo_changed.connect(self._sync_smooth)
+        if self.cfg.smooth_motion:
+            self._smooth_on(quiet=True)
         self.footer.play_clicked.connect(self.toggle_play_all)
         # Ctrl+K: search files, tags, playlists, folders and commands.
         self.file_index = quickopen.FileIndex(self)
@@ -2440,6 +2451,7 @@ class MainWindow(QMainWindow):
         self._sync_mode_controls()
         self._sync_library()
         self._sync_details()
+        self._sync_smooth()
 
     def _sync_mode_controls(self):
         browsing = self.app_mode == browse.BROWSE
@@ -2930,6 +2942,72 @@ class MainWindow(QMainWindow):
     def _sync_layout_button(self):
         label = LAYOUT_MODES.get(self.cfg.layout_mode, "")
         self.footer.layout_name = label.split(" — ")[0]
+
+    def toggle_smooth(self):
+        """The dock's Smooth button: RIFE frame interpolation on or off."""
+        if self._smooth_vf is not None:
+            self._smooth_vf = None
+            self.cfg.smooth_motion = False
+            self.cfg.save()
+            self.footer.set_smooth(False)
+            self._sync_smooth()
+            self.toast("Smooth motion off", 2500)
+            return
+        if self._smooth_on():
+            self.toast("Smooth motion on: Browse's preview, or the focused (or only) video "
+                       "on the wall", 4000)
+
+    def _smooth_on(self, quiet=False) -> bool:
+        found = smooth.find()
+        vf = None
+        if found.problem is None:
+            try:
+                vf = smooth.make_ready(found)
+            except OSError as e:
+                found.problem = f"its script couldn't be written ({e})"
+        if vf is None:
+            log.warning("Smooth motion unavailable: %s", found.problem)
+            if self.cfg.smooth_motion:
+                self.cfg.smooth_motion = False
+                self.cfg.save()
+            if not quiet:
+                self.toast(f"Smooth motion needs VapourSynth and the RIFE plugin: "
+                           f"{found.problem}. See docs/SMOOTH-MOTION.md; the plugin and its "
+                           f"rife-v4.6 folder can go in {smooth.user_folder()}.", NOTICE_MS,
+                           action=("Open folder", self._open_smooth_folder))
+            return False
+        self._smooth_vf = vf
+        if not self.cfg.smooth_motion:
+            self.cfg.smooth_motion = True
+            self.cfg.save()
+        self.footer.set_smooth(True)
+        self._sync_smooth()
+        return True
+
+    def _open_smooth_folder(self):
+        folder = smooth.user_folder()
+        os.makedirs(folder, exist_ok=True)
+        if sys.platform == "win32":
+            os.startfile(folder)
+
+    def _smooth_tiles(self) -> list[Tile]:
+        """The videos Smooth motion is on for: RIFE is heavy, so one at a time."""
+        if self._smooth_vf is None:
+            return []
+        if self.app_mode == browse.BROWSE:
+            return [t for t in self.preview.canvas.tiles if t.entry.kind == VIDEO][:1]
+        c = self.canvas
+        if c.solo is not None:
+            return [c.solo] if c.solo.entry.kind == VIDEO else []
+        videos = [t for t in c.tiles if t.entry.kind == VIDEO]
+        return videos if len(videos) == 1 else []
+
+    def _sync_smooth(self, *_):
+        if not hasattr(self, "_smooth_vf"):
+            return  # (signals during start-up)
+        want = self._smooth_tiles()
+        for t in [*self.canvas.tiles, *self.preview.canvas.tiles]:
+            t.set_smooth(self._smooth_vf if t in want else None)
 
     def show_layout_menu(self):
         """The footer's layout button: the Layout menu, above the button."""

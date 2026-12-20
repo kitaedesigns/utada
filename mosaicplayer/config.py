@@ -228,6 +228,10 @@ class Config:
     enhance_preset: str = "off"  # E on a tile while off switches to standard
     enhance_auto_focus: bool = False  # the focused tile is enhanced by itself
     enhance_max_tiles: int = 2
+    # Smooth motion (smooth.py): RIFE frame interpolation on one video at a
+    # time (Browse's preview; the wall's focused or only video). Needs
+    # VapourSynth and the RIFE plugin, installed by the person.
+    smooth_motion: bool = False
     # Phase 3: videos playing at once; 0 = Auto (no count: the wall's
     # resolution budget, measured on an RTX 5070 Ti, already keeps it smooth).
     max_playing: int = 0
