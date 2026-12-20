@@ -1834,7 +1834,11 @@ class Sidebar(QWidget):
         self.tree.setHeaderHidden(True)
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._tree_menu)
+        self._open_keys: set[tuple] = set()  # folders left open, kept through a rebuild
+        self._reopen_scroll: int | None = None
+        self._reopening: set[str] = set()  # reopened folders whose subfolders are coming
         self.tree.itemExpanded.connect(self._expanded)
+        self.tree.itemCollapsed.connect(lambda item: self._open_keys.discard(self._key(item)))
         self.tree.currentItemChanged.connect(self._tree_selected)
         self.tree.itemClicked.connect(self._tree_clicked)
         self.tree.itemActivated.connect(self._tree_clicked)  # Enter on a saved wall
@@ -2388,6 +2392,7 @@ class Sidebar(QWidget):
         group.addChild(hint)
 
     def _load_tree(self):
+        self._reopen_scroll = self.tree.verticalScrollBar().value()
         self.tree.clear()
         # Favourite folders first (☆ on any folder row, or right-click it).
         group = self._group("Favorites")
@@ -2421,6 +2426,30 @@ class Sidebar(QWidget):
             self.tree.blockSignals(True)
             self.tree.setCurrentItem(item)
             self.tree.blockSignals(False)
+        for i in range(self.tree.topLevelItemCount()):
+            self._reopen(self.tree.topLevelItem(i))
+        self.tree.verticalScrollBar().setValue(self._reopen_scroll)
+        if not self._reopening:
+            self._reopen_scroll = None
+
+    @staticmethod
+    def _key(item: QTreeWidgetItem) -> tuple:
+        """Where a row sits: its path (or title) and its parents', so a folder open under
+        Folders stays open there and not also under Favorites."""
+        key = []
+        while item is not None:
+            key.append(item.data(0, ROLE_PATH) or item.text(0))
+            item = item.parent()
+        return tuple(reversed(key))
+
+    def _reopen(self, item: QTreeWidgetItem):
+        """Open again the folders under ``item`` that were open before the tree was rebuilt
+        or the folder's subfolders were listed again (moving a file into one does both)."""
+        for i in range(item.childCount()):
+            child = item.child(i)
+            if self._key(child) in self._open_keys:
+                self._reopening.add(child.data(0, ROLE_PATH))
+                child.setExpanded(True)  # lists its subfolders, which reopen in turn
 
     def set_walls(self, items: list[tuple[str, str]]):
         """The saved walls: (name, file)."""
@@ -2543,6 +2572,7 @@ class Sidebar(QWidget):
         return item
 
     def _expanded(self, item: QTreeWidgetItem):
+        self._open_keys.add(self._key(item))
         path = item.data(0, ROLE_PATH)
         if (not path or path.startswith("::")
                 or item.data(0, Qt.UserRole + 2)):
@@ -2559,6 +2589,13 @@ class Sidebar(QWidget):
                 item.addChild(self._folder_item(path))
             if not children:
                 item.setChildIndicatorPolicy(QTreeWidgetItem.DontShowIndicator)
+            self._reopen(item)
+        if folder in self._reopening:  # (the rows come back a folder at a time)
+            self._reopening.discard(folder)
+            if self._reopen_scroll is not None:
+                self.tree.verticalScrollBar().setValue(self._reopen_scroll)
+            if not self._reopening:
+                self._reopen_scroll = None
 
     def _items_for(self, folder: str):
         found = []

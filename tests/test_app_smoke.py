@@ -3087,6 +3087,33 @@ def test_folder_tree_is_its_own_column(app, window):
     assert abs(s.width() - before[0]) <= 12
 
 
+def test_open_folders_stay_open_when_the_tree_is_rebuilt(app, window, talks):
+    """Moving a file into a folder rebuilds the tree: the folders left open stay open."""
+    inner = talks / "Session B" / "Day 2"
+    inner.mkdir(parents=True)
+    s = window.sidebar
+    s.add_root(str(talks))
+
+    def row(path):
+        return next((i for i in s._items_for(str(path))
+                     if i.parent() is not None and i.parent().text(0) != "Favorites"), None)
+
+    assert _wait(app, lambda: row(talks) is not None)
+    row(talks).setExpanded(True)
+    assert _wait(app, lambda: row(talks / "Session B") is not None)
+    row(talks / "Session B").setExpanded(True)
+    assert _wait(app, lambda: row(inner) is not None)
+    s._load_tree()  # what a move does (the library changed)
+    assert _wait(app, lambda: row(inner) is not None)
+    assert row(talks).isExpanded() and row(talks / "Session B").isExpanded()
+    assert not row(inner).isExpanded()  # (never opened)
+    row(talks / "Session B").setExpanded(False)
+    s._load_tree()
+    assert _wait(app, lambda: row(talks / "Session B") is not None)
+    pump(app, 0.3)
+    assert row(talks).isExpanded() and not row(talks / "Session B").isExpanded()
+
+
 def test_list_columns_can_be_reordered_and_the_order_is_kept(app, window):
     from mosaicplayer.sidebar import COLUMNS
     s = window.sidebar
