@@ -30,7 +30,7 @@ from .playlist import (GIF, IMAGE, MEDIA_EXTENSIONS, VIDEO, PLAYLIST_EXTENSIONS,
                        session_to_dict, write_gpls)
 from .tile import Tile
 from .settings_dialog import RELOAD_FIELDS, SettingsDialog
-from .sidebar import PLAYLIST as LIBRARY_PLAYLIST, TAG as LIBRARY_TAG, Sidebar, reveal_in_explorer
+from .sidebar import FOLDER as LIBRARY_FOLDER, PLAYLIST as LIBRARY_PLAYLIST, TAG as LIBRARY_TAG, Sidebar, reveal_in_explorer
 from .thumbs import ThumbCache, ThumbService, file_key
 from .support import log_dir, process_usage, stats_text
 from .options import END_ACTIONS, LOOP, NEXT, STOP
@@ -1570,11 +1570,35 @@ class MainWindow(QMainWindow):
                 return
         # Windows won't recycle a file that is open: its tiles let go first (in
         # Next mode they show the next file; plan 2.13).
+        after = self._browse_next_after(allowed)  # (before the preview lets go)
         states, advanced = self._free_files(allowed)
         self._after_release([t for t, _ in advanced],
-                            lambda: self._recycle(allowed, refused, states, advanced))
+                            lambda: self._recycle(allowed, refused, states, advanced, after))
 
-    def _recycle(self, allowed, refused, states, advanced):
+    def _browse_next_after(self, paths):
+        """Browse, deleting the file it shows: (the library pane, the file to show
+        next): the one after it in that pane's list that isn't going too, else
+        the one before. None otherwise."""
+        if self.app_mode != browse.BROWSE or not self.preview.path:
+            return None
+        shown = _key(self.preview.path)
+        going = {_key(p) for p in paths}
+        if shown not in going:
+            return None
+        panes = [self.sidebar.active, self.sidebar, self.sidebar.pane]
+        for pane in dict.fromkeys(p for p in panes if p is not None):
+            rows = [i.path for i in pane.model.rows if i.kind != LIBRARY_FOLDER]
+            keys = [_key(p) for p in rows]
+            if shown not in keys:
+                continue
+            at = keys.index(shown)
+            for i in [*range(at + 1, len(rows)), *range(at - 1, -1, -1)]:
+                if keys[i] not in going:
+                    return pane, rows[i], shown
+            return None
+        return None
+
+    def _recycle(self, allowed, refused, states, advanced, after=None):
         failed = []
         for p in allowed:
             why = trash.recycle(p)
@@ -1593,6 +1617,10 @@ class MainWindow(QMainWindow):
                          "(restore it from there in Explorer).")
         lines += [f"Not deleted: {os.path.basename(p)}: {why}" for p, why in failed + refused]
         self.toast("\n".join(lines), NOTICE_MS)
+        if after is not None and self.app_mode == browse.BROWSE:
+            pane, following, shown = after  # Browse: the next file, once the list has it
+            if shown not in {_key(p) for p, _ in failed}:
+                pane._select_next = following
         self.sidebar.files_changed()
 
     def _confirm_disk_delete(self, paths: list[str], refused) -> bool:

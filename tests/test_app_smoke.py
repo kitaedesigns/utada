@@ -4590,6 +4590,40 @@ def test_browse_click_on_a_gif_or_image_goes_to_the_next_file(app, window, media
     window.set_app_mode(browse.PLAYBACK)
 
 
+def test_browse_delete_shows_the_next_file(app, window, talks, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    from mosaicplayer import browse, trash
+    s, pv = window.sidebar, window.preview
+    gone = []
+
+    def recycle(p):  # stands in for the Recycle Bin: the file must be free by now
+        os.remove(p)
+        gone.append(os.path.basename(p))
+
+    monkeypatch.setattr(trash, "recycle", recycle)
+    monkeypatch.setattr(QMessageBox, "exec", lambda self: QMessageBox.Yes)
+    window.cfg.allow_disk_delete = True
+    window._settings_changed()
+    s.add_root(str(talks))
+    s.show_location(str(talks))
+    assert _wait(app, lambda: len(s.model.rows) == 10)
+    window.set_app_mode(browse.BROWSE)
+    try:
+        for name, following in (("t3.mp4", "t4.mp4"), ("t9.mp4", "t8.mp4")):  # last: the one before
+            here = str(talks / name)
+            s.grid.setCurrentIndex(s.model.index(s.model.row_of_path(here), 0))
+            assert _wait(app, lambda: pv.path == here and pv.canvas.tiles
+                         and pv.canvas.tiles[0].frames_drawn)
+            window.delete_files([here])
+            assert _wait(app, lambda: name in gone)
+            assert _wait(app, lambda: pv.path == str(talks / following))
+            assert s.current_item().path == str(talks / following)
+    finally:
+        window.cfg.allow_disk_delete = False
+        window._settings_changed()
+        window.set_app_mode(browse.PLAYBACK)
+
+
 def test_rename_from_the_library_follows_tiles_tags_and_undoes(app, window, talks,
                                                                 monkeypatch):
     c, s = window.canvas, window.sidebar
