@@ -204,6 +204,7 @@ class MainWindow(QMainWindow):
         self.preview.installEventFilter(self)  # the footer's centre follows it
         # The wheel over the black around Browse's picture: the next/previous file.
         self.preview.canvas.wheel_outside = self._step_file
+        self.preview.canvas.click_still = self._step_file  # click a GIF or image: next
         self.app_mode = browse.PLAYBACK
         self._browse_paused: list[Tile] = []  # wall tiles paused for Browse mode
         self._auto_enhanced: Tile | None = None  # enhanced because it was focused

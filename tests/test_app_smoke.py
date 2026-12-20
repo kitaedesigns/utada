@@ -4560,6 +4560,36 @@ def test_browse_wheel_over_the_black_steps_files(app, window, talks):
     window.set_app_mode(browse.PLAYBACK)
 
 
+def test_browse_click_on_a_gif_or_image_goes_to_the_next_file(app, window, media):
+    from mosaicplayer import browse
+    s, pv = window.sidebar, window.preview
+    s.add_root(str(media))
+    s.show_location(str(media))
+    assert _wait(app, lambda: any(i.path.endswith("still.jpg") for i in s.model.rows))
+    window.set_app_mode(browse.BROWSE)
+    paths = [i.path for i in s.model.rows]
+    for name in ("anim.gif", "still.jpg"):
+        here = str(media / name)
+        s.grid.setCurrentIndex(s.model.index(s.model.row_of_path(here), 0))
+        assert _wait(app, lambda: pv.path == here and pv.canvas.tiles
+                     and pv.canvas.tiles[0].frames_drawn)
+        c = pv.canvas
+        _click(app, c, c.video_rect(c.tiles[0]).center())
+        at = paths.index(here)
+        if at + 1 < len(paths):  # the library's next file
+            assert _wait(app, lambda: pv.path == paths[at + 1])
+    # A video still pauses on a click.
+    clip = str(media / "clip 2.mp4")
+    s.grid.setCurrentIndex(s.model.index(s.model.row_of_path(clip), 0))
+    assert _wait(app, lambda: pv.path == clip and pv.canvas.tiles
+                 and pv.canvas.tiles[0].frames_drawn)
+    c = pv.canvas
+    _click(app, c, c.video_rect(c.tiles[0]).center())
+    pump(app, 0.3)
+    assert pv.path == clip and c.tiles[0].paused
+    window.set_app_mode(browse.PLAYBACK)
+
+
 def test_rename_from_the_library_follows_tiles_tags_and_undoes(app, window, talks,
                                                                 monkeypatch):
     c, s = window.canvas, window.sidebar

@@ -100,6 +100,9 @@ class Canvas(QOpenGLWidget):
         # Browse mode's preview: the wheel over the black around the picture calls
         # this with +1 (down: the next file) or -1 (up: the previous one).
         self.wheel_outside = None
+        # Browse's preview: a click on a GIF or image calls this with +1 (the
+        # library's next file) instead of pausing.
+        self.click_still = None
         self._outside_wheel = 0  # the part of a notch not yet acted on
         self.never_crop = False  # Browse mode's preview: the whole picture, always
         self.name_tile: Tile | None = None  # the mouse is over this tile's top centre
@@ -1917,7 +1920,10 @@ class Canvas(QOpenGLWidget):
                 self._finish_scrub()
             self.unsetCursor()
         elif target is source and not self._press_on_title:
-            source.toggle_pause()
+            if self.click_still is not None and source.entry.kind in (GIF, IMAGE):
+                self.click_still(1)
+            else:
+                source.toggle_pause()
         self._press_on_title = False
         self._press = None
         self._press_mode = "none"
