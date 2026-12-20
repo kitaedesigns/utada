@@ -4692,6 +4692,57 @@ def test_smooth_button_puts_rife_on_one_video(app, window, talks, tmp_path, monk
     c.remove_tiles(list(c.tiles))
 
 
+@pytest.fixture
+def lookalikes(tmp_path):
+    """One video, a smaller re-encode of it, a letterboxed copy, and two others."""
+    folder = tmp_path / "lookalikes"
+    folder.mkdir()
+
+    def ffmpeg(*args):
+        subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-y", *args], check=True)
+    ffmpeg("-f", "lavfi", "-i", "mandelbrot=size=640x360:rate=25", "-t", "4", "-c:v", "libx264",
+           "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(folder / "a.mp4"))
+    ffmpeg("-i", str(folder / "a.mp4"), "-vf", "scale=256:144", "-c:v", "libx264", "-crf", "30",
+           str(folder / "a small.mp4"))
+    ffmpeg("-i", str(folder / "a.mp4"), "-vf", "pad=640:480:0:60", "-c:v", "libx264",
+           str(folder / "a boxed.mp4"))
+    ffmpeg("-f", "lavfi", "-i", "life=size=320x180:mold=10:rate=25:ratio=0.1", "-t", "4",
+           "-c:v", "libx264", "-pix_fmt", "yuv420p", str(folder / "b.mp4"))
+    ffmpeg("-f", "lavfi", "-i", "smptehdbars=size=640x360:rate=25", "-t", "4", "-c:v", "libx264",
+           "-pix_fmt", "yuv420p", str(folder / "c.mp4"))
+    return folder
+
+
+def test_find_similar_finds_copies_at_other_sizes(app, window, lookalikes, monkeypatch):
+    from mosaicplayer import browse
+    query = str(lookalikes / "a.mp4")
+    win = window.find_similar(query)
+    assert win is not None and win.isVisible()
+    assert _wait(app, lambda: win.finished_text is not None, timeout=60)
+    assert win.finished_text == ""
+    found = {os.path.basename(m.path): m.score for m in win.matches}
+    assert set(found) == {"a small.mp4", "a boxed.mp4"}, found
+    assert all(s >= 0.75 for s in found.values())
+    assert win.list.count() == 2
+    # A second search reads the stored fingerprints: done at once.
+    win.search()
+    assert _wait(app, lambda: win.finished_text is not None, timeout=10)
+    assert len(win.matches) == 2
+    # Preview: Browse shows it; Add to wall puts the picked ones there.
+    win.list.item(0).setSelected(True)
+    picked = win.selected_paths()
+    win.preview_button.click()
+    assert window.app_mode == browse.BROWSE
+    assert _wait(app, lambda: window.preview.path == picked[0])
+    win.add_button.click()
+    assert window.app_mode == browse.PLAYBACK
+    assert _wait(app, lambda: [t.entry.path for t in window.canvas.tiles] == picked)
+    window.canvas.remove_tiles(list(window.canvas.tiles))
+    win.close()
+    # Not a video: a notice instead of a window.
+    assert window.find_similar(str(lookalikes / "missing.mp4")) is None
+
+
 def test_rename_from_the_library_follows_tiles_tags_and_undoes(app, window, talks,
                                                                 monkeypatch):
     c, s = window.canvas, window.sidebar

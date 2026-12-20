@@ -1656,6 +1656,7 @@ class Sidebar(QWidget):
     favorite_requested = Signal(list, bool)  # paths, on (the Favorite tag)
     cut_requested = Signal(str)  # open in LosslessCut
     lucky_requested = Signal(list, int)  # the dice: this pane's videos, how many to add
+    similar_requested = Signal(str)  # visual search: videos sharing this one's frames
     other_folder_requested = Signal(list, bool)  # paths, copy: to a folder picked now
     send_requested = Signal(list, int, bool)  # paths, destination index, copy (plan 2.11)
     move_to_folder_requested = Signal(list, str, bool)  # files dropped on a folder
@@ -1668,7 +1669,7 @@ class Sidebar(QWidget):
     FORWARDED = ("add_requested", "play_folder_requested", "remove_from_wall_requested",
                  "delete_requested", "rename_requested", "send_requested",
                  "move_to_folder_requested", "favorite_requested", "cut_requested",
-                 "other_folder_requested", "lucky_requested",
+                 "other_folder_requested", "lucky_requested", "similar_requested",
                  "manage_destinations_requested", "destination_toggled", "current_changed")
 
     def __init__(self, config: Config, parent=None, service: ThumbService | None = None,
@@ -3352,6 +3353,9 @@ class Sidebar(QWidget):
                     self.remove_from_wall_requested.emit(p) for p in on_wall])
             menu.addAction(theme.icon("folder", theme.MUTED), "Show in Explorer\tCtrl+E",
                            lambda: reveal_in_explorer(paths[0]))
+            menu.addAction(theme.icon("search", theme.MUTED), "Find similar videos…\tCtrl+Shift+F",
+                           lambda: self.similar_requested.emit(paths[0])).setEnabled(
+                len(paths) == 1 and not missing and chosen[0].kind == VIDEO)
             if self.tagging is not None:
                 menu.addSeparator()
                 fav = bool(self.favorite_check and self.favorite_check(paths))

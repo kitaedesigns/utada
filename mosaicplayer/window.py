@@ -27,7 +27,7 @@ from .audio import MASTER_STEP
 from .config import PLAYLIST_FIELDS, Config
 from .footer import Footer
 from .layout import BALANCE_MODES, LAYOUT_MODES
-from .playlist import (GIF, IMAGE, MEDIA_EXTENSIONS, VIDEO, PLAYLIST_EXTENSIONS, Entry, Playlist,
+from .playlist import (GIF, IMAGE, MEDIA_EXTENSIONS, VIDEO, PLAYLIST_EXTENSIONS, Entry, Playlist, media_kind,
                        expand_inputs, is_media, local_path, natural_key, session_from_dict,
                        session_to_dict, write_gpls)
 from .tile import Tile
@@ -61,7 +61,7 @@ HELP = f"""<h3>{APP_NAME} keys</h3><table cellspacing=4>
 <tr><td><b>C</b></td><td>allow cropping on / off</td><td><b>[ ]</b></td><td>gap smaller / bigger</td></tr>
 <tr><td><b>Shift+B</b></td><td>puzzle tile sizes: equal / balanced / fill</td><td><b>E</b></td><td>Enhance: sharper upscaling on the current tile</td></tr>
 <tr><td><b>Alt++ / Alt+−</b>, <b>Alt+wheel</b></td><td>make current tile bigger / smaller</td><td><b>Alt+0</b></td><td>normal size</td></tr>
-<tr><td><b>S</b></td><td>random positions for all</td><td></td><td></td></tr>
+<tr><td><b>S</b></td><td>random positions for all</td><td><b>Ctrl+Shift+F</b></td><td>find similar videos (the same frames, any size)</td></tr>
 <tr><td><b>Y</b></td><td>sync all to current video's time</td><td><b>Home</b></td><td>restart all</td></tr>
 <tr><td><b>F</b>, <b>F11</b></td><td>full screen (F in Browse: find the file in the library)</td><td><b>F10</b></td><td>maximize / restore</td></tr>
 <tr><td><b>Ctrl+T</b></td><td>always on top</td><td><b>F3</b>, <b>H</b></td><td>diagnostics (GPU, decoders, drops, switch times)</td></tr>
@@ -139,6 +139,8 @@ class MainWindow(QMainWindow):
         self.sidebar = Sidebar(config, self, service=service)
         self.sidebar.setMinimumWidth(180)
         self.sidebar.add_requested.connect(self._add_from_preview)
+        self.sidebar.similar_requested.connect(self.find_similar)
+        self._similar = None  # the visual search's window, while open
         self.sidebar.lucky_requested.connect(lambda paths, n: self.feeling_lucky(n, paths))
         self.sidebar.play_folder_requested.connect(self.play_queue)
         self.sidebar.remove_from_wall_requested.connect(self._remove_path_from_wall)
@@ -510,6 +512,8 @@ class MainWindow(QMainWindow):
         self._act(m, "Recent moves…", self.show_recent_moves)
         m.addSeparator()
         self._act(m, "Show in Explorer", self.reveal_current, ["Ctrl+E"], icon="folder")
+        self._act(m, "Find similar videos…", lambda: self.find_similar(), ["Ctrl+Shift+F"],
+                  icon="search")
         self._act(m, "Tags…", lambda: self.tagging.edit_tags(self._send_paths_now()), ["T"],
                   icon="tag")
         self._act(m, "Add to playlist…", lambda: self.tagging.pick_playlist(
@@ -924,6 +928,9 @@ class MainWindow(QMainWindow):
                     self._fill_send_menu(menu.addMenu("Copy to" if copy else "Move to"),
                                          lambda paths=paths: paths, copy)
                 menu.addAction("Show in Explorer\tCtrl+E", lambda: reveal_in_explorer(paths[0]))
+                if kind == VIDEO:
+                    menu.addAction("Find similar videos…\tCtrl+Shift+F",
+                                   lambda: self.find_similar(tile.entry.path))
             menu.addAction("Copy path", lambda: _copy(tile.entry.path))
             more = menu.addMenu("More")
             more.addAction("Restart", lambda: tile.seek_to(0))
@@ -3235,15 +3242,61 @@ class MainWindow(QMainWindow):
         self._reveal_in_library(path)
         return True
 
+    def find_similar(self, path: str | None = None):
+        """Visual search (similar.py): a window of the videos that share frames
+        with ``path`` (by default what the keys act on), at any resolution."""
+        if path is None:
+            paths = self._send_paths_now()
+            path = paths[0] if paths else None
+        if not path or media_kind(path) != VIDEO or not os.path.isfile(path):
+            self.toast("Pick a video first: the visual search compares videos", 3000)
+            return None
+        from .similarui import SimilarWindow
+        folder = os.path.dirname(path)
+        scopes = [(f"Its folder and subfolders ({os.path.basename(folder) or folder})", [folder])]
+        shown = self.sidebar.active.location
+        if shown and os.path.isdir(shown) and _key(shown) != _key(folder):
+            scopes.append((f"The library's folder ({os.path.basename(shown) or shown})", [shown]))
+        roots = self.sidebar._roots()
+        if roots:
+            scopes.append(("Every folder in Places", roots))
+        if self._similar is not None and shiboken6.isValid(self._similar):
+            self._similar.close()
+        win = SimilarWindow(path, scopes, self.sidebar.service.cache, self)
+        win.preview_requested.connect(self._similar_preview)
+        win.add_requested.connect(self._similar_add)
+        win.reveal_requested.connect(self._similar_reveal)
+        self._similar = win
+        win.show()
+        win.search()
+        return win
+
+    def _similar_preview(self, path: str):
+        if self.app_mode != browse.BROWSE:
+            self.set_app_mode(browse.BROWSE)
+        self._reveal_in_library(path)  # its current file: Browse previews it
+
+    def _similar_add(self, paths: list[str]):
+        if self.app_mode == browse.BROWSE:
+            self.set_app_mode(browse.PLAYBACK)
+        self.load(paths)
+
+    def _similar_reveal(self, path: str):
+        if self.app_mode != browse.BROWSE:
+            self.set_library_open(True)
+        self._reveal_in_library(path)
+
     def _reveal_in_library(self, path: str, tries: int = 20):
-        """Show the file's folder in the library and select it once it is listed."""
+        """Show the file's folder in the library and make it the current file
+        (selected, in view) once it is listed."""
         s = self.sidebar
         folder = os.path.dirname(path)
         if tries == 20:
             s.show_location(folder)
         if s.model.row_of_path(path) >= 0:
-            s.select_paths([path])
             row = s.model.row_of_path(path)
+            s._view().setCurrentIndex(s.model.index(row, 0))
+            s.select_paths([path])
             s._view().scrollTo(s.model.index(row, 0))
         elif tries > 0:
             QTimer.singleShot(100, lambda: self._reveal_in_library(path, tries - 1))

@@ -81,6 +81,8 @@ class ThumbCache:
             db.execute("""CREATE TABLE IF NOT EXISTS items (
                 key TEXT PRIMARY KEY, duration REAL, width INTEGER, height INTEGER,
                 thumb INTEGER DEFAULT 0, bytes INTEGER DEFAULT 0, used REAL DEFAULT 0)""")
+            # Visual search (similar.py): each video's frame signatures, by file key.
+            db.execute("CREATE TABLE IF NOT EXISTS fingerprints (key TEXT PRIMARY KEY, data TEXT)")
             return db
         except sqlite3.DatabaseError:
             # A damaged index: start a new cache (it is only a cache).
@@ -127,6 +129,16 @@ class ThumbCache:
 
     def touch(self, key: str):
         self._used[key] = time.time()
+
+    def fingerprint(self, key: str) -> str | None:
+        with self._lock:
+            row = self._db.execute("SELECT data FROM fingerprints WHERE key=?", (key,)).fetchone()
+        return row[0] if row else None
+
+    def store_fingerprint(self, key: str, data: str):
+        with self._lock:
+            self._db.execute("INSERT OR REPLACE INTO fingerprints (key, data) VALUES (?,?)",
+                             (key, data))
 
     def store_info(self, key: str, duration, width, height):
         with self._lock:
