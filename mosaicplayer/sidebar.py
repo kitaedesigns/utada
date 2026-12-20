@@ -30,7 +30,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup,
                                QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTableView, QToolButton, QToolTip,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
-from . import details, dropwork, library, librarydb, tagui, theme
+from . import details, dropwork, library, librarydb, sendto, tagui, theme
 from .config import Config
 from .librarydb import MANUAL, SMART
 from .library import (KIND_BADGES, KIND_FILTERS, KIND_LABELS, PROBED_FIELDS,
@@ -1700,6 +1700,7 @@ class Sidebar(QWidget):
     lucky_requested = Signal(list, int)  # the dice: this pane's videos, how many to add
     similar_requested = Signal(str)  # visual search: videos sharing this one's frames
     new_folder_requested = Signal(str)  # make a folder in this one
+    recent_folders = staticmethod(lambda: [])  # the app sets it: Move to's Recent folders
     other_folder_requested = Signal(list, bool)  # paths, copy: to a folder picked now
     send_requested = Signal(list, int, bool)  # paths, destination index, copy (plan 2.11)
     move_to_folder_requested = Signal(list, str, bool)  # files dropped on a folder
@@ -3373,7 +3374,13 @@ class Sidebar(QWidget):
             pm.fill(QColor(color))
             sub.addAction(QIcon(pm), f"{label}{keys}",
                           lambda i=i: self.send_requested.emit(paths, i, copy))
-        if self.destinations:
+        owner = getattr(self, "host", None) or self  # (the second pane asks the first)
+        sendto.add_folder_sections(
+            sub, owner.recent_folders(),
+            [p for p in owner.cfg.library_pinned if os.path.isdir(p)],
+            [d[2] for d in self.destinations],
+            lambda folder: self.move_to_folder_requested.emit(paths, folder, copy))
+        if sub.actions():
             sub.addSeparator()
         sub.addAction("Other folder…", lambda: self.other_folder_requested.emit(paths, copy))
         sub.addAction("Manage destinations…", self.manage_destinations_requested.emit)

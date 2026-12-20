@@ -78,6 +78,37 @@ class Worker(QObject):
         self.done.emit(results)
 
 
+def add_folder_sections(menu, recent: list[str], favorites: list[str], taken: list[str],
+                        pick) -> None:
+    """Move to's "Recent folders" and "Favorite folders": folders that aren't
+    destinations, each once; ``pick(folder)`` sends the files there."""
+    from . import theme  # (theme imports Qt GUI; kept out of this module's import)
+
+    def key(p):
+        return os.path.normcase(os.path.normpath(p))
+    used = {key(p) for p in taken}
+    sections = []
+    for title, folders, icon in (("Recent folders", recent, "folder"),
+                                 ("Favorite folders", favorites, "star")):
+        shown = []
+        for f in folders:
+            if key(f) not in used:
+                used.add(key(f))
+                shown.append(f)
+        if shown:
+            sections.append((title, shown, icon))
+    for title, folders, icon in sections:
+        menu.addSeparator()
+        heading = menu.addAction(title)
+        heading.setEnabled(False)
+        for f in folders:
+            act = menu.addAction(theme.icon(icon, theme.MUTED),
+                                 os.path.basename(f.rstrip("\\/")) or f,
+                                 lambda f=f: pick(f))
+            act.setToolTip(f)
+    menu.setToolTipsVisible(True)
+
+
 def swatch(color: str, warn=False, size=14) -> QIcon:
     pm = QPixmap(size, size)
     pm.fill(Qt.transparent)

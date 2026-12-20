@@ -177,5 +177,22 @@ def save_recent(moves: list[Move]) -> None:
                                  items=[asdict(m) for m in moves[:RECENT_LIMIT]])
 
 
+RECENT_FOLDERS = 5  # folders offered under "Recent folders" in Move to
+
+
+def recent_folders(moves: list[Move], limit: int = RECENT_FOLDERS) -> list[str]:
+    """The folders files were last moved or copied to, newest first, each once."""
+    seen, out = set(), []
+    for m in moves:
+        folder = os.path.dirname(m.target)
+        key = os.path.normcase(os.path.normpath(folder))
+        if folder and key not in seen:
+            seen.add(key)
+            out.append(folder)
+            if len(out) >= limit:
+                break
+    return out
+
+
 def add_recent(moves: list[Move], new: list[Move]) -> list[Move]:
     return (list(reversed(new)) + moves)[:RECENT_LIMIT]

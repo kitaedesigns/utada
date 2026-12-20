@@ -298,3 +298,11 @@ def test_a_move_gives_up_on_a_file_that_stays_in_use(tmp_path, monkeypatch):
     with pytest.raises(F.OperationError, match="in use"):
         F.transfer(str(source), str(tmp_path / "in" / "a.mp4"), copy=False)
     assert source.exists()
+
+
+def test_move_to_offers_recent_folders_newest_first_each_once():
+    from mosaicplayer import destinations as D
+    moves = [D.Move(f"C:/src/{n}.mp4", f"{folder}/{n}.mp4", False)
+             for n, folder in enumerate(["D:/b", "D:/a", "d:/B", "D:/c", "D:/d", "D:/e", "D:/f"])]
+    assert D.recent_folders(moves) == ["D:/b", "D:/a", "D:/c", "D:/d", "D:/e"]
+    assert D.recent_folders([]) == []

@@ -148,6 +148,7 @@ class MainWindow(QMainWindow):
         self.sidebar.delete_requested.connect(self.delete_files)
         self.sidebar.rename_requested.connect(self.rename_file)
         self.sidebar.new_folder_requested.connect(self.new_folder)
+        self.sidebar.recent_folders = lambda: destinations.recent_folders(self.recent_moves)
         self.sidebar.send_requested.connect(self.send_paths)
         self.sidebar.move_to_folder_requested.connect(self.move_into_folder)
         self.sidebar.manage_destinations_requested.connect(self.manage_destinations)
@@ -1714,10 +1715,17 @@ class MainWindow(QMainWindow):
                                  lambda i=i: self.send_paths(paths(), i, copy))
             act.setToolTip(problem or "")
         menu.setToolTipsVisible(True)
-        if self.destinations:
+        sendto.add_folder_sections(
+            menu, destinations.recent_folders(self.recent_moves), self._favorite_folders(),
+            [d.path for d in self.destinations],
+            lambda folder: self.move_into_folder(paths(), folder, copy))
+        if self.destinations or menu.actions():
             menu.addSeparator()
         menu.addAction("Manage destinations…", self.manage_destinations)
         menu.addAction("Recent moves…", self.show_recent_moves)
+
+    def _favorite_folders(self) -> list[str]:
+        return [p for p in self.cfg.library_pinned if os.path.isdir(p)]
 
     def _move_menu_at(self, tiles: list[Tile], where):
         """The tile bar's Move button: a menu of destinations (Shift: copy)."""
