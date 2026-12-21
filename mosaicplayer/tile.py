@@ -15,6 +15,7 @@ from PySide6.QtCore import QObject, Signal
 from PySide6.QtGui import QOpenGLContext
 from PySide6.QtOpenGL import QOpenGLFramebufferObject
 
+from . import support
 from . import zoom as zoommath
 from .audio import effective_volume
 from .playlist import GIF, IMAGE, VIDEO, Entry, media_kind
@@ -893,4 +894,4 @@ class Tile(QObject):
         """Free the player. GL resources must already be released by the worker."""
         self.policy.release(id(self))
         self.closed = True  # late calls (queued from mpv threads) become no-ops
-        self.player.terminate()
+        support.terminate_player(self.player)  # (keeps drag-and-drop working)

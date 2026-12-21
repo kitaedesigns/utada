@@ -100,6 +100,34 @@ def _private(text: str) -> str:
     return text
 
 
+def com_ready() -> bool:
+    """Whether this thread still has COM set up (Windows; always True elsewhere)."""
+    if sys.platform != "win32":
+        return True
+    import ctypes
+    kind, qualifier = ctypes.c_int(), ctypes.c_int()
+    return ctypes.windll.ole32.CoGetApartmentType(ctypes.byref(kind),
+                                                  ctypes.byref(qualifier)) == 0
+
+
+def terminate_player(player) -> None:
+    """Close an mpv player on this thread without undoing this thread's COM setup.
+
+    mpv's Windows audio output (WASAPI) ends with a CoUninitialize() on whichever
+    thread closes the player, with no CoInitialize there to match it. Closed on
+    the GUI thread, two or three players took that thread's COM away, and with it
+    Windows drag-and-drop: every drop was refused, and a later drag crashed in
+    combase.dll (seen 2026-12-20). One extra CoInitializeEx first keeps the count
+    balanced; a player without sound leaves it one higher, which does no harm."""
+    if sys.platform == "win32":
+        import ctypes
+        ctypes.windll.ole32.CoInitializeEx(None, 0x2)  # COINIT_APARTMENTTHREADED
+    player.terminate()
+    if not com_ready():
+        logging.getLogger(__name__).error("COM was undone on this thread by closing a "
+                                          "player: drag-and-drop will fail until restart")
+
+
 def mpv_version() -> str:
     try:
         import mpv
