@@ -3491,6 +3491,76 @@ def test_search_covers_destinations_and_shows_thumbnails(app, window, talks, tmp
     q.close_overlay()
 
 
+def test_ctrl_f_puts_the_cursor_in_the_search_box(app, window, talks):
+    from PySide6.QtTest import QTest
+    from mosaicplayer import browse
+    q, s = window.quick_open, window.sidebar
+    window.show()
+    s.add_root(str(talks))
+    window.load([str(talks / "t0.mp4")])
+    assert _wait(app, lambda: len(window.canvas.tiles) == 1)
+    for start in (window.canvas, s._view()):
+        start.setFocus()
+        pump(app, 0.1)
+        for keys in ("Ctrl+F", "Ctrl+K"):
+            QTest.keySequence(app.focusWidget() or window, keys)
+            pump(app, 0.2)
+            assert q.isVisible() and app.focusWidget() is q.field, (start, keys)
+            assert q.field.text() == ""  # (not "False": the action's checked flag)
+            QTest.keyClicks(app.focusWidget(), "t3")  # typing goes straight in
+            assert q.field.text() == "t3"
+            q.close_overlay()
+            pump(app, 0.1)
+    window.set_app_mode(browse.BROWSE)
+    pump(app, 0.3)
+    QTest.keySequence(app.focusWidget() or window, "Ctrl+F")
+    pump(app, 0.2)
+    assert app.focusWidget() is q.field
+    q.close_overlay()
+    window.set_app_mode(browse.PLAYBACK)
+    for t in window.canvas.tiles:
+        t.set_muted(True)
+
+
+def test_a_search_result_opens_in_the_mode_shown(app, window, talks):
+    from PySide6.QtTest import QTest
+    from mosaicplayer import browse
+    q, s, c = window.quick_open, window.sidebar, window.canvas
+    window.show()
+    s.add_root(str(talks))
+    window.show_quick_open("")
+    assert _wait(app, lambda: len(window.file_index.paths) == 10)
+    q.close_overlay()
+
+    def pick(text, row=0):
+        window.show_quick_open(text)
+        assert _wait(app, lambda: q.results() and q.results()[0].title == text + ".mp4")
+        QTest.mouseClick(q.list.viewport(), Qt.LeftButton, pos=q.list.visualRect(
+            q.model.index(row)).center())  # a click opens it, as Enter does
+        assert not q.isVisible()
+
+    # The wall (mosaic): the file plays there, and the library shows it selected
+    pick("t4")
+    assert _wait(app, lambda: [os.path.basename(t.entry.path) for t in c.tiles] == ["t4.mp4"])
+    assert _wait(app, lambda: s.selected_paths() == [str(talks / "t4.mp4")])
+    pick("t4")  # already on the wall: its tile is selected, not added again
+    pump(app, 0.3)
+    assert len(c.tiles) == 1 and c.selected == c.tiles[:1]
+    # Browse: previewed, selected in the library, whose list has the keys; the
+    # library's own filters that would hide it are cleared
+    window.set_app_mode(browse.BROWSE)
+    s.search.setText("t1")
+    s._filters_changed()
+    pick("t7")
+    assert _wait(app, lambda: window.preview.path == str(talks / "t7.mp4"))
+    assert s.selected_paths() == [str(talks / "t7.mp4")] and s.search.text() == ""
+    assert app.focusWidget() is s._view()
+    assert [os.path.basename(t.entry.path) for t in c.tiles] == ["t4.mp4"]  # wall unchanged
+    window.set_app_mode(browse.PLAYBACK)
+    for t in c.tiles:
+        t.set_muted(True)
+
+
 def test_browse_mode_previews_the_chosen_file_and_pauses_the_wall(app, window, talks):
     from PySide6.QtCore import QEvent
     from PySide6.QtGui import QMouseEvent

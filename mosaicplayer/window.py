@@ -495,7 +495,9 @@ class MainWindow(QMainWindow):
         self.redo_action = self._act(m, "Redo", self.redo, ["Ctrl+Shift+Z", "Ctrl+Y"])
         m.aboutToShow.connect(self._update_undo_actions)
         m.addSeparator()
-        self._act(m, "Search…", self.show_quick_open, ["Ctrl+K", "Ctrl+F"], icon="search")
+        # (A lambda: triggered() passes "checked", which would become the search text.)
+        self._act(m, "Search…", lambda: self.show_quick_open(), ["Ctrl+K", "Ctrl+F"],
+                  icon="search")
         m.addSeparator()
         self._act(m, "Remove tile (or the selected tiles)", self.remove_targets,
                   ["Del", "Backspace"])
@@ -3297,6 +3299,8 @@ class MainWindow(QMainWindow):
     # --- Ctrl+K ---------------------------------------------------------------
 
     def show_quick_open(self, text: str = ""):
+        if not isinstance(text, str):
+            text = ""  # (a signal's argument, not text)
         roots = list(dict.fromkeys(self.cfg.library_roots + self.cfg.library_pinned
                                    + [d.path for d in self.destinations]))
         self.file_index.refresh(roots)  # in the background; results update when it's done
@@ -3360,7 +3364,7 @@ class MainWindow(QMainWindow):
                 entry.payload.trigger()
             return
         if entry.kind == Q.FILE and not alt:
-            self.load([entry.payload])
+            self._open_found_file(entry.payload)
             return
         self.set_library_open(True)
         s = self.sidebar
@@ -3448,20 +3452,48 @@ class MainWindow(QMainWindow):
             self.set_library_open(True)
         self._reveal_in_library(path)
 
-    def _reveal_in_library(self, path: str, tries: int = 20):
+    def _open_found_file(self, path: str):
+        """A file chosen in the search (Enter or a click): in Browse it is
+        previewed, selected in the library, whose list keeps the keys; on the
+        wall it plays (or, already there, its tile is selected) and the library
+        shows it selected."""
+        if self.app_mode == browse.BROWSE:
+            self.set_library_open(True)
+            self._reveal_in_library(path, focus=True)
+            return
+        on_wall = [t for t in self.canvas.tiles if _path_key(t.entry.path) == _path_key(path)]
+        if on_wall:
+            self.canvas.set_selected(on_wall[:1])
+        else:
+            self.load([path])
+        self._reveal_in_library(path)
+
+    def _reveal_in_library(self, path: str, tries: int = 20, focus: bool = False):
         """Show the file's folder in the library and make it the current file
-        (selected, in view) once it is listed."""
+        (selected, in view) once it is listed. The library's search, type and
+        tag filters are cleared if they hide it. ``focus``: its list takes the keys."""
         s = self.sidebar
-        folder = os.path.dirname(path)
         if tries == 20:
-            s.show_location(folder)
-        if s.model.row_of_path(path) >= 0:
-            row = s.model.row_of_path(path)
+            s.show_location(os.path.dirname(path))
+        key = _path_key(path)
+        listed = next((i.path for i in s.model.items if _path_key(i.path) == key), None)
+        if listed is not None and s.model.row_of_path(listed) < 0:
+            # Listed but filtered out: show everything, so it can be shown
+            s.search.clear()
+            if s.cfg.library_kind != "all":
+                s.set_kind("all")
+            if s.cfg.library_tag_filter:
+                s.set_tag_filter([])
+            s._filters_changed()
+        row = s.model.row_of_path(listed) if listed is not None else -1
+        if row >= 0:
             s._view().setCurrentIndex(s.model.index(row, 0))
-            s.select_paths([path])
+            s.select_paths([listed])
             s._view().scrollTo(s.model.index(row, 0))
+            if focus:
+                s._view().setFocus()
         elif tries > 0:
-            QTimer.singleShot(100, lambda: self._reveal_in_library(path, tries - 1))
+            QTimer.singleShot(100, lambda: self._reveal_in_library(path, tries - 1, focus))
 
     def toggle_play_all(self):
         """Footer play/pause and Shift+Space: pause everything that plays, or
