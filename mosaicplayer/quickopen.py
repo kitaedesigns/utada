@@ -191,6 +191,31 @@ def file_entry(path: str, tags=(), key: str = "") -> Entry:
 # --- the file index -----------------------------------------------------------------
 
 
+def path_key(path: str) -> str:
+    """One spelling per path (case, slashes, a trailing separator), to list each
+    file and folder once."""
+    return os.path.normcase(os.path.abspath(path))
+
+
+def distinct_roots(roots: list[str]) -> list[str]:
+    """The folders to scan, each once: the same folder spelled another way, or
+    reached through a junction or link, counts once, and a folder inside another
+    one is left out (scanning that one finds its files). Order kept."""
+    kept: list[tuple[str, str]] = []  # (root as given, its real path, normcased)
+    for root in roots:
+        try:
+            real = os.path.normcase(os.path.realpath(root))
+        except (OSError, ValueError):
+            continue
+        inside = lambda a, b: a == b or a.startswith(b.rstrip("\\/") + os.sep)  # noqa: E731
+        if any(inside(real, other) for _, other in kept):
+            continue
+        kept = [(r, other) for r, other in kept if not inside(other, real)]
+        kept.append((root, real))
+    return [r for r, _ in kept]
+
+
+
 class FileIndex(QObject):
     """Media files in the library folders, listed on a background thread and
     kept between searches (each Ctrl+K refreshes it)."""
@@ -216,18 +241,22 @@ class FileIndex(QObject):
                          name="quickopen-index").start()
 
     def _scan(self, roots):
-        paths, folders, entries = [], set(), []
+        paths, folders, entries, seen = [], set(), [], set()
         try:
-            for root in roots:
+            for root in distinct_roots(roots):
                 if not os.path.isdir(root):
                     continue
                 items, _ = library.scan_folder(root, recursive=True,
                                                limit=max(INDEX_LIMIT - len(paths), 1))
                 for item in items:
+                    known = path_key(item.path)
+                    if known in seen:
+                        continue  # each file once
+                    seen.add(known)
                     paths.append(item.path)
                     folders.add(os.path.dirname(item.path))
                     key = file_key(item.path, item.modified, item.size)
-                    entries.append((os.path.normcase(item.path), file_entry(item.path, (), key)))
+                    entries.append((known, file_entry(item.path, (), key)))
                 if len(paths) >= INDEX_LIMIT:
                     break
         finally:

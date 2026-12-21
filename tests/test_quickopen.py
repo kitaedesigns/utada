@@ -105,3 +105,24 @@ def test_the_index_gives_each_file_its_thumbnail_key(tmp_path):
     [(_, entry)] = index.entries
     assert entry.key == file_key(str(clip), st.st_mtime, st.st_size)
     assert file_entry(str(clip), ["x"], entry.key).key == entry.key
+
+
+def test_each_file_is_indexed_once_when_folders_overlap(tmp_path):
+    import os
+    from mosaicplayer.quickopen import FileIndex, distinct_roots
+    talks = tmp_path / "Talks"
+    (talks / "Best").mkdir(parents=True)
+    (talks / "a.mp4").write_bytes(b"x")
+    (talks / "Best" / "b.mp4").write_bytes(b"x")
+    inner, outer = str(talks / "Best"), str(talks)
+    spelled = str(talks).upper() + os.sep  # the same folder, spelled another way
+    # A favorite inside a library folder, given before or after it; the same
+    # folder twice; a folder that isn't there.
+    roots = [inner, outer, spelled, str(tmp_path / "gone")]
+    assert distinct_roots(roots) == [outer, str(tmp_path / "gone")]
+    assert distinct_roots([outer, inner]) == [outer]
+    index = FileIndex()
+    index._scan(roots)
+    assert sorted(os.path.basename(p) for p in index.paths) == ["a.mp4", "b.mp4"]
+    assert len(index.entries) == 2 and len(set(k for k, _ in index.entries)) == 2
+    assert len(index.folders) == 2

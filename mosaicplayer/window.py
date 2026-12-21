@@ -3307,7 +3307,7 @@ class MainWindow(QMainWindow):
         Q = quickopen
         db = self.library_db
         tagged = db.all_tagged()
-        tags_by_key = {os.path.normcase(p): t for p, t in tagged.items()}
+        tags_by_key = {Q.path_key(p): t for p, t in tagged.items()}
         entries = []
         for t in db.tags():
             entries.append(Q.Entry(Q.TAG, t.name, f"{t.count} file{'s' * (t.count != 1)}",
@@ -3319,14 +3319,14 @@ class MainWindow(QMainWindow):
                                    pl.id, icon="smart" if smart else "playlist").prepare())
         seen_folders = set()
         for dest in self.destinations:  # Move to destinations, by their names
-            key = os.path.normcase(dest.path)
+            key = Q.path_key(dest.path) if dest.path else ""
             if dest.path and key not in seen_folders:
                 seen_folders.add(key)
                 entries.append(Q.Entry(Q.FOLDER, dest.label or dest.path, dest.path, dest.path,
                                        icon="move", hint="Destination").prepare())
         for folder in (self.cfg.library_pinned + self.cfg.library_roots
                        + self.file_index.folders):
-            key = os.path.normcase(folder)
+            key = Q.path_key(folder)
             if key in seen_folders:
                 continue
             seen_folders.add(key)
@@ -3335,12 +3335,14 @@ class MainWindow(QMainWindow):
                                    folder, folder, icon="star" if star else "folder").prepare())
         seen = set()
         for key, entry in self.file_index.entries:  # made once, on the index's thread
+            if key in seen:
+                continue  # each file once
             seen.add(key)
             tags = tags_by_key.get(key)
             entries.append(Q.file_entry(entry.payload, tags, entry.key) if tags else entry)
         for path, tags in tagged.items():  # tagged files outside the library folders
-            if os.path.normcase(path) not in seen:
-                seen.add(os.path.normcase(path))
+            if Q.path_key(path) not in seen:
+                seen.add(Q.path_key(path))
                 entries.append(Q.file_entry(path, tags))
         for act in self.actions():
             text = act.text().replace("&", "").strip()

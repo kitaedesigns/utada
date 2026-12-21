@@ -3474,6 +3474,21 @@ def test_search_covers_destinations_and_shows_thumbnails(app, window, talks, tmp
     assert 0 < size.height() <= quickopen.THUMB_H + 0.5
     q.grab()  # and drawn with it
     q.close_overlay()
+    # Each file and folder once, though the folders overlap: a favorite and a
+    # destination inside a library folder, the same folder spelled differently
+    window.sidebar.add_root(str(tmp_path))
+    window.cfg.library_pinned = [str(keep).upper(), str(talks) + os.sep]
+    window.destinations.append(destinations.Destination("Talks", str(talks)))
+    window.tagging.add_tags([str(kept).upper()], ["best"])  # tagged under another spelling
+    window.show_quick_open("")
+    assert _wait(app, lambda: len(window.file_index.paths) == 11)
+    keys = [quickopen.path_key(e.payload) for e in window._quick_entries()
+            if e.kind in (quickopen.FILE, quickopen.FOLDER)]
+    assert len(keys) == len(set(keys))
+    files = [e for e in window._quick_entries() if e.kind == quickopen.FILE]
+    assert len(files) == 11
+    assert [e.tags for e in files if e.title.lower() == "kept clip.mp4"] == [["best"]]
+    q.close_overlay()
 
 
 def test_browse_mode_previews_the_chosen_file_and_pauses_the_wall(app, window, talks):
