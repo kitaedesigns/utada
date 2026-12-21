@@ -2053,7 +2053,7 @@ def test_disk_delete_is_off_by_default_and_safe_when_on(app, window, six, tmp_pa
     window.delete_from_disk([str(victim)])
     assert not calls and any(t.entry.path == str(victim) for t in c.tiles)  # cancel: untouched
     assert "victim.mp4" in seen[0] and os.path.normpath(str(victim)) in seen[0]
-    assert "Recycle Bin" in seen[0] and "Ctrl+Z can't" in seen[0]
+    assert "Recycle Bin" in seen[0] and "Ctrl+Z puts it back" in seen[0]
     monkeypatch.setattr(QMessageBox, "exec", lambda self: answer(self, QMessageBox.Yes))
     window.delete_from_disk([str(victim)])
     assert calls == [str(victim)]
@@ -2073,6 +2073,65 @@ def test_disk_delete_is_off_by_default_and_safe_when_on(app, window, six, tmp_pa
     assert "not shown in the app" in window._toast.text() and other.exists()
     window.cfg.allow_disk_delete = False
     window._settings_changed()
+
+
+def test_undo_puts_deleted_files_back_from_the_recycle_bin(app, window, clips, tmp_path,
+                                                          monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    from mosaicplayer import trash
+    c = window.canvas
+    bin_, folder = tmp_path / "bin", tmp_path / "vids"
+    bin_.mkdir()
+    folder.mkdir()
+    a, b = folder / "a.mp4", folder / "b.mp4"
+    shutil.copy(clips / "c0.mp4", a)
+    shutil.copy(clips / "c1.mp4", b)
+    sent = []
+
+    def recycle_kept(p):  # a stand-in Recycle Bin (putting back is the real trash.restore)
+        n = len(sent)
+        item, info = bin_ / f"$R{n}.mp4", bin_ / f"$I{n}.mp4"
+        os.rename(p, item)  # (the file must be free by now)
+        info.write_bytes(b"note")
+        sent.append(os.path.basename(p))
+        return trash.Recycled(os.path.abspath(p), str(item), str(info)), None
+
+    monkeypatch.setattr(trash, "recycle_kept", recycle_kept)
+    monkeypatch.setattr(QMessageBox, "exec", lambda self: QMessageBox.Yes)
+    window.cfg.allow_disk_delete = True
+    window._settings_changed()
+    shown = lambda: sorted(os.path.basename(t.entry.path) for t in c.tiles)  # noqa: E731
+    try:
+        window.load([str(a), str(b)])
+        assert _wait(app, lambda: shown() == ["a.mp4", "b.mp4"])
+        window.delete_from_disk([str(a), str(b)])
+        assert _wait(app, lambda: sent == ["a.mp4", "b.mp4"])
+        assert not c.tiles and not a.exists() and not b.exists()
+        assert "Ctrl+Z puts it back" in window._toast.text()
+        assert window.history.undo_label() == "Deleted 2 files"
+        window.undo()  # both files back where they were, and their tiles
+        assert a.exists() and b.exists() and not any(bin_.iterdir())
+        assert shown() == ["a.mp4", "b.mp4"]
+        assert _wait(app, lambda: "Put back 2 files" in window._toast.text())
+        window.redo()  # to the Recycle Bin again
+        assert _wait(app, lambda: len(sent) == 4)
+        assert not c.tiles and not a.exists() and not b.exists()
+        window.undo()
+        assert a.exists() and b.exists() and shown() == ["a.mp4", "b.mp4"]
+        # A file of that name came back meanwhile: it is never overwritten
+        window.redo()
+        assert _wait(app, lambda: len(sent) == 6)
+        a.write_bytes(b"new")
+        window.undo()
+        assert a.read_bytes() == b"new" and b.exists() and shown() == ["b.mp4"]
+        assert _wait(app, lambda: "Couldn't put back a.mp4" in window._toast.text())
+        # One file: its name in the step
+        window.delete_from_disk([str(b)])
+        assert _wait(app, lambda: len(sent) == 7)
+        assert window.history.undo_label() == "Deleted “b.mp4”"
+    finally:
+        window.cfg.allow_disk_delete = False
+        window._settings_changed()
 
 
 def test_library_dot_closes_the_tile(app, window, clips):

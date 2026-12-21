@@ -9,6 +9,7 @@ import sys
 import time
 from dataclasses import fields
 from pathlib import Path
+from types import SimpleNamespace
 
 import shiboken6
 from PySide6.QtCore import QByteArray, QEvent, QPoint, QPointF, Qt, QTimer, QUrl
@@ -54,7 +55,7 @@ HELP = f"""<h3>{APP_NAME} keys</h3><table cellspacing=4>
 <tr><td><b>Middle-drag</b>, <b>Shift+arrows</b></td><td>pan a zoomed tile</td><td><b>Shift+wheel</b></td><td>seek ±5 s</td></tr>
 <tr><td><b>Double-click</b>, <b>Enter</b></td><td>focus one video</td><td><b>Esc</b></td><td>show all / leave fullscreen</td></tr>
 <tr><td><b>Drag the handle</b>, <b>Alt+drag</b> a tile</td><td>swap it with another</td><td><b>Del</b>, <b>Backspace</b></td><td>close the current (or selected) tiles</td></tr>
-<tr><td><b>Ctrl+Z</b>, <b>Ctrl+Shift+Z</b></td><td>undo, redo closing tiles</td><td><b>Ctrl+Shift+Del</b></td><td>clear all (asks above 3)</td></tr>
+<tr><td><b>Ctrl+Z</b>, <b>Ctrl+Shift+Z</b></td><td>undo, redo (closing tiles, moves, deletes)</td><td><b>Ctrl+Shift+Del</b></td><td>clear all (asks above 3)</td></tr>
 <tr><td><b>Ctrl+click</b>, <b>Shift+click</b></td><td>select tiles</td><td><b>Ctrl+A</b>, <b>Esc</b></td><td>select all, clear selection</td></tr>
 <tr><td><b>Ctrl+1</b>–<b>Ctrl+9</b></td><td>move the file to destination 1–9</td><td><b>Ctrl+Shift+1</b>–<b>9</b></td><td>copy it there</td></tr>
 <tr><td><b>T</b></td><td>tags of the file (or the selected files)</td><td><b>Ctrl+P</b></td><td>add to a playlist</td></tr>
@@ -1625,12 +1626,17 @@ class MainWindow(QMainWindow):
             return None
         return None
 
-    def _recycle(self, allowed, refused, states, advanced, after=None):
-        failed = []
+    def _recycle(self, allowed, refused, states, advanced, after=None, record=None):
+        """Send the files to the Recycle Bin. Those found there afterwards are one
+        undo step (Ctrl+Z puts them back, and their tiles); ``record`` is that
+        step's when it is being redone."""
+        failed, kept = [], []
         for p in allowed:
-            why = trash.recycle(p)
+            entry, why = trash.recycle_kept(p)
             if why is not None:
                 failed.append((p, why))
+            elif entry is not None:
+                kept.append(entry)
         if failed:
             keys_failed = {os.path.normcase(os.path.abspath(p)) for p, _ in failed}
             self.canvas.restore_tiles(
@@ -1640,15 +1646,69 @@ class MainWindow(QMainWindow):
         done = len(allowed) - len(failed)
         lines = []
         if done:
-            lines.append(f"Sent {done} file{'s' * (done > 1)} to the Recycle Bin "
-                         "(restore it from there in Explorer).")
+            lines.append(f"Sent {done} file{'s' * (done > 1)} to the Recycle Bin"
+                         + (" (Ctrl+Z puts it back)." if kept else "."))
+        lost = done - len(kept)
+        if lost:
+            them = "it" if lost == 1 else "them"
+            lines.append(f"{lost} couldn't be found in the Recycle Bin afterwards: Ctrl+Z "
+                         f"can't put {them} back (look for {them} there in Explorer).")
         lines += [f"Not deleted: {os.path.basename(p)}: {why}" for p, why in failed + refused]
-        self.toast("\n".join(lines), NOTICE_MS)
+        if kept:
+            keys = {_key(k.path) for k in kept}
+            if record is None:
+                record = SimpleNamespace()
+                label = (f"Deleted “{os.path.basename(kept[0].path)}”" if len(kept) == 1
+                         else f"Deleted {len(kept)} files")
+                self.history.push(Step(label, lambda: self._restore_deleted(record),
+                                       lambda: self._delete_again(record)))
+            record.kept = kept
+            record.states = [s for s in states if _key(s.entry.path) in keys]
+            record.advanced = [(t, old) for t, old in advanced if _key(old) in keys]
+        self.toast("\n".join(lines), NOTICE_MS, action=("Undo", self.undo) if kept else None)
         if after is not None and self.app_mode == browse.BROWSE:
             pane, following, shown = after  # Browse: the next file, once the list has it
             if shown not in {_key(p) for p, _ in failed}:
                 pane._select_next = following
         self.sidebar.files_changed()
+
+    def _restore_deleted(self, record):
+        """Undo a delete: the files come back from the Recycle Bin to where they
+        were, and so do their tiles."""
+        back, bad = [], []
+        for k in record.kept:
+            why = trash.restore(k)
+            if why is None:
+                back.append(k)
+            else:
+                bad.append((k, why))
+        keys = {_key(k.path) for k in back}
+        states = [s for s in record.states if _key(s.entry.path) in keys]
+        if states:
+            self.canvas.restore_tiles(states)
+        self._put_back_advanced(record.advanced, keys)
+        record.restored = [k.path for k in back]
+        self.sidebar.files_changed()
+        if len(back) == 1:
+            self.sidebar.select_after_listing(back[0].path)
+        lines = ([f"Put back {len(back)} file{'s' * (len(back) != 1)} from the Recycle Bin."]
+                 if back else [])
+        lines += [f"Couldn't put back {os.path.basename(k.path)}: {why}" for k, why in bad]
+        text = "\n".join(lines)  # (after Undo's own "Undone: …", not hidden by it)
+        QTimer.singleShot(0, lambda: self.toast(text, NOTICE_MS))
+
+    def _delete_again(self, record):
+        """Redo a delete that was undone: the same files to the Recycle Bin again."""
+        paths = [p for p in getattr(record, "restored", [])
+                 if os.path.isfile(fileops.long_path(p))]
+        record.kept, record.states, record.advanced = [], [], []
+        if not paths:
+            self.toast("Nothing to delete again: the files are gone.", NOTICE_MS)
+            return
+        after = self._browse_next_after(paths)
+        states, advanced = self._free_files(paths)
+        self._after_release([t for t, _ in advanced],
+                            lambda: self._recycle(paths, [], states, advanced, after, record))
 
     def _confirm_disk_delete(self, paths: list[str], refused) -> bool:
         box = QMessageBox(self)
@@ -1661,8 +1721,7 @@ class MainWindow(QMainWindow):
         box.setText(f"Send {'this file' if len(paths) == 1 else f'these {len(paths)} files'} "
                     "to the Recycle Bin?")
         box.setInformativeText(
-            f"{listed}{more}{skipped}\n\nCtrl+Z can't bring a deleted file back: restore it "
-            "from the Recycle Bin in Explorer.")
+            f"{listed}{more}{skipped}\n\nCtrl+Z puts it back from the Recycle Bin.")
         box.setStandardButtons(QMessageBox.Yes | QMessageBox.Cancel)
         box.setDefaultButton(QMessageBox.Cancel)
         box.button(QMessageBox.Yes).setText("Delete")

@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import logging
 import os
+import struct
 import sys
+import time
 from dataclasses import dataclass
 
 from .playlist import is_media
@@ -81,6 +83,116 @@ def _size(n: int | None) -> str:
     return f"{n:.1f} GB"
 
 
+@dataclass
+class Recycled:
+    """A file this app sent to the Recycle Bin: where it was, and its two files
+    in the drive's ``$Recycle.Bin`` (``$R…`` the file itself, ``$I…`` the note
+    of where it came from), so it can be put back (Ctrl+Z)."""
+    path: str
+    item: str
+    info: str
+
+
+def recycle_kept(path: str) -> tuple[Recycled | None, str | None]:
+    """``recycle``, and then find the file in the Recycle Bin: (it, None) if it
+    went there, (None, None) if it went but can't be found (no undo for it),
+    (None, reason) if it wasn't deleted."""
+    since = time.time() - 5
+    reason = recycle(path)
+    if reason is not None:
+        return None, reason
+    kept = find_recycled(path, since)
+    if kept is None:
+        log.warning("deleted, but not found in the Recycle Bin: %s", os.path.abspath(path))
+    return kept, None
+
+
+def find_recycled(path: str, since: float = 0.0) -> Recycled | None:
+    """The newest Recycle Bin entry for ``path`` deleted after ``since`` (a
+    ``time.time()``), or None. Reads the ``$I`` notes the shell writes: version
+    1 (Vista, 7: a fixed 260-character path) and 2 (Windows 10 and later)."""
+    if sys.platform != "win32":
+        return None
+    full = os.path.abspath(path)
+    key = os.path.normcase(full)
+    drive = os.path.splitdrive(full)[0]
+    if not drive or drive.startswith("\\\\"):
+        return None
+    best, best_time = None, None
+    try:
+        owners = list(os.scandir(drive + "\\$Recycle.Bin"))
+    except OSError:
+        return None
+    for owner in owners:  # one folder per user; other users' can't be read
+        try:
+            names = [e.name for e in os.scandir(owner.path) if e.name.startswith("$I")]
+        except OSError:
+            continue
+        for name in names:
+            info = os.path.join(owner.path, name)
+            note = _read_note(info)
+            if note is None:
+                continue
+            original, deleted = note
+            if os.path.normcase(os.path.abspath(original)) != key or deleted < since:
+                continue
+            item = os.path.join(owner.path, "$R" + name[2:])
+            if os.path.exists(item) and (best_time is None or deleted > best_time):
+                best, best_time = Recycled(full, item, info), deleted
+    return best
+
+
+def _read_note(info: str) -> tuple[str, float] | None:
+    """(the original path, when it was deleted as a time.time()) from a ``$I`` file."""
+    try:
+        with open(info, "rb") as f:
+            data = f.read(4096)
+    except OSError:
+        return None
+    if len(data) < 24:
+        return None
+    version, _size, filetime = struct.unpack_from("<qqq", data)
+    if version == 1:
+        raw = data[24:24 + 520]
+    elif version == 2 and len(data) >= 28:
+        chars = struct.unpack_from("<I", data, 24)[0]
+        raw = data[28:28 + 2 * chars]
+    else:
+        return None
+    original = raw.decode("utf-16-le", "replace").split("\0", 1)[0]
+    if not original:
+        return None
+    return original, filetime / 10_000_000 - 11_644_473_600  # FILETIME → Unix time
+
+
+def restore(kept: Recycled) -> str | None:
+    """Put a recycled file back where it was (what Explorer's Restore does: the
+    ``$R`` file is renamed back, on the same drive, and its ``$I`` note goes).
+    Returns None on success, else why not; changes nothing then."""
+    from .fileops import long_path
+    if os.path.exists(long_path(kept.path)):
+        return "a file with that name is there now"
+    if not os.path.exists(kept.item):
+        return "it is no longer in the Recycle Bin"
+    try:
+        os.makedirs(long_path(os.path.dirname(kept.path)), exist_ok=True)
+        os.rename(kept.item, long_path(kept.path))
+    except OSError as e:
+        return e.strerror or str(e)
+    try:
+        os.remove(kept.info)
+    except OSError:
+        log.warning("restored, but its Recycle Bin note stays: %s", kept.info)
+    if sys.platform == "win32":
+        import ctypes
+        SHCNE_CREATE, SHCNE_DELETE, SHCNF_PATHW = 0x2, 0x4, 0x5
+        notify = ctypes.windll.shell32.SHChangeNotify
+        notify(SHCNE_DELETE, SHCNF_PATHW, ctypes.c_wchar_p(kept.item), None)
+        notify(SHCNE_CREATE, SHCNF_PATHW, ctypes.c_wchar_p(kept.path), None)
+    log.info("put back from the Recycle Bin: %s", kept.path)
+    return None
+
+
 def recycle(path: str) -> str | None:
     """Send one file to the Recycle Bin; returns None on success, else the reason."""
     if sys.platform != "win32":
@@ -98,6 +210,9 @@ def recycle(path: str) -> str | None:
     FO_DELETE = 3
     FOF_SILENT, FOF_NOCONFIRMATION, FOF_ALLOWUNDO = 0x0004, 0x0010, 0x0040
     FOF_NOERRORUI = 0x0400
+    # A file too big for the Recycle Bin (or a bin turned off) would otherwise be
+    # deleted for good without a word: Windows asks first instead.
+    FOF_WANTNUKEWARNING = 0x4000
     full = os.path.abspath(path)
     if not os.path.isfile(full):
         return "the file is gone"
@@ -106,7 +221,8 @@ def recycle(path: str) -> str | None:
     op = SHFILEOPSTRUCTW()
     op.wFunc = FO_DELETE
     op.pFrom = full + "\0"  # the list ends with a second NUL
-    op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI
+    op.fFlags = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI
+                 | FOF_WANTNUKEWARNING)
     # Where there is no Recycle Bin the shell would delete for good, and with
     # FOF_NOCONFIRMATION silently: refuse those drives instead.
     if not _has_recycle_bin(full):
