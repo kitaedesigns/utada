@@ -91,3 +91,17 @@ def test_two_letters_are_not_a_fuzzy_match():
                file_entry(r"D:\x\vp9.webm")]
     assert _titles(rank(entries, "vp")) == ["vp9.webm"]
     assert _titles(rank(entries, "dvp")) == ["About Diva Video Player"]  # 3 letters, close
+
+
+def test_the_index_gives_each_file_its_thumbnail_key(tmp_path):
+    import os
+    from mosaicplayer.quickopen import FileIndex
+    from mosaicplayer.thumbs import file_key
+    clip = tmp_path / "a.mp4"
+    clip.write_bytes(b"x" * 10)
+    index = FileIndex()
+    index._scan([str(tmp_path)])  # (what refresh runs on its thread)
+    st = os.stat(clip)
+    [(_, entry)] = index.entries
+    assert entry.key == file_key(str(clip), st.st_mtime, st.st_size)
+    assert file_entry(str(clip), ["x"], entry.key).key == entry.key

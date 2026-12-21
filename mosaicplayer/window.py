@@ -294,7 +294,8 @@ class MainWindow(QMainWindow):
         self.footer.play_clicked.connect(self.toggle_play_all)
         # Ctrl+K: search files, tags, playlists, folders and commands.
         self.file_index = quickopen.FileIndex(self)
-        self.quick_open = quickopen.QuickOpen(self._quick_entries, self)
+        self.quick_open = quickopen.QuickOpen(self._quick_entries, self,
+                                              service=self.sidebar.service)
         self.quick_open.activated.connect(self._quick_activated)
         # Right-click: a ring of the main actions (moving, tags, turning the picture).
         self.radial = radial.RadialMenu(self)
@@ -3296,7 +3297,8 @@ class MainWindow(QMainWindow):
     # --- Ctrl+K ---------------------------------------------------------------
 
     def show_quick_open(self, text: str = ""):
-        roots = list(dict.fromkeys(self.cfg.library_roots + self.cfg.library_pinned))
+        roots = list(dict.fromkeys(self.cfg.library_roots + self.cfg.library_pinned
+                                   + [d.path for d in self.destinations]))
         self.file_index.refresh(roots)  # in the background; results update when it's done
         self.quick_open.open(text)
 
@@ -3316,6 +3318,12 @@ class MainWindow(QMainWindow):
                                    f"Smart: {pl.rule}" if smart else f"{pl.count} files",
                                    pl.id, icon="smart" if smart else "playlist").prepare())
         seen_folders = set()
+        for dest in self.destinations:  # Move to destinations, by their names
+            key = os.path.normcase(dest.path)
+            if dest.path and key not in seen_folders:
+                seen_folders.add(key)
+                entries.append(Q.Entry(Q.FOLDER, dest.label or dest.path, dest.path, dest.path,
+                                       icon="move", hint="Destination").prepare())
         for folder in (self.cfg.library_pinned + self.cfg.library_roots
                        + self.file_index.folders):
             key = os.path.normcase(folder)
@@ -3329,7 +3337,7 @@ class MainWindow(QMainWindow):
         for key, entry in self.file_index.entries:  # made once, on the index's thread
             seen.add(key)
             tags = tags_by_key.get(key)
-            entries.append(Q.file_entry(entry.payload, tags) if tags else entry)
+            entries.append(Q.file_entry(entry.payload, tags, entry.key) if tags else entry)
         for path, tags in tagged.items():  # tagged files outside the library folders
             if os.path.normcase(path) not in seen:
                 seen.add(os.path.normcase(path))

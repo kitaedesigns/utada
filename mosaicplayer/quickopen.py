@@ -18,6 +18,10 @@ Search (``rank``) is plain Python and tested on its own:
 
 Enter opens the result: a file goes on the wall, a tag, playlist or folder opens
 in the library, a command runs. Ctrl+Enter shows a file in the library instead.
+
+Files are found in the library folders, the favorite (starred) folders and the
+Move to destinations; each file row shows its thumbnail, from the library's
+thumbnail cache (made in the background if it isn't there yet).
 """
 
 from __future__ import annotations
@@ -25,24 +29,28 @@ from __future__ import annotations
 import os
 import threading
 import unicodedata
+from collections import OrderedDict
 from dataclasses import dataclass, field
 
 from PySide6.QtCore import (QAbstractListModel, QEvent, QModelIndex, QObject, QRectF, QSize, Qt,
                             QTimer, Signal)
-from PySide6.QtGui import QColor, QFont, QFontMetricsF, QKeySequence, QPainter
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QKeySequence, QPainter, QPixmap
 from PySide6.QtWidgets import (QFrame, QLabel, QLineEdit, QListView, QStyle, QStyledItemDelegate,
                                QVBoxLayout, QWidget)
 
 from . import library, theme
 from .playlist import GIF, IMAGE, media_kind
+from .thumbs import file_key
 
 FILE, TAG, PLAYLIST, FOLDER, COMMAND = "file", "tag", "playlist", "folder", "command"
 KIND_LABELS = {FILE: "File", TAG: "Tag", PLAYLIST: "Playlist", FOLDER: "Folder",
                COMMAND: "Command"}
 MAX_RESULTS = 60
 INDEX_LIMIT = 100_000  # files indexed across the library folders
-PANEL_W = 640
-ROW_H = 44
+PANEL_W = 680
+ROW_H = 60
+THUMB_W, THUMB_H = 88, 50  # a file's thumbnail in its row (16:9)
+THUMBS_KEPT = 300  # thumbnails kept in memory between searches
 
 # Scores per word (the best way it matches).
 WORD, PREFIX, INSIDE, INITIALS, TAG_HIT, FOLDER_HIT, FUZZY = 100, 80, 55, 52, 50, 25, 12
@@ -67,6 +75,7 @@ class Entry:
     icon: str = ""
     hint: str = ""  # shown at the right (a command's shortcut)
     folder: str = ""  # a file's folder name
+    key: str = ""  # a file's thumbnail cache key (thumbs.file_key), if known
     _title: str = ""  # folded, filled by prepare()
     _words: tuple = ()
     _tags: tuple = ()
@@ -170,13 +179,13 @@ def rank(entries: list[Entry], query: str, limit: int = MAX_RESULTS) -> list[Ent
     return [x[-1] for x in found[:limit]]
 
 
-def file_entry(path: str, tags=()) -> Entry:
+def file_entry(path: str, tags=(), key: str = "") -> Entry:
     name = os.path.basename(path)
     folder = os.path.dirname(path)
     kind = media_kind(path)
     icon = "image" if kind == IMAGE else "gif" if kind == GIF else "film"
     return Entry(FILE, name, folder, path, list(tags), icon,
-                 folder=os.path.basename(folder.rstrip("\\/"))).prepare()
+                 folder=os.path.basename(folder.rstrip("\\/")), key=key).prepare()
 
 
 # --- the file index -----------------------------------------------------------------
@@ -217,7 +226,8 @@ class FileIndex(QObject):
                 for item in items:
                     paths.append(item.path)
                     folders.add(os.path.dirname(item.path))
-                    entries.append((os.path.normcase(item.path), file_entry(item.path)))
+                    key = file_key(item.path, item.modified, item.size)
+                    entries.append((os.path.normcase(item.path), file_entry(item.path, (), key)))
                 if len(paths) >= INDEX_LIMIT:
                     break
         finally:
@@ -257,6 +267,10 @@ class _Model(QAbstractListModel):
 
 
 class _Delegate(QStyledItemDelegate):
+    def __init__(self, overlay: "QuickOpen", parent=None):
+        super().__init__(parent)
+        self.overlay = overlay
+
     def sizeHint(self, option, index):
         return QSize(PANEL_W - 16, ROW_H)
 
@@ -270,7 +284,24 @@ class _Delegate(QStyledItemDelegate):
             p.setBrush(QColor(76, 141, 255, 60))
             p.drawRoundedRect(r, 8, 8)
         icon_box = QRectF(r.left() + 10, r.center().y() - 9, 18, 18)
-        if e.kind == TAG and isinstance(e.payload, tuple) and e.payload[1]:
+        thumb = self.overlay.thumb_for(e) if e.kind == FILE else None
+        if e.kind == FILE and e.key:
+            # The thumbnail (a dark box until it arrives), the type icon if none
+            box = QRectF(r.left() + 6, r.center().y() - THUMB_H / 2, THUMB_W, THUMB_H)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(0, 0, 0, 90))
+            p.drawRoundedRect(box, 5, 5)
+            if thumb:
+                size = thumb.deviceIndependentSize()
+                at = QRectF(0, 0, size.width(), size.height())
+                at.moveCenter(box.center())
+                p.drawPixmap(at.topLeft(), thumb)
+            else:
+                small_box = QRectF(0, 0, 18, 18)
+                small_box.moveCenter(box.center())
+                theme.draw_icon(p, e.icon or "file", small_box, QColor(theme.FAINT))
+            icon_box = box
+        elif e.kind == TAG and isinstance(e.payload, tuple) and e.payload[1]:
             p.setPen(Qt.NoPen)
             p.setBrush(QColor(e.payload[1]))
             p.drawEllipse(icon_box.adjusted(4, 4, -4, -4))
@@ -322,10 +353,18 @@ class QuickOpen(QWidget):
 
     activated = Signal(object, bool)
 
-    def __init__(self, sources, parent: QWidget):
+    def __init__(self, sources, parent: QWidget, service=None):
         super().__init__(parent)
         self.sources = sources
         self.entries: list[Entry] = []
+        # Thumbnails of file results, from the library's ThumbService (shared
+        # cache); None: rows show the type icon only.
+        self.service = service
+        self._thumbs: OrderedDict[str, QPixmap] = OrderedDict()
+        self._asked: set[str] = set()  # keys this overlay asked for
+        self._no_thumb: set[str] = set()
+        if service is not None:
+            service.thumb_ready.connect(self._on_thumb)
         self.setAttribute(Qt.WA_StyledBackground)
         self.setStyleSheet("QuickOpen { background: rgba(0,0,0,110); }")
         self.panel = QFrame(self)
@@ -352,7 +391,7 @@ class QuickOpen(QWidget):
         self.model = _Model(self)
         self.list = QListView()
         self.list.setModel(self.model)
-        self.list.setItemDelegate(_Delegate(self.list))
+        self.list.setItemDelegate(_Delegate(self, self.list))
         self.list.setUniformItemSizes(True)
         self.list.setFocusPolicy(Qt.NoFocus)
         self.list.clicked.connect(lambda index: self._activate(index, False))
@@ -402,6 +441,40 @@ class QuickOpen(QWidget):
         self.hide()
         if self.parent() is not None:
             self.parent().setFocus()
+
+    # --- thumbnails ---
+
+    def thumb_for(self, e: Entry) -> QPixmap | None:
+        """A file result's thumbnail, scaled to fit its box; None while it is
+        being made (asked for again on each paint, so it comes first) or if none
+        can be made."""
+        if self.service is None or not e.key:
+            return None
+        pixmap = self._thumbs.get(e.key)
+        if pixmap is not None:
+            self._thumbs.move_to_end(e.key)
+            return pixmap
+        if e.key not in self._no_thumb:
+            self._asked.add(e.key)
+            self.service.request_thumb(e.key, e.payload, media_kind(e.payload) or "video")
+        return None
+
+    def _on_thumb(self, key: str, image):
+        if key not in self._asked:
+            return  # the library's, not ours
+        if image is None or image.isNull():
+            self._no_thumb.add(key)
+        else:
+            ratio = self.devicePixelRatioF()
+            pixmap = QPixmap.fromImage(image).scaled(
+                int(THUMB_W * ratio), int(THUMB_H * ratio), Qt.KeepAspectRatio,
+                Qt.SmoothTransformation)
+            pixmap.setDevicePixelRatio(ratio)
+            self._thumbs[key] = pixmap
+            while len(self._thumbs) > THUMBS_KEPT:
+                self._thumbs.popitem(last=False)
+        if self.isVisible():
+            self.list.viewport().update()
 
     # --- search ---
 

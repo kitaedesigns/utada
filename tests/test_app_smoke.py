@@ -3449,6 +3449,33 @@ def test_ctrl_k_finds_files_tags_playlists_and_commands(app, window, talks):
         t.set_muted(True)
 
 
+def test_search_covers_destinations_and_shows_thumbnails(app, window, talks, tmp_path):
+    from mosaicplayer import destinations, quickopen
+    q = window.quick_open
+    keep = tmp_path / "keepers"
+    keep.mkdir()
+    kept = keep / "kept clip.mp4"
+    shutil.copy(talks / "t2.mp4", kept)
+    window.destinations = [destinations.Destination("Keepers", str(keep))]
+    window.show_quick_open("keepers")
+    assert _wait(app, lambda: str(kept) in window.file_index.paths)  # a destination's files
+    assert _wait(app, lambda: q.results() and q.results()[0].title == "Keepers")
+    folder = q.results()[0]
+    assert folder.kind == quickopen.FOLDER and folder.hint == "Destination"
+    assert folder.payload == str(keep)
+    q.field.setText("kept clip")
+    assert _wait(app, lambda: q.results() and q.results()[0].title == "kept clip.mp4")
+    found = q.results()[0]
+    assert found.key  # its thumbnail's cache key, made by the index
+    q.grab()  # painting the row asks for the thumbnail
+    assert _wait(app, lambda: q.thumb_for(found) is not None, timeout=15)
+    size = q.thumb_for(found).deviceIndependentSize()
+    assert 0 < size.width() <= quickopen.THUMB_W + 0.5
+    assert 0 < size.height() <= quickopen.THUMB_H + 0.5
+    q.grab()  # and drawn with it
+    q.close_overlay()
+
+
 def test_browse_mode_previews_the_chosen_file_and_pauses_the_wall(app, window, talks):
     from PySide6.QtCore import QEvent
     from PySide6.QtGui import QMouseEvent
