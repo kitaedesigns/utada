@@ -3245,6 +3245,40 @@ def test_a_file_open_in_another_program_is_named_and_the_preview_shows_it_again(
     assert _wait(app, lambda: (talks / "A" / "t6.mp4").exists(), timeout=8)
 
 
+def test_rotation_is_remembered_per_file_not_per_tile(app, window, talks):
+    """Turning one video leaves the next file a tile (or Browse's preview) shows as it
+    is; the turn comes back with its file, in any tile."""
+    from mosaicplayer import browse
+    c, db = window.canvas, window.library_db
+    a, b = str(talks / "t0.mp4"), str(talks / "t1.mp4")
+    window.load([a])
+    assert _wait(app, lambda: len(c.tiles) == 1)
+    t = c.tiles[0]
+    turned = lambda tile, deg: _wait(app, lambda: tile.player.video_rotate == deg)
+    t.rotate_by(90)
+    assert db.rotation(a) == 90 and turned(t, 90)
+    c.replace_tile(t, b)
+    assert t.entry.rotate == 0 and turned(t, 0)  # the next file: not turned
+    c.replace_tile(t, a)
+    assert t.entry.rotate == 90 and turned(t, 90)  # back with its file
+    from mosaicplayer.playlist import Entry
+    c.add_entries([Entry(a)])  # the same file in a new tile
+    assert _wait(app, lambda: len(c.tiles) == 2)
+    assert c.tiles[1].entry.rotate == 90 and turned(c.tiles[1], 90)
+    # Browse's preview reuses one player for every file it shows.
+    window.set_app_mode(browse.BROWSE)
+    pv = window.preview
+    pv.show_file(b)
+    assert _wait(app, lambda: len(pv.canvas.tiles) == 1)
+    p = pv.canvas.tiles[0]
+    p.rotate_by(-90)
+    assert db.rotation(b) == 270
+    pv.show_file(a)
+    assert _wait(app, lambda: p.entry.path == a) and p.entry.rotate == 90 and turned(p, 90)
+    pv.show_file(b)
+    assert p.entry.rotate == 270 and turned(p, 270)
+
+
 def test_list_columns_can_be_reordered_and_the_order_is_kept(app, window):
     from mosaicplayer.sidebar import COLUMNS
     s = window.sidebar

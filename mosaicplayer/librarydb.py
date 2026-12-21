@@ -8,8 +8,9 @@
 - ``playlist`` and ``playlist_item``: manual playlists (an ordered list of
   files; a file can be in many) and smart playlists (a saved tag rule such as
   ``keynote AND 2025`` whose contents follow the tags);
-- per file, its own view settings: mirrored or not (``flip``) and its
-  bookmarks (seconds, as JSON). They follow the file like its tags do.
+- per file, its own view settings: mirrored or not (``flip``), turned or not
+  (``rotate``, clockwise degrees) and its bookmarks (seconds, as JSON). They
+  follow the file like its tags do.
 
 Every change goes through a small journal, so each user action is one
 ``Change`` that ``undo`` and ``redo`` replay row by row (one Ctrl+Z undoes
@@ -38,7 +39,7 @@ from .playlist import media_kind, natural_key
 log = logging.getLogger(__name__)
 
 FILE_NAME = "library.db"
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 FINGERPRINT_CHUNK = 1 << 20  # hash of the first and last 1 MB, plus the size
 MANUAL, SMART = "manual", "smart"
 FAVORITE = "Favorite"  # the built-in tag the ring's Favorite sets; always listed first
@@ -57,7 +58,8 @@ CREATE TABLE media (
     fingerprint TEXT,
     last_seen REAL,
     flip INTEGER,
-    bookmarks TEXT
+    bookmarks TEXT,
+    rotate INTEGER
 );
 CREATE INDEX media_fingerprint ON media(fingerprint);
 CREATE TABLE tag (
@@ -327,6 +329,8 @@ class LibraryDB:
             if version < 2:  # v2: each file's flip and bookmarks
                 con.execute("ALTER TABLE media ADD COLUMN flip INTEGER")
                 con.execute("ALTER TABLE media ADD COLUMN bookmarks TEXT")
+            if version < 3:  # v3: each file's rotation
+                con.execute("ALTER TABLE media ADD COLUMN rotate INTEGER")
             con.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             con.commit()
         con.execute("PRAGMA foreign_keys = OFF")
@@ -468,11 +472,12 @@ class LibraryDB:
         self.con.execute("DELETE FROM media_tag WHERE media_id = ?", (gone,))
         self.con.execute("UPDATE media SET flip = coalesce(flip, (SELECT flip FROM media "
                          "WHERE id = ?)), bookmarks = coalesce(bookmarks, (SELECT bookmarks "
-                         "FROM media WHERE id = ?)) WHERE id = ?", (gone, gone, keep))
+                         "FROM media WHERE id = ?)), rotate = coalesce(rotate, (SELECT rotate "
+                         "FROM media WHERE id = ?)) WHERE id = ?", (gone, gone, gone, keep))
         self.con.execute("UPDATE playlist_item SET media_id = ? WHERE media_id = ?", (keep, gone))
         self.con.execute("DELETE FROM media WHERE id = ?", (gone,))
 
-    # each file's view: flip and bookmarks (not undone: they are settings, not edits)
+    # each file's view: flip, rotation and bookmarks (not undone: settings, not edits)
 
     def media_info(self, path: str) -> tuple[bool | None, list[float]]:
         """The file's flip (None: never set) and bookmarks, in time order."""
@@ -490,18 +495,33 @@ class LibraryDB:
     def set_flip(self, path: str, flip: bool):
         self._set_media(path, flip=int(bool(flip)))
 
+    def rotation(self, path: str) -> int | None:
+        """The file's turn, clockwise: 0, 90, 180 or 270 (None: never set)."""
+        with self._lock:
+            row = self.con.execute("SELECT rotate FROM media WHERE key = ?",
+                                   (path_key(path),)).fetchone()
+        if row is None or row["rotate"] is None:
+            return None
+        return int(row["rotate"]) // 90 * 90 % 360
+
+    def set_rotation(self, path: str, degrees: int):
+        self._set_media(path, rotate=int(degrees) // 90 * 90 % 360)
+
     def set_bookmarks(self, path: str, seconds):
         self._set_media(path, bookmarks=json.dumps(sorted(round(float(t), 3) for t in seconds)))
 
     def copied(self, source: str, copy: str) -> bool:
-        """The app copied a file: the copy gets the original's flip and bookmarks
-        (its tags and playlists stay the original's own)."""
+        """The app copied a file: the copy gets the original's flip, rotation and
+        bookmarks (its tags and playlists stay the original's own)."""
         flip, marks = self.media_info(source)
-        if flip is None and not marks:
+        turn = self.rotation(source)
+        if flip is None and turn is None and not marks:
             return False
         values = {"bookmarks": json.dumps(marks)}
         if flip is not None:
             values["flip"] = int(flip)
+        if turn is not None:
+            values["rotate"] = turn
         self._set_media(copy, **values)
         return True
 

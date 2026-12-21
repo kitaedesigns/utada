@@ -185,7 +185,7 @@ class Tile(QObject):
         super().__init__(parent)
         self.entry = entry
         # The file's own view, kept in the library database (``store``, set by
-        # the canvas): its flip and its bookmarks (seconds, in order).
+        # the canvas): its flip, its rotation and its bookmarks (seconds, in order).
         self.store = None
         self.bookmarks: list[float] = []
         self.master = master  # audio.MasterAudio (plan 2.5); None: no master
@@ -676,10 +676,13 @@ class Tile(QObject):
     @_while_open
     def rotate_by(self, degrees: int = 90):
         """Turn the picture clockwise (mpv rotates on the GPU; the new shape comes
-        back through video-params and the wall lays out again)."""
+        back through video-params and the wall lays out again). Remembered for
+        this file, not for the tile: the next file shows its own turn."""
         self.entry.rotate = (self.entry.rotate + degrees) % 360
         self.reset_zoom()
         self.player.command_async("set", "video-rotate", str(self.entry.rotate))
+        if self.store is not None and "://" not in self.entry.path:
+            self.store.set_rotation(self.entry.path, self.entry.rotate)
 
     def toggle_flip(self):
         """Mirror left to right. Drawn mirrored by the canvas: free, and it keeps
@@ -689,15 +692,22 @@ class Tile(QObject):
             self.store.set_flip(self.entry.path, self.entry.flip)
 
     def load_view(self, new_file: bool):
-        """The file's remembered flip and bookmarks. ``new_file``: another file in
-        this tile, so a flip never set for it means not mirrored."""
-        flip, self.bookmarks = (self.store.media_info(self.entry.path)
-                                if self.store is not None and "://" not in self.entry.path
-                                else (None, []))
+        """The file's remembered flip, rotation and bookmarks. ``new_file``: another
+        file in this tile, so a flip or turn never set for it means none."""
+        known = self.store is not None and "://" not in self.entry.path
+        flip, self.bookmarks = self.store.media_info(self.entry.path) if known else (None, [])
         if flip is not None:
             self.entry.flip = flip
         elif new_file:
             self.entry.flip = False
+        turn = self.store.rotation(self.entry.path) if known else None
+        before = self.entry.rotate
+        if turn is not None:
+            self.entry.rotate = turn
+        elif new_file:
+            self.entry.rotate = 0
+        if self.entry.rotate != before and not self.closed:
+            self.player.command_async("set", "video-rotate", str(self.entry.rotate))
 
     def set_bookmarks(self, seconds):
         self.bookmarks = sorted(seconds)

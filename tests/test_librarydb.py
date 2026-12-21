@@ -278,6 +278,45 @@ def test_a_version_1_file_gets_flip_and_bookmarks(tmp_path, files):
         d.close()
 
 
+def test_each_files_rotation_follows_it_and_its_copies(db, files, tmp_path):
+    f = files[0]
+    assert db.rotation(f) is None  # never set: the tile keeps its own
+    db.set_rotation(f, 450)
+    assert db.rotation(f) == 90 and db.rotation(files[1]) is None
+    other = tmp_path / "turned"
+    other.mkdir()
+    new = str(other / "talk0.mp4")
+    os.replace(f, new)
+    assert db.moved(f, new)
+    assert db.rotation(new) == 90
+    copy = str(tmp_path / "copy.mp4")
+    assert db.copied(new, copy)  # a turn alone is worth carrying over
+    assert db.rotation(copy) == 90 and db.media_info(copy) == (None, [])
+    db.set_rotation(new, 0)
+    assert db.rotation(new) == 0 and db.rotation(copy) == 90
+
+
+def test_a_version_2_file_gets_rotation(tmp_path, files):
+    import sqlite3
+    path = tmp_path / "library.db"
+    con = sqlite3.connect(str(path))
+    con.executescript("CREATE TABLE media (id INTEGER PRIMARY KEY, path TEXT NOT NULL, "
+                      "key TEXT NOT NULL UNIQUE, size INTEGER, mtime REAL, fingerprint TEXT, "
+                      "last_seen REAL, flip INTEGER, bookmarks TEXT); PRAGMA user_version = 2;")
+    con.execute("INSERT INTO media (path, key, flip) VALUES (?, ?, 1)",
+                (files[0], path_key(files[0])))
+    con.commit()
+    con.close()
+    d = LibraryDB(path)
+    try:
+        assert d.rotation(files[0]) is None and d.media_info(files[0]) == (True, [])
+        d.set_rotation(files[0], 270)
+        assert d.rotation(files[0]) == 270
+        assert (tmp_path / "library.v2.bak").exists()  # the old file is kept
+    finally:
+        d.close()
+
+
 def test_favorite_is_built_in_and_first(db, files):
     db.edit_tags([files[0]], add=["aardvark", "zebra"])
     fav = db.favorite_id()
