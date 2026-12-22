@@ -3090,9 +3090,9 @@ def test_favourite_folders_icons_and_menus(app, window, talks):
     s.add_root(str(talks))
     pump(app, 0.3)
     texts = [s.tree.topLevelItem(i).text(0) for i in range(s.tree.topLevelItemCount())]
-    assert texts[0] == "Favorites" and texts[-2:] == ["This PC", "Folders"]
-    favorites, folders = s.tree.topLevelItem(0), s.tree.topLevelItem(len(texts) - 1)
-    this_pc = s.tree.topLevelItem(len(texts) - 2)
+    assert texts[0] == "Favorites" and texts[-2:] == ["Folders", "This PC"]
+    favorites, folders = s.tree.topLevelItem(0), s.tree.topLevelItem(len(texts) - 2)
+    this_pc = s.tree.topLevelItem(len(texts) - 1)
     assert this_pc.childCount() >= 1  # drives (and Desktop, Downloads… where they exist)
     assert favorites.data(0, ROLE_GROUP) and folders.data(0, ROLE_GROUP)
     assert favorites.child(0).text(0) == "Favorite files"  # then the starred folders
@@ -6241,3 +6241,44 @@ def test_i_and_o_mark_parts_and_shift_o_saves_them_as_one_clip(app, window, clip
     monkeypatch.setattr(C, "find_ffmpeg", lambda *a: "")
     key(Qt.Key_O, Qt.ShiftModifier)
     assert "FFmpeg" in window.notices[0].text and t.clip_parts == [(9.0, 9.5)]
+
+
+def test_places_keeps_what_is_open_and_a_drag_leaves_nothing_opened(app, window, talks):
+    from mosaicplayer.sidebar import GROUP, THIS_PC
+    s, tree = window.sidebar, window.sidebar.tree
+    deep = talks / "A" / "B"
+    deep.mkdir(parents=True)
+    s.add_root(str(talks))
+    pump(app, 0.3)
+
+    def groups():
+        return {tree.topLevelItem(i).text(0): tree.topLevelItem(i)
+                for i in range(tree.topLevelItemCount())}
+
+    order = [tree.topLevelItem(i).text(0) for i in range(tree.topLevelItemCount())]
+    assert order[-2:] == ["Folders", "This PC"]  # This PC at the very bottom
+    g = groups()
+    assert not g["Tags"].isExpanded() and g["Folders"].isExpanded()  # Tags starts closed
+    # Open Tags, close This PC: kept through a rebuild and in the settings
+    g["Tags"].setExpanded(True)
+    g["This PC"].setExpanded(False)
+    s._load_tree()
+    g = groups()
+    assert g["Tags"].isExpanded() and not g["This PC"].isExpanded()
+    assert window.cfg.library_tree_closed == [THIS_PC]
+    assert GROUP + "tags" not in window.cfg.library_tree_closed
+    # A folder you open stays open (and is remembered)
+    root = g["Folders"].child(0)  # the library folder
+    root.setExpanded(True)
+    assert _wait(app, lambda: root.childCount() and root.child(0).text(0) == "A")
+    assert any(k.endswith(str(talks)) for k in window.cfg.library_tree_expanded)
+    # Folders a drag opened on its way close again when it ends
+    a = root.child(0)
+    tree._open_item = a
+    tree.drop_item = (a, "Move here")
+    tree._open_hovered()
+    assert a.isExpanded()
+    tree._end_drag()
+    assert not a.isExpanded() and root.isExpanded()
+    assert not any(k.endswith(os.sep + "A") for k in window.cfg.library_tree_expanded)
+

@@ -237,6 +237,10 @@ class Config:
     max_playing: int = 0
     library_roots: list = field(default_factory=list)
     library_pinned: list = field(default_factory=list)
+    # Places: the folders left open (each its place in the tree, parts joined by
+    # a newline) and the headings left closed (Tags starts closed).
+    library_tree_expanded: list = field(default_factory=list)
+    library_tree_closed: list = field(default_factory=lambda: ["::group:tags"])
     library_folder: str = ""
     # R22: a manual playlist's own sort (its order by default), and the tag filter
     library_playlist_sort: str = "playlist"

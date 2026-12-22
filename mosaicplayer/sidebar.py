@@ -65,6 +65,7 @@ THIS_PC = "::thispc"  # the tree's This PC heading: your usual folders and the d
 PLAYLIST = "::playlist:"  # + id: a playlist in the tree (R22)
 TAG = "::tag:"  # + id: a tag in the tree
 GROUP = "::group:"  # the Playlists and Tags headings
+TREE_KEPT = 300  # open folders remembered in Places
 WALL = "::wall:"  # + a saved wall's file: click to open it on the wall
 SAVE_WALL = GROUP + "walls:save"  # the "Save current wall…" row
 ITEMS_MIME = "application/x-diva-playlist-items"  # a drag inside a manual playlist
@@ -1592,6 +1593,7 @@ class _Tree(QTreeWidget):
         self._open_timer = QTimer(self, singleShot=True, interval=TREE_OPEN_MS)
         self._open_timer.timeout.connect(self._open_hovered)
         self._open_item = None
+        self._drag_opened: list = []  # folders opened by hovering a drag: closed after it
 
     def mimeTypes(self):
         return ["text/uri-list"]
@@ -1692,11 +1694,20 @@ class _Tree(QTreeWidget):
 
     def _open_hovered(self):
         if self._open_item is not None and getattr(self, "drop_item", None) is not None:
+            self._drag_opened.append(self._open_item)
             self._open_item.setExpanded(True)  # lists its subfolders (itemExpanded)
 
     def _end_drag(self):
         self._open_timer.stop()
         self._open_item = None
+        # Folders the drag opened on its way close again: a move never leaves
+        # Places opened up (folders you opened yourself stay as they were).
+        opened, self._drag_opened = self._drag_opened, []
+        for item in reversed(opened):
+            try:
+                item.setExpanded(False)
+            except RuntimeError:  # (the tree was rebuilt meanwhile)
+                pass
         self.stopAutoScroll()
         self._set_drop_item(None)
 
@@ -2161,11 +2172,14 @@ class Sidebar(QWidget):
         self.tree.setHeaderHidden(True)
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._tree_menu)
-        self._open_keys: set[tuple] = set()  # folders left open, kept through a rebuild
+        # Folders left open and headings left closed: kept through a rebuild and
+        # between sessions (Config.library_tree_expanded / library_tree_closed).
+        self._open_keys: set[tuple] = {tuple(k.split("\n")) for k in self.cfg.library_tree_expanded}
+        self._closed_groups: set[str] = set(self.cfg.library_tree_closed)
         self._reopen_scroll: int | None = None
         self._reopening: set[str] = set()  # reopened folders whose subfolders are coming
         self.tree.itemExpanded.connect(self._expanded)
-        self.tree.itemCollapsed.connect(lambda item: self._open_keys.discard(self._key(item)))
+        self.tree.itemCollapsed.connect(self._collapsed)
         self.tree.currentItemChanged.connect(self._tree_selected)
         self.tree.itemClicked.connect(self._tree_clicked)
         self.tree.itemActivated.connect(self._tree_clicked)  # Enter on a saved wall
@@ -2708,8 +2722,15 @@ class Sidebar(QWidget):
         if tip:
             group.setToolTip(0, tip)
         self.tree.addTopLevelItem(group)
-        group.setExpanded(True)
         return group
+
+    def _open_group(self, group: QTreeWidgetItem):
+        """Open a heading (once its rows are in) unless it was left closed."""
+        group.setExpanded(self._group_key(group) not in self._closed_groups)
+
+    @staticmethod
+    def _group_key(group: QTreeWidgetItem) -> str:
+        return group.data(0, ROLE_PATH) or group.text(0)
 
     @staticmethod
     def _hint(group: QTreeWidgetItem, text: str):
@@ -2737,18 +2758,18 @@ class Sidebar(QWidget):
             group.addChild(self._folder_item(path))
         if not pinned:
             self._hint(group, "Star a folder to add it")
-        group.setExpanded(True)
+        self._open_group(group)
         self._walls_tree()
         if self.db is not None:
             self._db_tree()
         self._destinations_tree()
-        self._this_pc()
         group = self._group("Folders")
         for path in self._roots():
             group.addChild(self._folder_item(path, full_name=True))
-        group.setExpanded(True)
         if not self._roots():
             self._hint(group, "Open a folder to start")
+        self._open_group(group)
+        self._this_pc()  # at the very bottom
         for item in self._items_for(self.location)[:1]:  # keep showing where we are
             self.tree.blockSignals(True)
             self.tree.setCurrentItem(item)
@@ -2803,7 +2824,7 @@ class Sidebar(QWidget):
         save.setForeground(0, QColor(theme.MUTED))
         save.setToolTip(0, "Keep the wall as it is now, by name")
         group.addChild(save)
-        group.setExpanded(True)
+        self._open_group(group)
 
     def _wall_menu(self, menu: QMenu, path: str):
         """Right-click in Saved walls: on a wall, open, update, rename, delete it."""
@@ -2850,7 +2871,7 @@ class Sidebar(QWidget):
             group.addChild(item)
         if not self.destinations:
             self._hint(group, "Right-click a folder: Use as a destination")
-        group.setExpanded(True)
+        self._open_group(group)
 
     def _this_pc(self):
         """Your usual folders and every drive, to browse to any folder."""
@@ -2858,7 +2879,7 @@ class Sidebar(QWidget):
         group.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)  # click: all of them as folders
         for path in this_pc_folders():
             group.addChild(self._folder_item(path))
-        group.setExpanded(True)
+        self._open_group(group)
 
     def _db_tree(self):
         """Playlists and Tags, above the folders (R22)."""
@@ -2875,7 +2896,7 @@ class Sidebar(QWidget):
             group.addChild(item)
         if not group.childCount():
             self._hint(group, "Right-click a file: Add to playlist")
-        group.setExpanded(True)
+        self._open_group(group)
         group = self._group("Tags", path=GROUP + "tags")
         for t in self.db.tags():
             if librarydb.tag_key(t.name) == librarydb.tag_key(librarydb.FAVORITE):
@@ -2887,7 +2908,7 @@ class Sidebar(QWidget):
             group.addChild(item)
         if not group.childCount():
             self._hint(group, "Press T on a file to tag it")
-        group.setExpanded(True)
+        self._open_group(group)
 
     def _folder_item(self, path: str, full_name=False) -> QTreeWidgetItem:
         name = os.path.basename(path.rstrip("\\/")) or path
@@ -2898,8 +2919,32 @@ class Sidebar(QWidget):
         item.setChildIndicatorPolicy(QTreeWidgetItem.ShowIndicator)  # children load on expand
         return item
 
+    def _collapsed(self, item: QTreeWidgetItem):
+        if item.data(0, ROLE_GROUP):
+            self._closed_groups.add(self._group_key(item))
+        else:
+            self._open_keys.discard(self._key(item))
+        self._keep_tree_state()
+
+    def _keep_tree_state(self):
+        """Remember what is open and closed in Places for next time."""
+        if self.secondary:
+            return
+        keys = sorted("\n".join(map(str, k)) for k in self._open_keys)[:TREE_KEPT]
+        closed = sorted(self._closed_groups)
+        if keys != self.cfg.library_tree_expanded or closed != self.cfg.library_tree_closed:
+            self.cfg.library_tree_expanded, self.cfg.library_tree_closed = keys, closed
+            self._save.start()
+
     def _expanded(self, item: QTreeWidgetItem):
-        self._open_keys.add(self._key(item))
+        if item.data(0, ROLE_GROUP):
+            self._closed_groups.discard(self._group_key(item))
+            self._keep_tree_state()
+            if item.data(0, ROLE_PATH) != THIS_PC:
+                return
+        else:
+            self._open_keys.add(self._key(item))
+            self._keep_tree_state()
         path = item.data(0, ROLE_PATH)
         if (not path or path.startswith("::")
                 or item.data(0, Qt.UserRole + 2)):
