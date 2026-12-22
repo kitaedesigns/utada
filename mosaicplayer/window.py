@@ -3922,6 +3922,7 @@ class MainWindow(QMainWindow):
         if self._job is not None:  # a copy in progress: stop it cleanly (the original stays)
             self._job.cancel()
             self._job.wait(10)
+        self.sidebar.remember_layout()
         self.cfg.save()
         self.save_session()
         self._idle_check.stop()

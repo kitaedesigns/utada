@@ -241,6 +241,13 @@ class Config:
     # a newline) and the headings left closed (Tags starts closed).
     library_tree_expanded: list = field(default_factory=list)
     library_tree_closed: list = field(default_factory=lambda: ["::group:tags"])
+    # The library as it was closed: Places' scroll position, the two panes'
+    # sizes ([] with one pane), the pane Places opened folders in (1 or 2) and
+    # each pane's current file (the second pane's is in library_pane2).
+    library_tree_scroll: int = 0
+    library_pane_sizes: list = field(default_factory=list)
+    library_active_pane: int = 1
+    library_current: str = ""
     library_folder: str = ""
     # R22: a manual playlist's own sort (its order by default), and the tag filter
     library_playlist_sort: str = "playlist"

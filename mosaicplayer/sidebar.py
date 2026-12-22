@@ -66,6 +66,7 @@ PLAYLIST = "::playlist:"  # + id: a playlist in the tree (R22)
 TAG = "::tag:"  # + id: a tag in the tree
 GROUP = "::group:"  # the Playlists and Tags headings
 TREE_KEPT = 300  # open folders remembered in Places
+RESTORE_FOR_MS = 5000  # at start, how long the saved scroll and pane sizes are reapplied
 WALL = "::wall:"  # + a saved wall's file: click to open it on the wall
 SAVE_WALL = GROUP + "walls:save"  # the "Save current wall…" row
 ITEMS_MIME = "application/x-diva-playlist-items"  # a drag inside a manual playlist
@@ -1062,7 +1063,7 @@ PANE_STATE = ("library_folder", "library_view", "library_kind", "library_sort",
               "library_sort_desc", "library_subfolders", "library_thumb", "library_tree_open",
               "library_tree_width", "library_playlist_sort", "library_playlist_desc",
               "library_tag_filter", "library_column_widths", "library_column_order",
-              "library_hidden_columns")
+              "library_hidden_columns", "library_current")
 
 
 class _PaneConfig:
@@ -1094,8 +1095,12 @@ class _PaneConfig:
         else:
             setattr(self._base, name, value)
 
-    def save(self):
+    def sync(self):
+        """Put this pane's settings into the app's Config (saved with it)."""
         self._base.library_pane2 = dict(self._own)
+
+    def save(self):
+        self.sync()
         self._base.save()
 
 
@@ -2061,8 +2066,16 @@ class Sidebar(QWidget):
         self._save.timeout.connect(self.cfg.save)
         self._keys = _Keys(self)
         self._build()
+        # Places scrolled as it was left, once it has its rows and its size.
+        self._initial_tree_scroll = None if secondary else (self.cfg.library_tree_scroll or None)
+        if self._initial_tree_scroll is not None:
+            self.tree.installEventFilter(_OnResize(self._restore_tree_scroll, self))
+            done = lambda *_: setattr(self, "_initial_tree_scroll", None)  # noqa: E731
+            QTimer.singleShot(RESTORE_FOR_MS, done)
+            self.tree.verticalScrollBar().actionTriggered.connect(done)  # you scrolled it
         self._load_tree()
         self._apply_view()
+        self._select_next = self.cfg.library_current or None  # the file that was current
         target = self.cfg.library_folder
         if target and os.path.isdir(target):
             self.show_location(target)
@@ -2070,6 +2083,9 @@ class Sidebar(QWidget):
             self.show_location(THIS_PC)  # (a playlist or tag is shown once the database is set)
         if not secondary and self.cfg.library_split:
             self.set_split(True)
+            self._restore_pane_sizes()
+            if self.cfg.library_active_pane == 2 and self.pane is not None:
+                self.set_active(self.pane)
 
     # --- layout ---
 
@@ -2740,7 +2756,8 @@ class Sidebar(QWidget):
         group.addChild(hint)
 
     def _load_tree(self):
-        self._reopen_scroll = self.tree.verticalScrollBar().value()
+        self._reopen_scroll = (self.tree.verticalScrollBar().value()
+                               if self._initial_tree_scroll is None else self._initial_tree_scroll)
         self.tree.clear()
         # Favourite folders first (☆ on any folder row, or right-click it).
         group = self._group("Favorites")
@@ -2779,6 +2796,55 @@ class Sidebar(QWidget):
         self.tree.verticalScrollBar().setValue(self._reopen_scroll)
         if not self._reopening:
             self._reopen_scroll = None
+
+    def _restore_tree_scroll(self):
+        """At start: Places' scroll position as it was left, once the rows reach
+        that far (open folders list their subfolders a moment after start)."""
+        want = self._initial_tree_scroll
+        if want is None:
+            return
+        self.tree.verticalScrollBar().setValue(want)
+
+    def remember_layout(self):
+        """Closing: what the library looks like, for the next start (folders,
+        views, sorts, what is open in Places and the pane layout are saved as
+        they change): Places' scroll position, the panes' sizes, the pane in
+        use and each pane's current file."""
+        c = self.cfg
+        two = self.pane is not None and not self.pane.isHidden()
+        if self._initial_tree_scroll is None:  # (still restoring: keep the old one)
+            c.library_tree_scroll = self.tree.verticalScrollBar().value()
+        c.library_pane_sizes = [str(n) for n in self.panes.sizes()] if two else []
+        c.library_active_pane = 2 if two and self.active is self.pane else 1
+        for p in (self, self.pane if two else None):
+            if p is not None:
+                item = p.model.item(p._view().currentIndex().row())
+                p.cfg.library_current = item.path if item is not None else ""
+        if two:
+            self.pane.cfg.sync()
+
+    def _restore_pane_sizes(self):
+        """At start, with two panes: the divider where it was left (sizes in
+        proportion, once the library has its width)."""
+        try:
+            sizes = [int(n) for n in self.cfg.library_pane_sizes]
+        except ValueError:
+            return
+        if len(sizes) != 2 or min(sizes) <= 0:
+            return
+        self._saved_pane_sizes = sizes
+
+        def apply():
+            if getattr(self, "_saved_pane_sizes", None) is None or self.panes.width() <= 1:
+                return
+            self._pending_first = None  # (the saved sizes win over the first pane's width)
+            self.panes.setSizes(self._saved_pane_sizes)
+
+        done = lambda *_: setattr(self, "_saved_pane_sizes", None)  # noqa: E731
+        self.panes.installEventFilter(_OnResize(apply, self))
+        QTimer.singleShot(RESTORE_FOR_MS, done)  # (the window settles its size meanwhile)
+        self.panes.splitterMoved.connect(done)  # you moved the divider
+        apply()
 
     @staticmethod
     def _key(item: QTreeWidgetItem) -> tuple:

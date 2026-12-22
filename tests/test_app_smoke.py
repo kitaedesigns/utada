@@ -6282,3 +6282,74 @@ def test_places_keeps_what_is_open_and_a_drag_leaves_nothing_opened(app, window,
     assert not a.isExpanded() and root.isExpanded()
     assert not any(k.endswith(os.sep + "A") for k in window.cfg.library_tree_expanded)
 
+
+def test_the_library_comes_back_as_it_was_left(app, talks, monkeypatch):
+    import copy
+    from mosaicplayer.config import Config
+    from mosaicplayer.window import MainWindow
+    sub = talks / "Best of"
+    sub.mkdir()
+    (sub / "b.mp4").write_bytes((talks / "t0.mp4").read_bytes())
+    settings_file.write_section("window", {})
+
+    def open_window(cfg):
+        monkeypatch.setattr(cfg, "save", lambda: None)
+        win = MainWindow(cfg)
+        win.resize(1600, 800)
+        win.show()
+        pump(app, 0.3)
+        return win
+
+    def close(win):
+        win.close()
+        pump(app, 0.2)
+        win.deleteLater()
+        pump(app, 0.1)
+
+    cfg = Config(autoplay_audio="none")
+    win = open_window(cfg)
+    s = win.sidebar
+    s.add_root(str(talks))
+    s.show_location(str(talks))
+    assert _wait(app, lambda: s.model.row_of_path(str(talks / "t3.mp4")) >= 0)
+    s._view().setCurrentIndex(s.model.index(s.model.row_of_path(str(talks / "t3.mp4")), 0))
+    s.set_split(True)
+    pane = s.pane
+    pane.show_location(str(sub))
+    assert _wait(app, lambda: pane.model.row_of_path(str(sub / "b.mp4")) >= 0)
+    pane._view().setCurrentIndex(pane.model.index(pane.model.row_of_path(str(sub / "b.mp4")), 0))
+    s.set_active(pane)
+    s.panes.setSizes([300, 700])
+    pump(app, 0.2)
+    left = s.panes.sizes()
+    tops = {s.tree.topLevelItem(i).text(0): s.tree.topLevelItem(i)
+            for i in range(s.tree.topLevelItemCount())}
+    tops["Destinations"].setExpanded(False)
+    close(win)
+    saved = copy.deepcopy(cfg)
+    assert saved.library_split and saved.library_active_pane == 2
+    assert saved.library_current == str(talks / "t3.mp4")
+    assert saved.library_pane2["library_current"] == str(sub / "b.mp4")
+    assert saved.library_pane2["library_folder"] == str(sub)
+    # The next start: two panes, each in its folder on its file, the second in use,
+    # the divider where it was and Places as it was
+    win = open_window(saved)
+    try:
+        s = win.sidebar
+        assert s.pane is not None and s.pane.isVisible()
+        assert s.location == str(talks) and s.pane.location == str(sub)
+        assert s.active is s.pane
+        assert _wait(app, lambda: s.model.item(s._view().currentIndex().row()) is not None
+                     and s.model.item(s._view().currentIndex().row()).path == str(talks / "t3.mp4"))
+        assert _wait(app, lambda: s.pane.model.item(s.pane._view().currentIndex().row()) is not None
+                     and s.pane.model.item(s.pane._view().currentIndex().row()).path
+                     == str(sub / "b.mp4"))
+        now = s.panes.sizes()
+        assert abs(now[0] / sum(now) - left[0] / sum(left)) < 0.05
+        tops = {s.tree.topLevelItem(i).text(0): s.tree.topLevelItem(i)
+                for i in range(s.tree.topLevelItemCount())}
+        assert not tops["Destinations"].isExpanded() and not tops["Tags"].isExpanded()
+        assert tops["Folders"].isExpanded()
+    finally:
+        close(win)
+
