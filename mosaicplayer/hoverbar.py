@@ -281,7 +281,8 @@ def paint_bars(p: QPainter, bars: Bars, tile, opacity: float, hot: str | None,
         _slider(p, c["seek"], pos / dur if dur > 0 else 0.0, QColor(255, 255, 255),
                 thick=hot == "seek")
         _bookmarks(p, c["seek"], getattr(tile, "bookmarks", ()), dur)
-        _clip_marks(p, c["seek"], getattr(tile, "clip_in", None), pos, dur)
+        _clip_marks(p, c["seek"], getattr(tile, "clip_parts", ()),
+                    getattr(tile, "clip_in", None), pos, dur)
         if bars.times:
             p.setPen(MUTED)
             p.drawText(bars.times[0], Qt.AlignVCenter | Qt.AlignRight, _fmt(pos))
@@ -356,20 +357,28 @@ def _bookmarks(p: QPainter, r: QRectF, marks, duration: float):
 CLIP_COLOR = QColor(255, 196, 0)
 
 
-def _clip_marks(p: QPainter, r: QRectF, start, now: float, duration: float):
-    """I pressed (O not yet): a band from the In mark to where the video is,
-    with a bracket at the In mark."""
-    if start is None or duration <= 0:
+def _clip_marks(p: QPainter, r: QRectF, parts, start, now: float, duration: float):
+    """The clip's parts: a solid band each; after I (O not yet), a fainter band
+    from the In mark to where the video is, with a bracket at the In mark."""
+    if duration <= 0 or (start is None and not parts):
         return
-    x0 = r.left() + r.width() * min(max(start / duration, 0.0), 1.0)
-    x1 = r.left() + r.width() * min(max(now / duration, 0.0), 1.0)
+    y = r.center().y()
+
+    def x(t):
+        return r.left() + r.width() * min(max(t / duration, 0.0), 1.0)
+
+    p.setPen(Qt.NoPen)
+    p.setBrush(CLIP_COLOR)
+    for a, b in parts:
+        p.drawRect(QRectF(x(a), y - 3, max(x(b) - x(a), 2.0), 6))
+    if start is None:
+        return
+    x0, x1 = x(start), x(now)
     band = QColor(CLIP_COLOR)
     band.setAlpha(110)
-    p.setPen(Qt.NoPen)
     p.setBrush(band)
-    p.drawRect(QRectF(min(x0, x1), r.center().y() - 3, abs(x1 - x0), 6))
+    p.drawRect(QRectF(min(x0, x1), y - 3, abs(x1 - x0), 6))
     p.setPen(QPen(CLIP_COLOR, 2))
-    y = r.center().y()
     p.drawLine(QPointF(x0, y - 7), QPointF(x0, y + 7))
     p.drawLine(QPointF(x0, y - 7), QPointF(x0 + 4, y - 7))
     p.drawLine(QPointF(x0, y + 7), QPointF(x0 + 4, y + 7))

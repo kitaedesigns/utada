@@ -6173,8 +6173,7 @@ def test_a_click_on_the_library_title_opens_explorer_a_right_click_shows_its_fol
     assert s.path_menu() is None
 
 
-def test_i_and_o_cut_a_clip_beside_the_video_and_say_when_it_is_done(app, window, clips,
-                                                                         monkeypatch):
+def test_i_and_o_mark_parts_and_shift_o_saves_them_as_one_clip(app, window, clips, monkeypatch):
     from PySide6.QtTest import QTest
     from mosaicplayer import clips as C, tasks
     c = window.canvas
@@ -6186,33 +6185,55 @@ def test_i_and_o_cut_a_clip_beside_the_video_and_say_when_it_is_done(app, window
     c.hovered = t
     at = [1.0]
     monkeypatch.setattr(t, "progress", lambda: (at[0], 10.0))
-    QTest.keyClick(app.focusWidget() or window, Qt.Key_I)
+
+    def key(k, mods=Qt.NoModifier):
+        QTest.keyClick(app.focusWidget() or window, k, mods)
+
+    key(Qt.Key_I)
     assert t.clip_in == 1.0
     at[0] = 0.5
-    QTest.keyClick(app.focusWidget() or window, Qt.Key_O)  # before the In mark: nothing cut
-    assert t.clip_in == 1.0 and not window._clip_jobs
-    # A real cut, with the clip's job stood in for by one that finishes at once
+    key(Qt.Key_O)  # before the In mark: no part
+    assert t.clip_in == 1.0 and t.clip_parts == []
+    at[0] = 3.25
+    key(Qt.Key_O)
+    assert t.clip_parts == [(1.0, 3.25)] and t.clip_in is None
+    assert window.notices[0].action[0] == "Save clip"
+    key(Qt.Key_O)  # no In mark for a second part
+    assert t.clip_parts == [(1.0, 3.25)]
+    at[0] = 6.0
+    key(Qt.Key_I)
+    at[0] = 7.5
+    key(Qt.Key_O)
+    assert t.clip_parts == [(1.0, 3.25), (6.0, 7.5)]
+    assert not window._clip_jobs  # nothing cut until Shift+O
+    # Shift+O: the job (stood in for by one that finishes at once) gets both parts
     made = []
 
     class Job(C.ClipJob):
         def start(self):
-            made.append((self.source, self.start_s, self.end_s))
+            made.append((self.source, self.segments))
             open(self.out, "wb").close()
             self.finished.emit(self.out, "")
 
     monkeypatch.setattr(C, "ClipJob", Job)
     monkeypatch.setattr(C, "find_ffmpeg", lambda *a: "ffmpeg")
-    at[0] = 3.25
-    QTest.keyClick(app.focusWidget() or window, Qt.Key_O)
-    assert made == [(str(clips / "c0.mp4"), 1.0, 3.25)]
-    out = str(clips / "c0 clip 0m01s-0m03s.mp4")
+    key(Qt.Key_O, Qt.ShiftModifier)
+    assert made == [(str(clips / "c0.mp4"), [(1.0, 3.25), (6.0, 7.5)])]
+    out = str(clips / "c0 clip 2 parts 0m03s.mp4")
     assert os.path.isfile(out)
-    assert t.clip_in is None and not window._clip_jobs
+    assert t.clip_parts == [] and t.clip_in is None and not window._clip_jobs
     assert window.tasks[0].state == tasks.DONE and "c0 clip" in window.tasks[0].summary
     assert window.notices[0].text.startswith("Clip saved") and window.notices[0].action[0] == "Show"
-    # Without FFmpeg it says how to get it
-    monkeypatch.setattr(C, "find_ffmpeg", lambda *a: "")
-    QTest.keyClick(app.focusWidget() or window, Qt.Key_O)
-    assert "FFmpeg" in window.notices[0].text
     os.remove(out)
-
+    # Shift+I clears; without FFmpeg Shift+O says how to get it
+    key(Qt.Key_I)
+    at[0] = 9.0
+    key(Qt.Key_O)
+    key(Qt.Key_I, Qt.ShiftModifier)
+    assert t.clip_parts == [] and t.clip_in is None
+    key(Qt.Key_I)
+    at[0] = 9.5
+    key(Qt.Key_O)
+    monkeypatch.setattr(C, "find_ffmpeg", lambda *a: "")
+    key(Qt.Key_O, Qt.ShiftModifier)
+    assert "FFmpeg" in window.notices[0].text and t.clip_parts == [(9.0, 9.5)]

@@ -604,11 +604,13 @@ class MainWindow(QMainWindow):
                   self._current(lambda t: on().add_bookmark(t)), ["B"], icon="bookmark")
         self._act(m, "Delete the current video's bookmarks",
                   self._current(lambda t: on().remove_bookmark(t)))
-        self._act(m, "Clip: mark In here (then O at the end cuts a copy)",
+        self._act(m, "Clip: a part starts here (In)",
                   self._current(self.mark_clip_in), ["I"], icon="scissors")
-        self._act(m, "Clip: mark Out here and cut a copy beside the video",
+        self._act(m, "Clip: the part ends here (Out)",
                   self._current(self.mark_clip_out), ["O"])
-        self._act(m, "Clip: clear the In mark", self._current(self.clear_clip))
+        self._act(m, "Clip: save the parts as one video beside it (no re-encoding)",
+                  self._current(self.save_clip), ["Shift+O"])
+        self._act(m, "Clip: clear the parts", self._current(self.clear_clip), ["Shift+I"])
         self._act(m, "Next file in the current tile's folder",
                   lambda: self._step_file(1), ["PgDown", "N"])
         self._act(m, "Previous file in the current tile's folder",
@@ -918,41 +920,62 @@ class MainWindow(QMainWindow):
         return True
 
     def mark_clip_in(self, tile):
-        """I: the clip starts where the video is now."""
+        """I: a part of the clip starts where the video is now."""
         if not self._clip_ready(tile):
             return
         tile.clip_in = round(tile.progress()[0], 3)
-        self.toast(f"Clip from {_clock(tile.clip_in)}: press O where it should end", 3000)
+        self.toast(f"Part {len(tile.clip_parts) + 1} from {_clock(tile.clip_in)}: "
+                   "press O where it ends", 3000)
 
     def clear_clip(self, tile):
-        tile.clip_in = None
-        self.toast("Clip mark cleared", 1500)
+        """Shift+I: forget the parts and the In mark."""
+        tile.clip_in, tile.clip_parts = None, []
+        self.toast("Clip parts cleared", 1500)
 
     def mark_clip_out(self, tile):
-        """O: the clip ends here (from the In mark, or from the start without
-        one); a copy of just that part is cut beside the video, in the background."""
+        """O: the part ends here (from the In mark; the first part without one:
+        from the start). Parts add up; Shift+O saves them as one video."""
         if not self._clip_ready(tile):
+            return
+        if tile.clip_in is None and tile.clip_parts:
+            self.toast("Press I where the next part starts, then O where it ends", 3000)
             return
         start = tile.clip_in or 0.0
         end = round(tile.progress()[0], 3)
         if end - start < clips.MIN_CLIP_S:
             self.toast("The Out mark must come after the In mark (I)", 3000)
             return
+        tile.clip_parts = [*tile.clip_parts, (start, end)]
+        tile.clip_in = None
+        n = len(tile.clip_parts)
+        self.toast(f"Part {n} added ({_clock(start)}–{_clock(end)}; {_clock(clips.total(tile.clip_parts))} "
+                   "in all). I and O for another part, Shift+O to save the clip",
+                   NOTICE_MS, action=("Save clip", lambda: self.save_clip(tile)))
+
+    def save_clip(self, tile):
+        """Shift+O: the parts, one after another in the order marked, saved as
+        one video beside the original, without re-encoding (clips.ClipJob)."""
+        if not tile.clip_parts:
+            self.toast("No parts yet: I where a part starts, O where it ends", 3000)
+            return
         ffmpeg = clips.find_ffmpeg(self.cfg.losslesscut_path)
         if not ffmpeg:
             self.toast("Cutting a clip needs FFmpeg: install it (for example winget install "
-                       "Gyan.FFmpeg) or LosslessCut, then press O again", NOTICE_MS)
+                       "Gyan.FFmpeg) or LosslessCut, then press Shift+O again", NOTICE_MS)
             return
-        tile.clip_in = None
-        self.cut_clip(ffmpeg, tile.entry.path, start, end)
+        parts = tile.clip_parts
+        tile.clip_in, tile.clip_parts = None, []
+        self.cut_clip(ffmpeg, tile.entry.path, parts)
 
-    def cut_clip(self, ffmpeg: str, path: str, start: float, end: float):
-        job = clips.ClipJob(ffmpeg, path, start, end, self)
+    def cut_clip(self, ffmpeg: str, path: str, parts):
+        job = clips.ClipJob(ffmpeg, path, parts, self)
         self._clip_jobs.add(job)
         task = tasks.Task("Cutting", 1, name=os.path.basename(job.out), cancel=job.cancel)
         self.tasks.insert(0, task)
         self._show_task(task)
-        self.toast(f"Cutting {_clock(start)}–{_clock(end)} of {os.path.basename(path)}…", 2500)
+        what = (f"{_clock(parts[0][0])}–{_clock(parts[0][1])}" if len(parts) == 1
+                else f"{len(parts)} parts")
+        self.toast(f"Cutting {what} of {os.path.basename(path)}…", 2500)
 
         def progress(fraction):
             if task.state == tasks.RUNNING:
