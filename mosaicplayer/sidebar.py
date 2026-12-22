@@ -3989,7 +3989,7 @@ class Sidebar(QWidget):
             self._send_menu(menu, present, copy=True)
             menu.addAction("Rename…\tF2", lambda: self.rename_requested.emit(paths[0])).setEnabled(
                 len(paths) == 1 and not missing)
-            menu.addAction(theme.icon("scissors", theme.MUTED), "Open in LosslessCut",
+            menu.addAction(theme.icon("external", theme.MUTED), "Open in LosslessCut",
                            lambda: self.cut_requested.emit(paths[0])).setEnabled(
                 len(paths) == 1 and not missing)
             if len(missing) == 1:

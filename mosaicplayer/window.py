@@ -168,6 +168,8 @@ class MainWindow(QMainWindow):
         self.preview.hide()
         self.preview.add_requested.connect(self._add_from_preview)
         self.preview.cut_requested.connect(self.open_in_losslesscut)
+        self.preview.clip_requested.connect(
+            lambda: self.preview.canvas.tiles and self.save_clip(self.preview.canvas.tiles[0]))
         self.preview.delete_requested.connect(self.delete_files)
         self.preview.canvas.message.connect(self.toast)
         self.preview.canvas.info_requested.connect(self.show_tile_card)
@@ -801,7 +803,7 @@ class MainWindow(QMainWindow):
         self._make_current(("tile", tile))
         targets = list(c.selected) if tile in c.selected else [tile]
         paths = [t.entry.path for t in targets if "://" not in t.entry.path]
-        items = self._file_ring_items(paths)
+        items = self._clip_items([tile]) + self._file_ring_items(paths)
         items += self._turn_items(targets)
         items += [
             radial.Item("focus", "Show all" if c.solo is tile else "Focus", "focus",
@@ -821,7 +823,7 @@ class MainWindow(QMainWindow):
         items = [radial.Item("add", "Add to wall", "plus", enabled=bool(fresh),
                              run=lambda m: self._add_from_preview(fresh),
                              tip="" if fresh else "Already on the wall")]
-        items += self._file_ring_items(paths)
+        items += self._clip_items(list(tiles)) + self._file_ring_items(paths)
         items += self._turn_items(list(tiles))
         hub = radial.Item("more", "More", run=lambda m: full_menu())
         self.radial.popup(self.mapFromGlobal(where), items, hub)
@@ -840,6 +842,17 @@ class MainWindow(QMainWindow):
                                            for t in tiles],
                             tip="Shift: anticlockwise"),
                 radial.Item("flip", "Flip", "flip", stay=True, run=flip)]
+
+    def _clip_items(self, tiles) -> list[radial.Item]:
+        """Save clip, for a video with parts marked (I and O)."""
+        out = []
+        for tile in tiles[:1]:
+            n = len(tile.clip_parts)
+            if n:
+                out.append(radial.Item("clip", f"Save clip ({n} part{'s' * (n != 1)})", "scissors",
+                                       run=lambda m, tile=tile: self.save_clip(tile),
+                                       tip="One video beside this one, without re-encoding"))
+        return out
 
     def _file_ring_items(self, paths: list[str]) -> list[radial.Item]:
         """Ring items for files: the first destinations, Move to…, Tags, LosslessCut."""
@@ -860,7 +873,7 @@ class MainWindow(QMainWindow):
                                  run=lambda m: self._move_paths_menu(paths)))
         items.append(radial.Item("tags", "Tags", "tag",
                                  run=lambda m: self.tagging.edit_tags(paths)))
-        items.append(radial.Item("cut", "LosslessCut", "scissors",
+        items.append(radial.Item("cut", "LosslessCut", "external",
                                  run=lambda m: self.open_in_losslesscut(paths[0])))
         items.append(radial.Item("delete", "Delete", "trash", danger=True,
                                  run=lambda m: self.delete_files(paths)))
@@ -930,7 +943,13 @@ class MainWindow(QMainWindow):
     def clear_clip(self, tile):
         """Shift+I: forget the parts and the In mark."""
         tile.clip_in, tile.clip_parts = None, []
+        self._clip_changed(tile)
         self.toast("Clip parts cleared", 1500)
+
+    def _clip_changed(self, tile):
+        """The preview's Save clip button shows how many parts there are."""
+        if tile in self.preview.canvas.tiles:
+            self.preview.set_clip_parts(len(tile.clip_parts))
 
     def mark_clip_out(self, tile):
         """O: the part ends here (from the In mark; the first part without one:
@@ -947,6 +966,7 @@ class MainWindow(QMainWindow):
             return
         tile.clip_parts = [*tile.clip_parts, (start, end)]
         tile.clip_in = None
+        self._clip_changed(tile)
         n = len(tile.clip_parts)
         self.toast(f"Part {n} added ({_clock(start)}–{_clock(end)}; {_clock(clips.total(tile.clip_parts))} "
                    "in all). I and O for another part, Shift+O to save the clip",
@@ -965,6 +985,7 @@ class MainWindow(QMainWindow):
             return
         parts = tile.clip_parts
         tile.clip_in, tile.clip_parts = None, []
+        self._clip_changed(tile)
         self.cut_clip(ffmpeg, tile.entry.path, parts)
 
     def cut_clip(self, ffmpeg: str, path: str, parts):

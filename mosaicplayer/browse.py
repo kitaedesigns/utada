@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (QHBoxLayout, QLabel, QPushButton, QSizePolicy, QV
 
 from . import theme
 from .options import LOOP, STOP
-from .playlist import Entry
+from .playlist import VIDEO, Entry, media_kind
 
 PLAYBACK = "playback"
 BROWSE = "browse"
@@ -132,7 +132,8 @@ class PreviewPane(QWidget):
 
     add_requested = Signal(list)
     info_changed = Signal()  # the name or facts changed (the footer lays them out)
-    cut_requested = Signal(str)
+    cut_requested = Signal(str)  # open in LosslessCut
+    clip_requested = Signal()  # save the clip's parts (I/O) as one video
     delete_requested = Signal(list)
 
     def __init__(self, config, parent=None):
@@ -167,7 +168,14 @@ class PreviewPane(QWidget):
         self.loop_button.toggled.connect(self.set_loop)
         self.add_button = QPushButton(theme.icon("plus", theme.TEXT), "Add to wall")
         self.add_button.clicked.connect(lambda: self.path and self.add_requested.emit([self.path]))
-        self.cut_button = QPushButton(theme.icon("scissors", theme.TEXT), "LosslessCut")
+        # The clip marked with I and O (its parts), saved beside the video.
+        self.clip_button = QPushButton(theme.icon("scissors", theme.TEXT), "Save clip")
+        self.clip_button.setToolTip("Mark the parts to keep with I (start) and O (end), then "
+                                    "save them as one video beside this one (Shift+O). "
+                                    "Nothing is re-encoded.")
+        self.clip_button.clicked.connect(lambda: self.path and self.clip_requested.emit())
+        self.cut_button = QPushButton(theme.icon("external", theme.TEXT), "LosslessCut")
+        self.cut_button.setToolTip("Open this file in LosslessCut")
         self.cut_button.clicked.connect(lambda: self.path and self.cut_requested.emit(self.path))
         self.delete_button = QPushButton(theme.icon("trash", theme.DANGER), "Delete")
         self.delete_button.clicked.connect(
@@ -185,7 +193,7 @@ class PreviewPane(QWidget):
         # Loop is the footer's mode button in Browse; this one only keeps the state.
         self.loop_button.setParent(self)
         self.loop_button.hide()
-        self._buttons = (self.add_button, self.cut_button, self.delete_button)
+        self._buttons = (self.add_button, self.clip_button, self.cut_button, self.delete_button)
         self._labels = {b: b.text() for b in self._buttons}
         self._tips = {b: b.toolTip() for b in self._buttons}
         for b in self._buttons:
@@ -216,8 +224,17 @@ class PreviewPane(QWidget):
             b.setToolTip((f"{label}\n\n{tip}" if tip else label) if compact else tip)
 
     def _set_buttons(self):
-        for b in (self.add_button, self.cut_button, self.delete_button):
+        for b in self._buttons:
             b.setEnabled(bool(self.path))
+        self.clip_button.setVisible(media_kind(self.path) == VIDEO if self.path else True)
+
+    def set_clip_parts(self, count: int):
+        """How many parts the clip has so far (on the Save clip button)."""
+        label = f"Save clip ({count} part{'s' * (count != 1)})" if count else "Save clip"
+        if self._labels[self.clip_button] != label:
+            self._labels[self.clip_button] = label
+            self._fit_buttons(self.info_right.width())
+            self.info_changed.emit()
 
     def show_file(self, path: str, details: str = ""):
         """Play ``path`` here (replacing what was shown); "" clears the pane."""
@@ -227,6 +244,7 @@ class PreviewPane(QWidget):
             self.info_changed.emit()
             return
         self.path = path
+        self.set_clip_parts(0)  # (a new file: no parts marked)
         if not path:
             c.remove_tiles(list(c.tiles))
             self.name.setText("Pick a file to preview it here")

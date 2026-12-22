@@ -515,6 +515,18 @@ def draw_icon(p: QPainter, name: str, box: QRectF, color: QColor) -> None:
         p.drawEllipse(QPointF(4, 11.5), 2.2, 2.2)
         p.drawLine(QPointF(5.8, 5.8), QPointF(14, 12.5))
         p.drawLine(QPointF(5.8, 10.2), QPointF(14, 3.5))
+    elif name == "external":  # open in another program: a box with an arrow out
+        path.moveTo(7.0, 3.0)
+        path.lineTo(3.5, 3.0)
+        path.quadTo(2.5, 3.0, 2.5, 4.0)
+        path.lineTo(2.5, 12.5)
+        path.quadTo(2.5, 13.5, 3.5, 13.5)
+        path.lineTo(12.0, 13.5)
+        path.quadTo(13.0, 13.5, 13.0, 12.5)
+        path.lineTo(13.0, 9.0)
+        p.drawPath(path)
+        p.drawLine(QPointF(7.5, 8.5), QPointF(13.5, 2.5))
+        p.drawPolyline([QPointF(9.5, 2.5), QPointF(13.5, 2.5), QPointF(13.5, 6.5)])
     elif name == "x":
         p.drawLine(QPointF(4, 4), QPointF(12, 12))
         p.drawLine(QPointF(12, 4), QPointF(4, 12))

@@ -6353,3 +6353,40 @@ def test_the_library_comes_back_as_it_was_left(app, talks, monkeypatch):
     finally:
         close(win)
 
+
+def test_browse_save_clip_button_saves_the_parts_and_losslesscut_is_its_own(app, window, talks,
+                                                                             monkeypatch):
+    from mosaicplayer import browse
+    s, pv = window.sidebar, window.preview
+    s.add_root(str(talks))
+    s.show_location(str(talks))
+    assert _wait(app, lambda: len(s.model.rows) == 10)
+    window.set_app_mode(browse.BROWSE)
+    here = str(talks / "t1.mp4")
+    s.grid.setCurrentIndex(s.model.index(s.model.row_of_path(here), 0))
+    assert _wait(app, lambda: pv.path == here and pv.canvas.tiles)
+    tile = pv.canvas.tiles[0]
+    assert pv.clip_button.isEnabled() and pv.cut_button.isEnabled()
+    assert pv._labels[pv.clip_button] == "Save clip" and pv._labels[pv.cut_button] == "LosslessCut"
+    at = [0.5]
+    monkeypatch.setattr(tile, "progress", lambda: (at[0], 4.0))
+    window.mark_clip_in(tile)
+    at[0] = 1.5
+    window.mark_clip_out(tile)
+    assert pv._labels[pv.clip_button] == "Save clip (1 part)"
+    saved, opened = [], []
+    monkeypatch.setattr(window, "save_clip", lambda t: saved.append(t))
+    monkeypatch.setattr(window, "open_in_losslesscut", lambda p: opened.append(p))
+    window.preview.clip_requested.disconnect()
+    window.preview.clip_requested.connect(lambda: window.save_clip(pv.canvas.tiles[0]))
+    pv.clip_button.click()
+    assert saved == [tile] and opened == []
+    window.preview.cut_requested.disconnect()
+    window.preview.cut_requested.connect(window.open_in_losslesscut)
+    pv.cut_button.click()
+    assert opened == [here]
+    assert [i.label for i in window._clip_items([tile])] == ["Save clip (1 part)"]
+    window.clear_clip(tile)
+    assert pv._labels[pv.clip_button] == "Save clip" and window._clip_items([tile]) == []
+    window.set_app_mode(browse.PLAYBACK)
+
