@@ -6129,7 +6129,7 @@ def test_footer_shows_performance_at_the_left(app, window, talks):
     assert "stats" not in f.controls()
 
 
-def test_a_click_on_the_library_title_shows_the_folders_it_is_in(app, window, talks, monkeypatch):
+def test_a_click_on_the_library_title_opens_explorer_a_right_click_shows_its_folders(app, window, talks, monkeypatch):
     from PySide6.QtCore import QEvent
     from PySide6.QtGui import QMouseEvent
     from PySide6.QtWidgets import QApplication
@@ -6152,9 +6152,11 @@ def test_a_click_on_the_library_title_shows_the_folders_it_is_in(app, window, ta
     next(a for a in menu.actions() if a.text().strip() == "talks").trigger()
     assert _wait(app, lambda: os.path.normcase(s.location) == os.path.normcase(str(talks)))
     menu.deleteLater()
-    # A click on the title asks for it (a drag would move the pane instead)
-    shown = []
+    # A click on the title opens the folder in Explorer (a drag would move the
+    # pane instead); a right-click asks for the menu
+    shown, opened = [], []
     monkeypatch.setattr(s, "show_path_menu", lambda: shown.append(s.location))
+    monkeypatch.setattr(s, "open_in_explorer", lambda: opened.append(s.location))
     title = s.title
     point = QPointF(title.rect().center())
     for kind, buttons in ((QEvent.MouseButtonPress, Qt.LeftButton),
@@ -6162,6 +6164,8 @@ def test_a_click_on_the_library_title_shows_the_folders_it_is_in(app, window, ta
         QApplication.sendEvent(title, QMouseEvent(kind, point, title.mapToGlobal(point),
                                                   Qt.LeftButton, buttons, Qt.NoModifier))
     pump(app, 0.1)
+    assert opened == [s.location] and shown == []
+    s.title.customContextMenuRequested.emit(QPoint(4, 4))
     assert shown == [s.location]
     # Nothing to show for This PC
     s.show_location(THIS_PC)

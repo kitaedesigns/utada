@@ -1892,7 +1892,7 @@ class _Keys(QObject):
 class _PaneGrab(QObject):
     """Dragging a pane's "Library" title moves the pane (when there are two):
     let go near an edge of the library and it sits there. A click on it (no
-    drag) shows the folders it is in (``Sidebar.show_path_menu``)."""
+    drag) opens the folder in Explorer (``Sidebar.open_in_explorer``)."""
 
     def __init__(self, sidebar):
         super().__init__(sidebar)
@@ -1929,7 +1929,7 @@ class _PaneGrab(QObject):
             if self.dragging:
                 host.drop_pane(event.globalPosition().toPoint(), self.sidebar)
             elif obj.rect().contains(event.position().toPoint()):
-                QTimer.singleShot(0, self.sidebar.show_path_menu)  # once this click is over
+                QTimer.singleShot(0, self.sidebar.open_in_explorer)  # once this click is over
             self.start, self.dragging = None, False
             obj.setCursor(Qt.OpenHandCursor if split else Qt.PointingHandCursor)
             return True
@@ -2114,7 +2114,10 @@ class Sidebar(QWidget):
         head.addWidget(self.back_button)
         head.addWidget(self.up_button)
         self.title = _Elided("Library", objectName="title")
-        self.title.setCursor(Qt.PointingHandCursor)  # a click shows the folders it is in
+        self.title.setCursor(Qt.PointingHandCursor)  # a click opens it in Explorer
+        # A right-click: the folders it is in (path_menu).
+        self.title.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.title.customContextMenuRequested.connect(lambda _pos: self.show_path_menu())
         self._grab = _PaneGrab(self)
         self.title.installEventFilter(self._grab)
         head.addSpacing(4)
@@ -3023,7 +3026,9 @@ class Sidebar(QWidget):
             name = ("This PC" if loc == THIS_PC else "Library" if not loc
                     else os.path.basename(loc.rstrip("\\/")) or loc)
         self.title.setText(name)
-        self.title.setToolTip(loc if loc and loc != THIS_PC and ref is None else "")
+        folder = bool(loc) and loc != THIS_PC and ref is None
+        self.title.setToolTip(f"{os.path.normpath(loc)}\nClick: open in Explorer\n"
+                              "Right-click: the folders it is in" if folder else "")
         self.back_button.setEnabled(bool(self._back))
         self.up_button.setEnabled(bool(loc) and loc != THIS_PC)
 
@@ -3058,8 +3063,17 @@ class Sidebar(QWidget):
         menu.addAction("Copy path", lambda: QApplication.clipboard().setText(os.path.normpath(loc)))
         return menu
 
+    def open_in_explorer(self) -> bool:
+        """A click on the title: the folder shown, opened in Explorer (nothing
+        for This PC, a tag or a playlist). True if it was."""
+        loc = self.location
+        if not loc or loc == THIS_PC or _ref(loc) is not None or not os.path.isdir(loc):
+            return False
+        QDesktopServices.openUrl(QUrl.fromLocalFile(loc))
+        return True
+
     def show_path_menu(self):
-        """A click on the title: the folders this one is in, under the title."""
+        """A right-click on the title: the folders this one is in, under the title."""
         menu = self.path_menu()
         if menu is not None:
             menu.exec(self.title.mapToGlobal(self.title.rect().bottomLeft()))
@@ -3621,7 +3635,10 @@ class Sidebar(QWidget):
         for title in (self.title, self.pane.title if self.pane else None):
             if title is not None:
                 title.setCursor(Qt.OpenHandCursor if on else Qt.PointingHandCursor)
-                title.setToolTip("Drag to move the pane" if on else "")
+                if on:
+                    title.setToolTip("Drag to move the pane; click to open it in Explorer")
+        if not on:
+            self._sync_close_view()  # its own tooltip again
         if self.cfg.library_split != bool(on):
             self.cfg.library_split = bool(on)
             self._save.start()
