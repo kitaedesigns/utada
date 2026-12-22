@@ -5060,7 +5060,7 @@ def test_adding_videos_and_the_dice_are_undoable(app, window, talks, monkeypatch
     c.remove_tiles(list(c.tiles))
 
 
-def test_browse_wheel_over_the_black_steps_files(app, window, talks):
+def test_browse_wheel_only_scrubs_and_never_changes_the_file(app, window, talks):
     from mosaicplayer import browse
     s, pv = window.sidebar, window.preview
     window.resize(1400, 800)
@@ -5072,17 +5072,21 @@ def test_browse_wheel_over_the_black_steps_files(app, window, talks):
     assert _wait(app, lambda: pv.path == str(talks / "t1.mp4") and pv.canvas.tiles
                  and pv.canvas.tiles[0].frames_drawn)  # a tall video: black either side
     c = pv.canvas
-    vr = c.video_rect(c.tiles[0])
+    tile = c.tiles[0]
+    vr = c.video_rect(tile)
     black = QPointF(vr.left() / 2, c.height() / 3)
     assert not vr.contains(black)
-    _wheel(c, black, dy=-120)  # down: the next file
-    assert _wait(app, lambda: pv.path == str(talks / "t2.mp4"))
-    for _ in range(4):  # a fine wheel: four quarter notches make one step
-        _wheel(c, black, dy=30)
-    assert _wait(app, lambda: pv.path == str(talks / "t1.mp4"))
-    _wheel(c, c.video_rect(c.tiles[0]).center() - QPointF(0, 50), dy=120)  # on the picture: zoom
+    c.hide_bar()
+    seeks = []
+    tile.seek = seeks.append
+    _wheel(c, black, dy=-120)  # over the black: scrubs back
+    _wheel(c, vr.center() - QPointF(0, vr.height() / 3), dy=120)  # the top of the picture too
     pump(app, 0.3)
-    assert pv.path == str(talks / "t1.mp4")
+    assert seeks == [-5, 5] and not tile.zoomed
+    assert pv.path == str(talks / "t1.mp4")  # the same file
+    _wheel(c, vr.center(), dy=120, mods=Qt.ControlModifier)  # Ctrl+wheel still zooms
+    assert tile.zoomed and seeks == [-5, 5]
+    del tile.seek
     window.set_app_mode(browse.PLAYBACK)
 
 

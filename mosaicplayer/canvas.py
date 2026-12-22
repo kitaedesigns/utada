@@ -97,13 +97,12 @@ class Canvas(QOpenGLWidget):
         # Browse mode's preview: the controls stay up, at the bottom centre of the
         # preview (not of the picture), since only one video plays there.
         self.sticky_bars = False
-        # Browse mode's preview: the wheel over the black around the picture calls
-        # this with +1 (down: the next file) or -1 (up: the previous one).
-        self.wheel_outside = None
+        # Browse mode's preview: the plain wheel anywhere over it scrubs the video
+        # (never another file); Ctrl+wheel still zooms.
+        self.wheel_seeks = False
         # Browse's preview: a click on a GIF or image calls this with +1 (the
         # library's next file) instead of pausing.
         self.click_still = None
-        self._outside_wheel = 0  # the part of a notch not yet acted on
         self.never_crop = False  # Browse mode's preview: the whole picture, always
         self.name_tile: Tile | None = None  # the mouse is over this tile's top centre
         self.last_hovered: Tile | None = None  # stays when the mouse leaves the wall
@@ -1574,18 +1573,6 @@ class Canvas(QOpenGLWidget):
             self._sync_overlay_timer()
         self.update()
 
-    def _wheel_outside(self, dy: int):
-        """A whole notch over the black: the next or previous file (fine wheels and
-        touchpads send small parts of a notch; they add up)."""
-        if not dy:
-            return
-        if (dy > 0) != (self._outside_wheel > 0):
-            self._outside_wheel = 0  # turned the other way: start again
-        self._outside_wheel += dy
-        if abs(self._outside_wheel) >= 120:
-            self._outside_wheel = 0
-            self.wheel_outside(-1 if dy > 0 else 1)
-
     def _bar_idle_timeout(self):
         # Keep the controls while the mouse rests on them or drags a slider.
         pos = self.mapFromGlobal(QCursor.pos()).toPointF()
@@ -1984,15 +1971,14 @@ class Canvas(QOpenGLWidget):
         makes the tile bigger or smaller on the wall. A sideways swipe scrubs.
         Over the hover bars the wheel works the control under it (volume, seek).
         Shift+wheel seeks, and so does the plain wheel over the bottom third of a
-        video (the top two thirds zoom).
+        video (the top two thirds zoom). In Browse's preview (``wheel_seeks``)
+        the plain wheel seeks anywhere over it, the black around the picture too.
         """
         pos = event.position()
         tile = self._tile_under(pos)
-        if self.wheel_outside is not None and self._live_bars(pos) is None:
-            vr = self.video_rect(tile) if tile is not None else None
-            if vr is None or not vr.contains(pos):
-                self._wheel_outside(event.angleDelta().y())
-                return
+        if (tile is None and self.wheel_seeks and len(self.tiles) == 1
+                and self.tiles[0].entry.kind == VIDEO):
+            tile = self.tiles[0]  # the black around the preview's picture
         if tile is None:
             return
         mods = event.modifiers()
@@ -2005,6 +1991,10 @@ class Canvas(QOpenGLWidget):
                 return  # elsewhere on the bars the wheel does nothing
         elif mods & Qt.ShiftModifier:
             action = "seek"
+        elif (self.wheel_seeks and tile.entry.kind == VIDEO
+              and not mods & (Qt.AltModifier | Qt.ControlModifier)
+              and not (dx and abs(dx) > abs(dy))):
+            action = "seek"  # Browse: scrub only (a sideways swipe scrubs below)
         elif (not mods & (Qt.AltModifier | Qt.ControlModifier) and tile.entry.kind == VIDEO
               and not (dx and abs(dx) > abs(dy)) and self._in_bottom_third(tile, pos)):
             action = "seek"  # the bottom third of a video scrubs; the rest zooms

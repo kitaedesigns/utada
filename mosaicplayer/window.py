@@ -213,8 +213,8 @@ class MainWindow(QMainWindow):
         self.details_tab.clicked.connect(self.toggle_details)
         self.canvas.installEventFilter(self)
         self.preview.installEventFilter(self)  # the footer's centre follows it
-        # The wheel over the black around Browse's picture: the next/previous file.
-        self.preview.canvas.wheel_outside = self._step_file
+        # The wheel over Browse's preview scrubs the video (never another file).
+        self.preview.canvas.wheel_seeks = True
         self.preview.canvas.click_still = self._step_file  # click a GIF or image: next
         self.app_mode = browse.PLAYBACK
         self._browse_paused: list[Tile] = []  # wall tiles paused for Browse mode
