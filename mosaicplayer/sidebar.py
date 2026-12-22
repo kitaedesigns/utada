@@ -19,8 +19,9 @@ from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 
 import shiboken6
-from PySide6.QtCore import (QAbstractTableModel, QEvent, QFileSystemWatcher, QItemSelectionModel,
-                            QMimeData, QModelIndex, QObject, QPoint, QPointF, QRectF, QSize, Qt, QTimer, QUrl,
+from PySide6.QtCore import (QAbstractTableModel, QEvent, QFileSystemWatcher, QItemSelection,
+                            QItemSelectionModel, QMimeData, QModelIndex, QObject, QPoint, QPointF,
+                            QRect, QRectF, QSize, Qt, QTimer, QUrl,
                             Signal)
 from PySide6.QtGui import (QColor, QDrag, QIcon, QFont, QFontMetrics, QKeySequence, QPainter,
                            QPainterPath, QLinearGradient, QPen, QPixmap)
@@ -1264,12 +1265,157 @@ class _Elided(QLabel):
         p.end()
 
 
+BAND_EDGE = 28  # px from the top or bottom where a selection box scrolls the list
+
+
+def _runs(rows):
+    """Sorted rows as (first, last) runs of neighbours."""
+    out = []
+    for r in rows:
+        if out and r == out[-1][1] + 1:
+            out[-1][1] = r
+        else:
+            out.append([r, r])
+    return out
+
+
 class _FileDrag:
     """For the library's file views (grid and list): a small drag picture beside
-    the pointer, and the folder a drop would land in highlighted."""
+    the pointer, and the folder a drop would land in highlighted.
+
+    Drag select (as in Explorer): a drag that starts on empty space (after the
+    last file, or in the List view on a column right of Name) draws a selection
+    box and selects the files it touches, scrolling near the top or bottom. With
+    Ctrl or Shift held the files already selected stay selected. Dragging a
+    thumbnail or a name still drags the files."""
 
     def _init_drag(self):
         self.drop_target: tuple[int, str] | None = None  # (row, label)
+        self._band: dict | None = None  # the selection box being drawn
+        self._band_scroll = QTimer(self, interval=30)
+        self._band_scroll.timeout.connect(self._band_autoscroll)
+
+    # --- drag select ---
+
+    def _offset(self) -> QPoint:
+        return QPoint(self.horizontalOffset(), self.verticalOffset())
+
+    def starts_band(self, pos: QPoint) -> bool:
+        """Whether a drag from ``pos`` (viewport) draws a selection box."""
+        index = self.indexAt(pos)
+        return not index.isValid() or (isinstance(self, QTableView) and index.column() != 0)
+
+    def band_rect(self) -> QRect | None:
+        """The selection box in viewport coordinates, while one is drawn."""
+        b = self._band
+        if b is None or not b["on"]:
+            return None
+        return QRect(b["from"] - self._offset(), b["at"]).normalized()
+
+    def rows_in(self, rect: QRect) -> list[int]:
+        """The rows whose cells (grid) or lines (list) ``rect`` touches."""
+        model = self.model()
+        n = model.rowCount() if model is not None else 0
+        if not n or rect.isNull():
+            return []
+        if isinstance(self, QTableView):
+            h = max(1, self.verticalHeader().defaultSectionSize())
+            top = rect.top() + self.verticalOffset()
+            bottom = rect.bottom() + self.verticalOffset()
+            if bottom < 0:
+                return []
+            return list(range(max(0, top // h), min(n - 1, bottom // h) + 1))
+        first = self.visualRect(model.index(0, 0))
+        cols = 1
+        while cols < n and self.visualRect(model.index(cols, 0)).top() == first.top():
+            cols += 1
+        w = (self.visualRect(model.index(1, 0)).left() - first.left() if cols > 1
+             else self.gridSize().width() or first.width())
+        h = (self.visualRect(model.index(cols, 0)).top() - first.top() if n > cols
+             else self.gridSize().height() or first.height())
+        w, h = max(1, w), max(1, h)
+        c0 = (rect.left() - first.left()) // w
+        c1 = (rect.right() - first.left()) // w
+        r0 = (rect.top() - first.top()) // h
+        r1 = (rect.bottom() - first.top()) // h
+        if c1 < 0 or c0 >= cols or r1 < 0:
+            return []
+        c0, c1, r0 = max(0, c0), min(cols - 1, c1), max(0, r0)
+        r1 = min(r1, (n - 1) // cols)
+        return [r * cols + c for r in range(r0, r1 + 1) for c in range(c0, c1 + 1)
+                if r * cols + c < n]
+
+    def _band_select(self):
+        b = self._band
+        rows = self.rows_in(self.band_rect())
+        if rows != b["rows"]:
+            b["rows"] = rows
+            model = self.model()
+            last = model.columnCount() - 1
+            sel = QItemSelection(b["base"])
+            for first, end in _runs(rows):
+                sel.select(model.index(first, 0), model.index(end, last))
+            self.selectionModel().select(sel, QItemSelectionModel.ClearAndSelect)
+        self.viewport().update()
+
+    def _band_autoscroll(self):
+        b = self._band
+        if b is None or not b["on"]:
+            self._band_scroll.stop()
+            return
+        y, h = b["at"].y(), self.viewport().height()
+        over = y - (h - BAND_EDGE) if y > h - BAND_EDGE else y - BAND_EDGE if y < BAND_EDGE else 0
+        if over:
+            bar = self.verticalScrollBar()
+            step = max(-80, min(80, over // 2 or (1 if over > 0 else -1)))
+            before = bar.value()
+            bar.setValue(before + step)
+            if bar.value() != before:
+                self._band_select()
+
+    def mousePressEvent(self, event):
+        pos = event.position().toPoint()
+        band = event.button() == Qt.LeftButton and self.starts_band(pos)
+        self._band = None
+        super().mousePressEvent(event)
+        if band:
+            keep = event.modifiers() & (Qt.ControlModifier | Qt.ShiftModifier)
+            base = QItemSelection(self.selectionModel().selection()) if keep \
+                else QItemSelection()
+            self._band = {"from": pos + self._offset(), "at": pos, "base": base,
+                          "rows": None, "on": False}
+
+    def mouseMoveEvent(self, event):
+        b = self._band
+        if b is not None and not event.buttons() & Qt.LeftButton:
+            self._band = None  # (the release went elsewhere)
+            self._band_scroll.stop()
+            self.viewport().update()
+            b = None
+        if b is None:
+            super().mouseMoveEvent(event)
+            return
+        pos = event.position().toPoint()
+        b["at"] = pos
+        if not b["on"]:
+            if (pos + self._offset() - b["from"]).manhattanLength() \
+                    < QApplication.startDragDistance():
+                return
+            b["on"] = True
+            self.setState(QAbstractItemView.NoState)  # (no file drag from here)
+        self._band_select()
+        if not self._band_scroll.isActive():
+            self._band_scroll.start()
+
+    def mouseReleaseEvent(self, event):
+        b, self._band = self._band, None
+        self._band_scroll.stop()
+        if b is not None and b["on"]:
+            self.setState(QAbstractItemView.NoState)
+            self.viewport().update()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
 
     def startDrag(self, actions):
         model = self.model()
@@ -1353,6 +1499,16 @@ class _FileDrag:
 
     def paintEvent(self, event):
         super().paintEvent(event)
+        band = self.band_rect()
+        if band is not None:
+            p = QPainter(self.viewport())
+            accent = QColor(theme.ACCENT)
+            fill = QColor(accent)
+            fill.setAlpha(40)
+            p.setPen(QPen(accent, 1))
+            p.setBrush(fill)
+            p.drawRect(QRectF(band).adjusted(0.5, 0.5, -0.5, -0.5))
+            p.end()
         if self.drop_target is None:
             return
         row, label = self.drop_target

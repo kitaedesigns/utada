@@ -12,7 +12,7 @@ import sys
 import time
 
 import pytest
-from PySide6.QtCore import QPoint, QPointF, Qt
+from PySide6.QtCore import QPoint, QPointF, QRect, Qt
 
 from mosaicplayer import hoverbar, settings_file
 
@@ -3608,6 +3608,73 @@ def test_ctrl_k_goes_to_a_folder_by_its_name(app, window, talks, tmp_path):
     assert window.quick_open.isVisible() and app.focusWidget() is window.quick_open.field
     window.quick_open.close_overlay()
     window.set_app_mode(browse.PLAYBACK)
+
+
+def test_drag_select_in_the_library_grid_and_list(app, window, talks):
+    from PySide6.QtCore import QEvent, QPointF
+    from PySide6.QtGui import QMouseEvent
+    s = window.sidebar
+    window.resize(1200, 800)
+    window.show()
+    window.set_library_open(True)
+    s.add_root(str(talks))
+    s.show_location(str(talks))
+    assert _wait(app, lambda: len(s.model.rows) == 10)
+
+    def mouse(view, kind, pos, held=True, mods=Qt.NoModifier):
+        button = Qt.NoButton if kind == QEvent.MouseMove else Qt.LeftButton
+        buttons = Qt.LeftButton if held and kind != QEvent.MouseButtonRelease else Qt.NoButton
+        app.sendEvent(view.viewport(), QMouseEvent(kind, QPointF(pos), QPointF(
+            view.viewport().mapToGlobal(pos)), button, buttons, mods))
+
+    def drag(view, start, end, mods=Qt.NoModifier):
+        mouse(view, QEvent.MouseButtonPress, start, mods=mods)
+        mid = (start + end) / 2
+        mouse(view, QEvent.MouseMove, mid, mods=mods)
+        assert view.band_rect() is not None  # the box is drawn
+        mouse(view, QEvent.MouseMove, end, mods=mods)
+        mouse(view, QEvent.MouseButtonRelease, end, held=False, mods=mods)
+        pump(app, 0.1)
+        assert view.band_rect() is None
+
+    def chosen():
+        return sorted(os.path.basename(p) for p in s.selected_paths())
+
+    # List view: from the Size column (right of Name) of one row down to another
+    s.set_view("list")
+    pump(app, 0.2)
+    t = s.table
+    names = [s.model.item(r).name for r in range(10)]
+    col = next(c for c in range(1, s.model.columnCount()) if not t.isColumnHidden(c))
+    a = t.visualRect(s.model.index(1, col)).center()
+    b = t.visualRect(s.model.index(4, col)).center()
+    assert t.starts_band(a) and not t.starts_band(t.visualRect(s.model.index(1, 0)).center())
+    drag(t, a, b)
+    assert chosen() == sorted(names[1:5])
+    # Ctrl keeps what was selected
+    c = t.visualRect(s.model.index(7, col)).center()
+    d = t.visualRect(s.model.index(8, col)).center()
+    drag(t, c, d, Qt.ControlModifier)
+    assert chosen() == sorted(names[1:5] + names[7:9])
+    # Without Ctrl a new box starts a new selection
+    drag(t, d, c)
+    assert chosen() == sorted(names[7:9])
+
+    # Grid: from the empty space after the last cell, up and left over the last few
+    s.set_view("grid")
+    pump(app, 0.3)
+    g = s.grid
+    last = g.visualRect(s.model.index(9, 0))
+    empty = QPoint(last.right() + 4, last.bottom() + 4) \
+        if last.right() + 8 < g.viewport().width() else QPoint(4, last.bottom() + 8)
+    assert empty.y() < g.viewport().height(), "the grid should fit (window too small?)"
+    assert g.starts_band(empty) and not g.starts_band(last.center())
+    target = g.visualRect(s.model.index(8, 0)).center()
+    drag(g, empty, target)
+    touched = g.rows_in(QRect(target, empty).normalized())
+    assert touched and set(chosen()) == {s.model.item(r).name for r in touched}
+    assert names[9] in chosen() and names[8] in chosen()
+    s.set_view("list")
 
 
 def test_browse_mode_previews_the_chosen_file_and_pauses_the_wall(app, window, talks):

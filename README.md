@@ -168,6 +168,7 @@ in the middle of the ring) for all options.
 | Ctrl+K | go to a folder by typing its name: destinations, favorite folders, recent folders, folders shown lately, library folders, then every folder in them; Enter shows it in the library |
 | Ctrl+B, Ctrl+Shift+G, Ctrl+Shift+L | library on/off, thumbnails, details (drag column headings to reorder them) |
 | Double-click or Enter in the library | add the selected files to the wall |
+| Drag from empty space in the library | draw a selection box (in List view, also from a column right of Name); Ctrl or Shift keeps what was selected; dragging a thumbnail or name still drags the files |
 | Ctrl+O, Ctrl+Shift+O, Ctrl+L | open videos, folder, wall layout |
 | Ctrl+N, Ctrl+S, Ctrl+Shift+S | new, save wall layout, save as |
 | Ctrl+, , F1 | settings, help |
