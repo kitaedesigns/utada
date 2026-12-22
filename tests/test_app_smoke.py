@@ -3409,14 +3409,14 @@ def test_drag_a_tile_by_its_grip_to_swap(app, window, clips):
     assert first.paused == paused
 
 
-def test_ctrl_k_finds_files_tags_playlists_and_commands(app, window, talks):
+def test_ctrl_f_finds_files_tags_playlists_and_commands(app, window, talks):
     from PySide6.QtTest import QTest
     from mosaicplayer import quickopen
     s, c, q = window.sidebar, window.canvas, window.quick_open
     s.add_root(str(talks))
     window.tagging.add_tags([str(talks / "t3.mp4")], ["keynote"])
     window.library_db.create_playlist("Openers", "manual", None, [str(talks / "t1.mp4")])
-    _run(window, "Ctrl+K").trigger()
+    _run(window, "Ctrl+F").trigger()
     assert q.isVisible()
     assert _wait(app, lambda: len(window.file_index.paths) == 10)  # the background index
     QTest.keyClicks(q.field, "t3")
@@ -3502,7 +3502,7 @@ def test_ctrl_f_puts_the_cursor_in_the_search_box(app, window, talks):
     for start in (window.canvas, s._view()):
         start.setFocus()
         pump(app, 0.1)
-        for keys in ("Ctrl+F", "Ctrl+K"):
+        for keys in ("Ctrl+F",):
             QTest.keySequence(app.focusWidget() or window, keys)
             pump(app, 0.2)
             assert q.isVisible() and app.focusWidget() is q.field, (start, keys)
@@ -3559,6 +3559,55 @@ def test_a_search_result_opens_in_the_mode_shown(app, window, talks):
     window.set_app_mode(browse.PLAYBACK)
     for t in c.tiles:
         t.set_muted(True)
+
+
+def test_ctrl_k_goes_to_a_folder_by_its_name(app, window, talks, tmp_path):
+    from PySide6.QtTest import QTest
+    from mosaicplayer import browse, destinations as D
+    g, s = window.go_to_folder, window.sidebar
+    window.show()
+    sub = talks / "Best of"
+    sub.mkdir()
+    (sub / "b.mp4").write_bytes((talks / "t0.mp4").read_bytes())
+    keep, fav = tmp_path / "Keep", tmp_path / "Starred"
+    keep.mkdir()
+    fav.mkdir()
+    s.add_root(str(talks))
+    window.cfg.library_pinned = [str(fav)]
+    window.destinations = [D.Destination("Keepers", str(keep), "#30d158")]
+    window.recent_moves = []
+    s.show_location(str(talks))
+    s._view().setFocus()
+    pump(app, 0.1)
+    QTest.keySequence(app.focusWidget() or window, "Ctrl+K")
+    pump(app, 0.2)
+    assert g.isVisible() and not window.quick_open.isVisible()
+    assert app.focusWidget() is g.field and g.field.text() == ""
+    # Before typing: destinations, favorites, the folders shown lately, the library
+    assert _wait(app, lambda: any(e.title == "Best of" for e in g.results()))  # the index
+    hints = [(e.title, e.hint) for e in g.results()]
+    assert hints[:3] == [("Keepers", "Destination"), ("Starred", "Favorite"),
+                         ("talks", "Visited")], hints
+    assert all(e.kind == "folder" for e in g.results())
+    assert len({e.payload.casefold() for e in g.results()}) == len(g.results())  # each once
+    QTest.keyClicks(g.field, "best")
+    assert _wait(app, lambda: g.results() and g.results()[0].title == "Best of")
+    QTest.keyClick(g.field, Qt.Key_Return)
+    assert not g.isVisible()
+    assert _wait(app, lambda: s.active.location == str(sub))
+    assert app.focusWidget() is s.active._view()
+    # In Browse too, and Ctrl+F still opens the full search
+    window.set_app_mode(browse.BROWSE)
+    pump(app, 0.3)
+    window.show_go_to_folder("keepers")
+    assert _wait(app, lambda: g.results() and g.results()[0].title == "Keepers")
+    QTest.keyClick(g.field, Qt.Key_Return)
+    assert _wait(app, lambda: s.active.location == str(keep))
+    QTest.keySequence(app.focusWidget() or window, "Ctrl+F")
+    pump(app, 0.2)
+    assert window.quick_open.isVisible() and app.focusWidget() is window.quick_open.field
+    window.quick_open.close_overlay()
+    window.set_app_mode(browse.PLAYBACK)
 
 
 def test_browse_mode_previews_the_chosen_file_and_pauses_the_wall(app, window, talks):

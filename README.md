@@ -67,8 +67,10 @@ as you watch.
   `2025`, `best-of`), browse by tag, filter by tags, and keep playlists: one
   file can be in many. Smart playlists follow a tag rule such as
   `keynote AND 2025`. Tags and playlists follow files you move with the app.
-- **Ctrl+K finds anything:** files by name (in any word order, typo-tolerant,
+- **Ctrl+F finds anything:** files by name (in any word order, typo-tolerant,
   accents ignored), tags (`#keynote`), playlists, folders and every command.
+- **Ctrl+K goes to a folder:** type part of its name; the Move to destinations,
+  favorite folders and recent folders come first.
 - **A library that's easy on the eyes:** dark throughout, folder icons, and
   favorite folders (click the star).
 - **Wall layouts** that remember positions, sizes and the layout. Opens
@@ -162,7 +164,8 @@ in the middle of the ring) for all options.
 | Shift+Del | send the file to the Recycle Bin (only if turned on in Settings; always asks) |
 | Alt+1–5, B, R, C, [ ] | layout, tile sizes, reshuffle, crop, gap |
 | F11 or F, F10, Ctrl+T, F3 or H | full screen, maximize, always on top, diagnostics |
-| Ctrl+K or Ctrl+F | search files, tags (#tag), playlists, folders, commands; Enter adds a file, Ctrl+Enter shows it in the library |
+| Ctrl+F | search files, tags (#tag), playlists, folders, commands; Enter adds a file, Ctrl+Enter shows it in the library |
+| Ctrl+K | go to a folder by typing its name: destinations, favorite folders, recent folders, folders shown lately, library folders, then every folder in them; Enter shows it in the library |
 | Ctrl+B, Ctrl+Shift+G, Ctrl+Shift+L | library on/off, thumbnails, details (drag column headings to reorder them) |
 | Double-click or Enter in the library | add the selected files to the wall |
 | Ctrl+O, Ctrl+Shift+O, Ctrl+L | open videos, folder, wall layout |

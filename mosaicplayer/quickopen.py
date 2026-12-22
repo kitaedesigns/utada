@@ -1,4 +1,5 @@
-"""Ctrl+K: one search box for files, tags, playlists, folders and commands.
+"""Ctrl+F: one search box for files, tags, playlists, folders and commands.
+(Ctrl+K uses the same overlay to go to a folder: see ``folder_entries``.)
 
 A dimmed overlay inside the main window (no separate window, so nothing steals
 focus from another desktop) with a search field and a ranked list.
@@ -76,6 +77,7 @@ class Entry:
     hint: str = ""  # shown at the right (a command's shortcut)
     folder: str = ""  # a file's folder name
     key: str = ""  # a file's thumbnail cache key (thumbs.file_key), if known
+    boost: int = 0  # added to a match's score (Go to folder: destinations first)
     _title: str = ""  # folded, filled by prepare()
     _words: tuple = ()
     _tags: tuple = ()
@@ -174,6 +176,7 @@ def rank(entries: list[Entry], query: str, limit: int = MAX_RESULTS) -> list[Ent
     for e in entries:
         s = score(e, words, tags)
         if s:
+            s += e.boost
             found.append((-s, len(e.title), e.title.casefold(), id(e), e))
     found.sort(key=lambda x: x[:4])
     return [x[-1] for x in found[:limit]]
@@ -218,7 +221,7 @@ def distinct_roots(roots: list[str]) -> list[str]:
 
 class FileIndex(QObject):
     """Media files in the library folders, listed on a background thread and
-    kept between searches (each Ctrl+K refreshes it)."""
+    kept between searches (each Ctrl+F or Ctrl+K refreshes it)."""
 
     updated = Signal()
 
@@ -227,7 +230,7 @@ class FileIndex(QObject):
         self.paths: list[str] = []
         self.folders: list[str] = []
         # (normcased path, Entry) per file, made on the scanning thread: building
-        # them costs ~30 µs each, too much to redo on every Ctrl+K.
+        # them costs ~30 µs each, too much to redo on every search.
         self.entries: list[tuple[str, Entry]] = []
         self._running = False
         self._lock = threading.Lock()
@@ -375,14 +378,43 @@ class _Delegate(QStyledItemDelegate):
         p.restore()
 
 
+GO_TO_HINTS = "↵ open in the library    Esc close"
+
+
+def folder_entries(groups) -> list[Entry]:
+    """Go to folder (Ctrl+K): ``groups`` is (hint, icon, folders) in the order
+    they are listed before anything is typed (destinations, favorites, recent,
+    ...); each folder once, in its first group. A folder is found by its name or
+    its parent folder's name; earlier groups win among equal matches."""
+    out, seen = [], set()
+    n = len(groups)
+    for i, (hint, icon, folders) in enumerate(groups):
+        for item in folders:
+            folder, title = item if isinstance(item, tuple) else (item, "")
+            if not folder:
+                continue
+            key = path_key(folder)
+            if key in seen:
+                continue
+            seen.add(key)
+            name = os.path.basename(folder.rstrip("\\/")) or folder
+            parent = os.path.basename(os.path.dirname(folder.rstrip("\\/")))
+            out.append(Entry(FOLDER, title or name, folder, folder, icon=icon, hint=hint,
+                             folder=parent, boost=4 * (n - i)).prepare())
+    return out
+
+
 class QuickOpen(QWidget):
-    """The Ctrl+K overlay. ``sources()`` returns the entries to search (the window
+    """The Ctrl+F overlay (and Ctrl+K's, with folder entries only).
+    ``sources()`` returns the entries to search (the window
     builds them: files from the index plus tags, playlists, folders, commands);
     ``activated(entry, alt)`` is emitted on Enter (alt: Ctrl+Enter)."""
 
     activated = Signal(object, bool)
 
-    def __init__(self, sources, parent: QWidget, service=None):
+    def __init__(self, sources, parent: QWidget, service=None,
+                 placeholder="Search files, tags, playlists, folders, commands…",
+                 hints="↵ open    Ctrl+↵ show in library    #tag to filter    Esc close"):
         super().__init__(parent)
         self.sources = sources
         self.entries: list[Entry] = []
@@ -409,7 +441,7 @@ class QuickOpen(QWidget):
         column = QVBoxLayout(self.panel)
         column.setContentsMargins(8, 4, 8, 8)
         column.setSpacing(4)
-        self.field = QLineEdit(placeholderText="Search files, tags, playlists, folders, commands…")
+        self.field = QLineEdit(placeholderText=placeholder)
         self.field.addAction(theme.icon("search", theme.FAINT), QLineEdit.LeadingPosition)
         # Search a moment after typing stops (a 50,000-file library takes ~0.1 s).
         self._typing = QTimer(self, singleShot=True, interval=60)
@@ -427,7 +459,7 @@ class QuickOpen(QWidget):
         self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         column.addWidget(self.list, 1)
         parent.installEventFilter(self)  # follow the window's size
-        self.hints = QLabel("↵ open    Ctrl+↵ show in library    #tag to filter    Esc close")
+        self.hints = QLabel(hints)
         column.addWidget(self.hints)
         self.hide()
 

@@ -45,7 +45,8 @@ HELP = f"""<h3>{APP_NAME} keys</h3><table cellspacing=4>
 <tr><td><b>M</b></td><td>mute / unmute current tile</td><td><b>Drag</b> a video</td><td>scrub (left = forward)</td></tr>
 <tr><td><b>↑ ↓</b></td><td>volume of current tile</td><td><b>Shift+Space</b>, <b>Shift+M</b></td><td>pause, mute all</td></tr>
 <tr><td><b>Ctrl+↑ ↓</b></td><td>master volume</td><td><b>Ctrl+M</b></td><td>master mute</td></tr>
-<tr><td><b>Ctrl+Shift+M</b></td><td>hear only the current tile</td><td><b>Ctrl+K</b>, <b>Ctrl+F</b></td><td>search files, #tags, playlists, folders, commands</td></tr>
+<tr><td><b>Ctrl+Shift+M</b></td><td>hear only the current tile</td><td><b>Ctrl+F</b></td><td>search files, #tags, playlists, folders, commands</td></tr>
+<tr><td><b>Ctrl+K</b></td><td>go to a folder by typing its name (destinations, favorites, recent folders)</td><td></td><td></td></tr>
 <tr><td><b>Right-click</b>, <b>Shift+right-click</b></td><td>the ring (move, tags, rotate, flip, LosslessCut), the full menu</td><td><b>Ctrl+Shift+E</b></td><td>Mosaic Wall or Browse mode</td></tr>
 <tr><td><b>Ctrl+B</b>, <b>Ctrl+I</b></td><td>library, details panel</td><td><b>Ctrl+E</b></td><td>show the current file in Explorer</td></tr>
 <tr><td><b>PgDn</b>, <b>N</b></td><td>next file in the folder</td><td><b>PgUp</b>, <b>P</b></td><td>previous file in the folder</td></tr>
@@ -292,11 +293,17 @@ class MainWindow(QMainWindow):
         if self.cfg.smooth_motion:
             self._smooth_on(quiet=True)
         self.footer.play_clicked.connect(self.toggle_play_all)
-        # Ctrl+K: search files, tags, playlists, folders and commands.
+        # Ctrl+F: search files, tags, playlists, folders and commands.
         self.file_index = quickopen.FileIndex(self)
         self.quick_open = quickopen.QuickOpen(self._quick_entries, self,
                                               service=self.sidebar.service)
         self.quick_open.activated.connect(self._quick_activated)
+        # Ctrl+K: go to a folder (destinations, favorites, recent folders...).
+        self.go_to_folder = quickopen.QuickOpen(
+            self._go_to_entries, self,
+            placeholder="Go to folder: destinations, favorites, recent folders…",
+            hints=quickopen.GO_TO_HINTS)
+        self.go_to_folder.activated.connect(lambda entry, _alt: self._go_to(entry.payload))
         # Right-click: a ring of the main actions (moving, tags, turning the picture).
         self.radial = radial.RadialMenu(self)
         self.sidebar.ring_handler = self.file_ring
@@ -311,6 +318,7 @@ class MainWindow(QMainWindow):
         self.sidebar.wall_action.connect(self.wall_action)
         self._sync_walls()
         self.file_index.updated.connect(self.quick_open.refresh_entries)
+        self.file_index.updated.connect(self.go_to_folder.refresh_entries)
         # The footer's play/pause shows whether anything plays; tiles pause and
         # play from many places (keys, bars, ends of clips), so it looks often.
         self._play_state = QTimer(self, interval=250)
@@ -403,7 +411,7 @@ class MainWindow(QMainWindow):
     def _act(self, menu: QMenu | None, text, slot, shortcuts=(), checkable=False, checked=False,
              icon: str | None = None):
         act = QAction(text, self)
-        if icon:  # a line icon in the menu and in Ctrl+K
+        if icon:  # a line icon in the menu and in Ctrl+F
             act.setIcon(theme.icon(icon, theme.MUTED))
             act.setProperty("icon_name", icon)
         if shortcuts:
@@ -496,8 +504,9 @@ class MainWindow(QMainWindow):
         m.aboutToShow.connect(self._update_undo_actions)
         m.addSeparator()
         # (A lambda: triggered() passes "checked", which would become the search text.)
-        self._act(m, "Search…", lambda: self.show_quick_open(), ["Ctrl+K", "Ctrl+F"],
-                  icon="search")
+        self._act(m, "Search…", lambda: self.show_quick_open(), ["Ctrl+F"], icon="search")
+        self._act(m, "Go to folder…", lambda: self.show_go_to_folder(), ["Ctrl+K"],
+                  icon="folder")
         m.addSeparator()
         self._act(m, "Remove tile (or the selected tiles)", self.remove_targets,
                   ["Del", "Backspace"])
@@ -3296,18 +3305,59 @@ class MainWindow(QMainWindow):
 
     # --- misc ---------------------------------------------------------------
 
-    # --- Ctrl+K ---------------------------------------------------------------
+    # --- Ctrl+F (search) and Ctrl+K (go to folder) ------------------------------
+
+    def _refresh_file_index(self):
+        roots = list(dict.fromkeys(self.cfg.library_roots + self.cfg.library_pinned
+                                   + [d.path for d in self.destinations]))
+        self.file_index.refresh(roots)  # in the background; results update when it's done
 
     def show_quick_open(self, text: str = ""):
         if not isinstance(text, str):
             text = ""  # (a signal's argument, not text)
-        roots = list(dict.fromkeys(self.cfg.library_roots + self.cfg.library_pinned
-                                   + [d.path for d in self.destinations]))
-        self.file_index.refresh(roots)  # in the background; results update when it's done
+        self.go_to_folder.hide()
+        self._refresh_file_index()
         self.quick_open.open(text)
 
+    def show_go_to_folder(self, text: str = ""):
+        if not isinstance(text, str):
+            text = ""
+        self.quick_open.hide()
+        self._refresh_file_index()
+        self.go_to_folder.open(text)
+
+    def _go_to_entries(self) -> list:
+        """What Ctrl+K lists, in this order before anything is typed: the Move to
+        destinations, the favorite folders, the folders files were last moved to,
+        the folders the library showed lately, the library folders, then every
+        folder in them."""
+        visited = []
+        for pane in (self.sidebar.active, self.sidebar, self.sidebar.pane):
+            if pane is not None and shiboken6.isValid(pane):
+                visited += [p for p in reversed(pane._back + [pane.location or ""])
+                            if p and not p.startswith("::")]
+        return quickopen.folder_entries([
+            ("Destination", "move", [(d.path, d.label) for d in self.destinations]),
+            ("Favorite", "star", self.cfg.library_pinned),
+            ("Recent", "folder", destinations.recent_folders(self.recent_moves, limit=10)),
+            ("Visited", "folder", visited[:10]),
+            ("Library", "folder", self.cfg.library_roots),
+            ("Folder", "folder", self.file_index.folders),
+        ])
+
+    def _go_to(self, folder: str):
+        """Show ``folder`` in the library (in the pane in use) and give its list
+        the keys."""
+        self.set_library_open(True)
+        s = self.sidebar
+        pane = s.active if s.active is not None and shiboken6.isValid(s.active) else s
+        if not pane.isVisible():
+            pane = s
+        pane.show_location(folder)
+        pane._view().setFocus()
+
     def _quick_entries(self) -> list:
-        """What Ctrl+K searches, in the order shown before anything is typed."""
+        """What Ctrl+F searches, in the order shown before anything is typed."""
         Q = quickopen
         db = self.library_db
         tagged = db.all_tagged()

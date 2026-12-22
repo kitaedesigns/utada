@@ -45,7 +45,8 @@ HOTKEYS = (
     ("Space", "Play / pause the tile"),
     ("Ctrl+B / Ctrl+I", "Library / details panel"),
     ("Ctrl+Shift+E", "Browse mode"),
-    ("Ctrl+K", "Search"),
+    ("Ctrl+F", "Search"),
+    ("Ctrl+K", "Go to folder"),
     ("F11", "Full screen"),
 )
 

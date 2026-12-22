@@ -126,3 +126,27 @@ def test_each_file_is_indexed_once_when_folders_overlap(tmp_path):
     assert sorted(os.path.basename(p) for p in index.paths) == ["a.mp4", "b.mp4"]
     assert len(index.entries) == 2 and len(set(k for k, _ in index.entries)) == 2
     assert len(index.folders) == 2
+
+
+def test_go_to_folder_lists_each_folder_once_destinations_first(tmp_path):
+    import os
+    from mosaicplayer.quickopen import FOLDER, folder_entries, rank
+    talks = str(tmp_path / "Talks")
+    best = os.path.join(talks, "Best Talks")
+    keep = str(tmp_path / "Keep")
+    entries = folder_entries([
+        ("Destination", "move", [(keep, "Keepers"), ("", "no path")]),
+        ("Favorite", "star", [best, keep.upper() + os.sep]),  # Keep again, spelled otherwise
+        ("Recent", "folder", [talks]),
+        ("Folder", "folder", [best, talks, os.path.join(talks, "best of")]),
+    ])
+    assert [(e.title, e.hint) for e in entries] == [
+        ("Keepers", "Destination"), ("Best Talks", "Favorite"), ("Talks", "Recent"),
+        ("best of", "Folder")]
+    assert all(e.kind == FOLDER and e.payload == e.subtitle for e in entries)
+    # Equal matches: the earlier group first ("best" is a whole word in both)
+    assert [e.title for e in rank(entries, "best")] == ["Best Talks", "best of"]
+    assert [e.title for e in rank(entries, "keep")] == ["Keepers"]  # by its label
+    assert rank(entries, "talks best")[0].title == "Best Talks"
+    # A folder is found by its parent's name as well
+    assert "best of" in [e.title for e in rank(entries, "talks")]
