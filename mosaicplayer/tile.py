@@ -192,6 +192,9 @@ class Tile(QObject):
         # the order marked, and the In mark of the next one (None: none).
         self.clip_in: float | None = None
         self.clip_parts: list[tuple[float, float]] = []
+        # While a clip is being marked the video stops at its end (no loop, no
+        # next file), so the end can be marked with O.
+        self._clip_hold = False
         self.master = master  # audio.MasterAudio (plan 2.5); None: no master
         self.policy = policy
         self.end_action = end_action
@@ -404,7 +407,7 @@ class Tile(QObject):
 
     def _on_eof(self, _name, value):
         self._at_end = bool(value)
-        if value and self.end_action != LOOP:
+        if value and self.end_action != LOOP and not self._clip_hold:
             self.reached_end.emit()
 
     @_while_open
@@ -701,6 +704,7 @@ class Tile(QObject):
         known = self.store is not None and "://" not in self.entry.path
         if new_file:
             self.clip_in, self.clip_parts = None, []
+            self._clip_hold = False
         flip, self.bookmarks = self.store.media_info(self.entry.path) if known else (None, [])
         if flip is not None:
             self.entry.flip = flip
@@ -723,8 +727,19 @@ class Tile(QObject):
     @_while_open
     def _loop_value(self, action: str) -> str:
         # GIFs keep looping in Next mode: they advance after a display time
-        # (plan 2.13), not after one cycle.
+        # (plan 2.13), not after one cycle. Marking a clip: stop at the end.
+        if self._clip_hold:
+            return "no"
         return "inf" if action == LOOP or (action == NEXT and self.entry.kind == GIF) else "no"
+
+    def set_clip_hold(self, on: bool):
+        """Marking a clip (I pressed, or parts marked): the video stops at its
+        end instead of looping or going on to the next file; off: as before."""
+        on = bool(on)
+        if on != self._clip_hold:
+            self._clip_hold = on
+            if not self.closed:
+                self.player.loop_file = self._loop_value(self.end_action)
 
     def set_end_action(self, action: str, own=True):
         """``own``: the tile's own choice (kept in the session), not the global one."""

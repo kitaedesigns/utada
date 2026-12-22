@@ -937,6 +937,7 @@ class MainWindow(QMainWindow):
         if not self._clip_ready(tile):
             return
         tile.clip_in = round(tile.progress()[0], 3)
+        self._clip_changed(tile)
         self.toast(f"Part {len(tile.clip_parts) + 1} from {_clock(tile.clip_in)}: "
                    "press O where it ends", 3000)
 
@@ -947,7 +948,9 @@ class MainWindow(QMainWindow):
         self.toast("Clip parts cleared", 1500)
 
     def _clip_changed(self, tile):
-        """The preview's Save clip button shows how many parts there are."""
+        """While a clip is marked the video stops at its end (no loop, no next
+        file); the preview's Save clip button shows how many parts there are."""
+        tile.set_clip_hold(tile.clip_in is not None or bool(tile.clip_parts))
         if tile in self.preview.canvas.tiles:
             self.preview.set_clip_parts(len(tile.clip_parts))
 

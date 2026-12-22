@@ -6390,3 +6390,24 @@ def test_browse_save_clip_button_saves_the_parts_and_losslesscut_is_its_own(app,
     assert pv._labels[pv.clip_button] == "Save clip" and window._clip_items([tile]) == []
     window.set_app_mode(browse.PLAYBACK)
 
+
+def test_marking_a_clip_stops_the_video_at_its_end_instead_of_looping(app, window, clips):
+    from mosaicplayer.options import LOOP, NEXT
+    c = window.canvas
+    window.load([str(clips / "c0.mp4")])
+    assert _wait(app, lambda: len(c.tiles) == 1)
+    t = c.tiles[0]
+    t.set_end_action(LOOP)
+    assert t.player.loop_file == "inf"
+    window.mark_clip_in(t)
+    assert t.player.loop_file in (False, "no")  # held at the end while marking
+    ends = []
+    t.reached_end.connect(lambda: ends.append(1))
+    t.set_end_action(NEXT)
+    t._on_eof("eof-reached", True)
+    assert ends == []  # no next file either
+    t.set_end_action(LOOP)
+    assert t.player.loop_file in (False, "no")
+    window.clear_clip(t)
+    assert t.player.loop_file == "inf"  # back to looping once the clip is done
+
