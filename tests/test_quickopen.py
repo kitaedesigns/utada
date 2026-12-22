@@ -150,3 +150,41 @@ def test_go_to_folder_lists_each_folder_once_destinations_first(tmp_path):
     assert rank(entries, "talks best")[0].title == "Best Talks"
     # A folder is found by its parent's name as well
     assert "best of" in [e.title for e in rank(entries, "talks")]
+
+
+def test_search_asks_for_every_results_thumbnail_top_first_and_drops_the_last_ones():
+    from PySide6.QtCore import QObject, Signal
+    from PySide6.QtWidgets import QApplication, QWidget
+    from mosaicplayer.quickopen import QuickOpen
+    app = QApplication.instance() or QApplication([])
+    assert app is not None
+
+    class Service(QObject):
+        thumb_ready = Signal(str, object)
+
+        def __init__(self):
+            super().__init__()
+            self.asked, self.dropped = [], set()
+
+        def request_thumb(self, key, path, kind, urgent=True):
+            self.asked.append(key)
+
+        def drop(self, keys):
+            self.dropped |= set(keys)
+
+    files = [file_entry(rf"D:\talks\{name}.mp4", (), key=name)
+             for name in ("alpha one", "alpha two", "beta")]
+    service = Service()
+    window = QWidget()
+    overlay = QuickOpen(lambda: list(files), window, service=service)
+    overlay.open("alpha")
+    assert service.asked == ["alpha two", "alpha one"]  # the top result asked last: made first
+    service.asked.clear()
+    overlay._search("beta")
+    assert service.asked == ["beta"]
+    assert service.dropped == {"alpha one", "alpha two"}  # the last search's, unfinished
+    service.thumb_ready.emit("beta", None)
+    overlay.close_overlay()
+    assert service.dropped == {"alpha one", "alpha two"}  # nothing left to drop
+    window.deleteLater()
+

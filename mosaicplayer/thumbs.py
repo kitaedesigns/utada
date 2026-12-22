@@ -6,6 +6,8 @@
   has a size cap (default 1 GB); the least recently used thumbnails go first.
 * ``ThumbService`` makes thumbnails and reads details on background threads,
   newest request first (the items on screen), and reports back with signals.
+  Thumbnails already on disk are read by a thread of their own, so they show
+  at once even while the makers are busy with new videos.
 
 Thumbnails: video = a frame near 10 % (the first frame if that fails), GIF =
 the first frame, image = a downscaled copy. Images Qt can read are scaled by
@@ -399,11 +401,13 @@ class ThumbService(QObject):
         self._info_jobs: dict[str, str] = {}
         self._busy: set[str] = set()
         self._strip_job: tuple | None = None  # (key, path): only the hovered file
+        self._checked: set[str] = set()  # queued keys the hit reader found not on disk
         self._stop = False
         self.made = 0  # thumbnails generated (not read from the cache), for tests
         self.probed = 0
         self._threads = [threading.Thread(target=self._thumb_loop, name=f"thumbs-{i}", daemon=True)
                          for i in range(workers)]
+        self._threads.append(threading.Thread(target=self._hit_loop, name="thumb-hits", daemon=True))
         self._threads.append(threading.Thread(target=self._info_loop, name="probe", daemon=True))
         self._threads.append(threading.Thread(target=self._strip_loop, name="strip", daemon=True))
         for t in self._threads:
@@ -447,11 +451,19 @@ class ThumbService(QObject):
             self._strip_job = (key, path)
             self._lock.notify_all()
 
+    def drop(self, keys):
+        """Forget these queued thumbnails (a search's results, replaced by the
+        next one's); any being made finish."""
+        with self._lock:
+            for key in keys:
+                self._thumb_jobs.pop(key, None)
+
     def cancel_all(self):
         """Forget queued work (the folder changed); jobs already running finish."""
         with self._lock:
             self._thumb_jobs.clear()
             self._info_jobs.clear()
+            self._checked.clear()
 
     def pending(self) -> int:
         with self._lock:
@@ -485,6 +497,42 @@ class ThumbService(QObject):
     def _done(self, key):
         with self._lock:
             self._busy.discard(key)
+            self._checked.discard(key)  # made now: the hit reader may serve it next time
+
+    def _next_unchecked(self):
+        """The newest queued thumbnail not yet looked for on disk (lock held)."""
+        for key in reversed(self._thumb_jobs):
+            if key not in self._checked:
+                return key
+        return None
+
+    def _hit_loop(self):
+        """Serve thumbnails that are already on disk straight away. Making one
+        takes 60-200 ms per video, and a cached one (a few ms to read) must not
+        wait in line behind those. Looks through the queue newest first, as the
+        makers take it; what isn't on disk is left for them."""
+        while True:
+            with self._lock:
+                while not self._stop and (key := self._next_unchecked()) is None:
+                    self._lock.wait()
+                if self._stop:
+                    return
+                self._checked.add(key)
+                if len(self._checked) > 5000:  # keys long gone from the queue
+                    self._checked = {k for k in self._checked if k in self._thumb_jobs}
+            try:
+                image = QImage(self.cache.jpg_path(key)) if self.cache.has_thumb(key) else None
+            except Exception:  # noqa: BLE001 - the makers try it again
+                log.exception("reading a cached thumbnail failed")
+                image = None
+            if image is None or image.isNull():
+                continue
+            with self._lock:
+                self._checked.discard(key)
+                if self._thumb_jobs.pop(key, None) is None:
+                    continue  # a maker took it meanwhile (it reads the same file), or dropped
+            self.cache.touch(key)
+            self.thumb_ready.emit(key, image)
 
     def _thumb_loop(self):
         _background_thread()

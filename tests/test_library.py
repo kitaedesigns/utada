@@ -269,3 +269,37 @@ def test_service_makes_thumbnails_once(tmp_path):
     assert made == 3
     _, _, made_again = run(folder)
     assert made_again == 0  # the second visit reads the cache
+
+
+def test_cached_thumbnails_never_wait_behind_new_ones(tmp_path):
+    """A thumbnail already on disk is read by its own thread: it arrives even
+    with no maker free (here: none at all), and dropped requests are forgotten."""
+    from PySide6.QtGui import QImage
+    from PySide6.QtWidgets import QApplication
+    from mosaicplayer.thumbs import ThumbService
+    app = QApplication.instance() or QApplication([])
+    cache = ThumbCache(str(tmp_path / "thumbs"))
+    cached = [f"{n:040x}" for n in range(1, 4)]
+    for key in cached:
+        out = cache.jpg_path(key)
+        os.makedirs(os.path.dirname(out), exist_ok=True)
+        image = QImage(64, 36, QImage.Format_RGB32)
+        image.fill(0x336699)
+        assert image.save(out, "JPG")
+        cache.store_thumb(key, True, os.path.getsize(out))
+    service = ThumbService(cache, workers=0)
+    got = {}
+    service.thumb_ready.connect(got.__setitem__)
+    service.request_thumb("f" * 40, str(tmp_path / "new.mp4"), VIDEO)  # not on disk: waits
+    for key in cached:
+        service.request_thumb(key, str(tmp_path / "old.mp4"), VIDEO)
+    end = time.monotonic() + 10
+    while len(got) < len(cached) and time.monotonic() < end:
+        app.processEvents()
+        time.sleep(0.01)
+    assert sorted(got) == sorted(cached)
+    assert all(not got[k].isNull() for k in cached)
+    assert service.pending() == 1  # the new one, left for a maker
+    service.drop(["f" * 40])
+    assert service.pending() == 0
+    service.shutdown()

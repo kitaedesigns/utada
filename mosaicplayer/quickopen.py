@@ -22,7 +22,9 @@ in the library, a command runs. Ctrl+Enter shows a file in the library instead.
 
 Files are found in the library folders, the favorite (starred) folders and the
 Move to destinations; each file row shows its thumbnail, from the library's
-thumbnail cache (made in the background if it isn't there yet).
+thumbnail cache (made in the background if it isn't there yet). Every result's
+thumbnail is asked for as soon as the results change, top rows first, and the
+previous search's unfinished ones are dropped.
 """
 
 from __future__ import annotations
@@ -423,6 +425,7 @@ class QuickOpen(QWidget):
         self.service = service
         self._thumbs: OrderedDict[str, QPixmap] = OrderedDict()
         self._asked: set[str] = set()  # keys this overlay asked for
+        self._queued: set[str] = set()  # ... for the current results, not yet arrived
         self._no_thumb: set[str] = set()
         if service is not None:
             service.thumb_ready.connect(self._on_thumb)
@@ -500,6 +503,7 @@ class QuickOpen(QWidget):
 
     def close_overlay(self):
         self.hide()
+        self._unqueue()
         if self.parent() is not None:
             self.parent().setFocus()
 
@@ -520,7 +524,27 @@ class QuickOpen(QWidget):
             self.service.request_thumb(e.key, e.payload, media_kind(e.payload) or "video")
         return None
 
+    def _ask_thumbs(self, rows):
+        """Ask for the thumbnails of all the results at once, the last first so
+        the top rows are made first (rows on screen ask again as they paint);
+        the previous results' unfinished ones are forgotten."""
+        if self.service is None:
+            return
+        wanted = [e for e in rows if e.kind == FILE and e.key and e.key not in self._thumbs
+                  and e.key not in self._no_thumb]
+        self._unqueue({e.key for e in wanted})
+        for e in reversed(wanted):
+            self._asked.add(e.key)
+            self._queued.add(e.key)
+            self.service.request_thumb(e.key, e.payload, media_kind(e.payload) or "video")
+
+    def _unqueue(self, keep=frozenset()):
+        if self.service is not None:
+            self.service.drop(self._queued - keep)
+        self._queued &= keep
+
     def _on_thumb(self, key: str, image):
+        self._queued.discard(key)
         if key not in self._asked:
             return  # the library's, not ours
         if image is None or image.isNull():
@@ -541,6 +565,7 @@ class QuickOpen(QWidget):
 
     def _search(self, text: str):
         self.model.set_rows(rank(self.entries, text))
+        self._ask_thumbs(self.model.rows)
         if self.model.rows:
             self.list.setCurrentIndex(self.model.index(0))
         self._place()
