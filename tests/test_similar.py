@@ -73,3 +73,61 @@ def test_fingerprints_round_trip_and_videos_are_found(tmp_path):
         (tmp_path / name).write_bytes(b"")
     found = similar.videos_in([str(tmp_path), str(tmp_path / "sub")])  # (b once)
     assert sorted(os.path.basename(p) for p in found) == ["a.mp4", "b.mkv"]
+
+
+def test_the_library_is_fingerprinted_in_the_background_only_while_nothing_plays(
+        tmp_path, monkeypatch):
+    import time
+    from mosaicplayer.thumbs import STRIP_N, ThumbCache, file_key
+
+    frame = tmp_path / "frame.jpg"
+    assert _picture(320, 180).save(str(frame), "JPG")
+    runs = []
+
+    class Worker:  # stands in for libmpv: every frame is the same picture
+        def __init__(self, thumbs):
+            self.tmp = str(tmp_path)
+
+        def run(self, path, start="0", decode=False):
+            runs.append((path, start))
+            made = tmp_path / "made.jpg"
+            made.write_bytes(frame.read_bytes())
+            return {"width": 320, "height": 180, "duration": 3.0}, str(made)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(similar, "_MpvWorker", Worker)
+    videos = []
+    for name in ("a.mp4", "b.mkv", "c.jpg"):
+        (tmp_path / name).write_bytes(name.encode())
+        videos.append(str(tmp_path / name))
+    cache = ThumbCache(str(tmp_path / "thumbs"))
+    pre = similar.Prefingerprinter(cache)
+
+    def wait(check):
+        end = time.monotonic() + 10
+        while not check() and time.monotonic() < end:
+            time.sleep(0.01)
+        return check()
+
+    try:
+        pre.set_paths(videos)
+        time.sleep(0.2)
+        assert runs == []  # paused until told nothing plays
+        pre.set_paused(False)
+        assert wait(lambda: pre.made == 2 and pre.remaining() == 0)
+        assert len(runs) == 2 * STRIP_N  # the videos only, each frame once
+        for path in videos[:2]:
+            st = os.stat(path)
+            key = file_key(path, st.st_mtime, st.st_size)
+            sigs = similar.decode(cache.fingerprint(key))
+            assert len(sigs) == STRIP_N and all(s is not None for s in sigs)
+            assert not os.path.exists(cache.strip_path(key, 0))  # no filmstrip kept
+        pre.set_paths(videos)  # listed again: done already, nothing read
+        time.sleep(0.2)
+        assert wait(lambda: pre.remaining() == 0) and len(runs) == 2 * STRIP_N
+    finally:
+        pre.stop()
+        cache.close()
+

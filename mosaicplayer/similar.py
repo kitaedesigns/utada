@@ -12,7 +12,8 @@ bits). Two frames are the same when few bits differ, so a 4K original, its
 A video is similar when enough of its frames match frames of the other (in
 either direction: a clip cut from a longer video counts). Fingerprints are
 stored by file key (path, size, time), so a second search over the same
-folder only compares.
+folder only compares. ``Prefingerprinter`` makes them for the library's videos
+in the background while nothing plays, so most searches only compare.
 """
 
 from __future__ import annotations
@@ -204,35 +205,136 @@ class Finder(QObject):
                 w.close()
 
     def fingerprint(self, path: str, worker: _MpvWorker) -> list[int | None]:
-        """The video's frame signatures, from the cache or made now (the frames
-        made go in the cache as its hover filmstrip)."""
-        st = os.stat(path)
-        key = file_key(path, st.st_mtime, st.st_size)
-        row = self.cache.lookup(key)
-        if row and row[1] and row[2]:
-            self._sizes[path] = (row[1], row[2])
-        stored = self.cache.fingerprint(key)
-        if stored is not None:
-            return decode(stored)
-        sigs = []
-        for i in range(STRIP_N):
-            if self._stop:
-                return sigs
-            out = self.cache.strip_path(key, i)
-            if not os.path.exists(out):
-                try:
-                    info, made = worker.run(path, f"{(i + 0.5) * 100 / STRIP_N:.2f}%")
-                except TimeoutError:
-                    sigs.append(None)
-                    continue
-                if info.get("width") and path not in self._sizes:
-                    self._sizes[path] = (info["width"], info["height"])
-                    self.cache.store_info(key, info.get("duration"), info["width"], info["height"])
-                if not made:
-                    sigs.append(None)
-                    continue
+        sigs = fingerprint(self.cache, path, worker, lambda: self._stop, self._sizes)
+        return sigs if sigs is not None else []
+
+
+def fingerprint(cache: ThumbCache, path: str, worker: _MpvWorker, stop=lambda: False,
+                sizes: dict | None = None, keep_frames=True) -> list[int | None] | None:
+    """The video's frame signatures, from the cache or made now; None if
+    ``stop()`` said so first (nothing stored). ``keep_frames``: the frames made
+    go in the cache as its hover filmstrip; else only their signatures are kept
+    (the background pass: a whole library's filmstrips would fill the disk)."""
+    sizes = {} if sizes is None else sizes
+    st = os.stat(path)
+    key = file_key(path, st.st_mtime, st.st_size)
+    row = cache.lookup(key)
+    if row and row[1] and row[2]:
+        sizes[path] = (row[1], row[2])
+    stored = cache.fingerprint(key)
+    if stored is not None:
+        return decode(stored)
+    sigs = []
+    for i in range(STRIP_N):
+        if stop():
+            return None
+        out = cache.strip_path(key, i)
+        if not os.path.exists(out):
+            try:
+                info, made = worker.run(path, f"{(i + 0.5) * 100 / STRIP_N:.2f}%")
+            except TimeoutError:
+                sigs.append(None)
+                continue
+            if info.get("width") and path not in sizes:
+                sizes[path] = (info["width"], info["height"])
+                cache.store_info(key, info.get("duration"), info["width"], info["height"])
+            if not made:
+                sigs.append(None)
+                continue
+            if keep_frames:
                 os.makedirs(os.path.dirname(out), exist_ok=True)
                 os.replace(made, out)
-            sigs.append(signature(QImage(out)))
-        self.cache.store_fingerprint(key, encode(sigs))
-        return sigs
+            else:
+                out = made  # in the worker's own folder, emptied before its next frame
+        sigs.append(signature(QImage(out)))
+    cache.store_fingerprint(key, encode(sigs))
+    return sigs
+
+
+class Prefingerprinter:
+    """Fingerprints the library's videos ahead of time, one at a time on one
+    low-priority thread, so a visual search over them only compares. It works
+    only while ``paused`` is off (the window turns it on whenever something
+    plays or a search runs) and stops between two frames when it comes on.
+    Videos already done (by file key) are skipped, so each is read once."""
+
+    def __init__(self, cache: ThumbCache):
+        self.cache = cache
+        self._cond = threading.Condition()
+        self._paths: list[str] = []
+        self._next = 0
+        self._paused = True
+        self._stop = False
+        self._thread: threading.Thread | None = None
+        self.made = 0  # videos fingerprinted (not found done), for the log and tests
+
+    def set_paths(self, paths):
+        """The library's files (the videos among them are done in this order)."""
+        with self._cond:
+            self._paths = [p for p in paths if media_kind(p) == VIDEO]
+            self._next = 0
+            self._cond.notify_all()
+        if self._thread is None:
+            self._thread = threading.Thread(target=self._run, name="prefingerprint", daemon=True)
+            self._thread.start()
+
+    def set_paused(self, paused: bool):
+        with self._cond:
+            if paused != self._paused:
+                self._paused = paused
+                self._cond.notify_all()
+
+    def remaining(self) -> int:
+        with self._cond:
+            return max(0, len(self._paths) - self._next)
+
+    def stop(self, wait=2.0):
+        with self._cond:
+            self._stop = True
+            self._cond.notify_all()
+        if self._thread is not None:
+            self._thread.join(wait)
+
+    def _halted(self) -> bool:
+        return self._stop or self._paused
+
+    def _run(self):
+        _background_thread()
+        worker = None
+        try:
+            while True:
+                with self._cond:
+                    while not self._stop and (self._paused or self._next >= len(self._paths)):
+                        self._cond.wait()
+                    if self._stop:
+                        return
+                    paths, i = self._paths, self._next
+                    self._next += 1
+                    path = paths[i]
+                try:
+                    st = os.stat(path)
+                    if self.cache.fingerprint(file_key(path, st.st_mtime, st.st_size)) is not None:
+                        continue
+                    if worker is None:
+                        worker = _MpvWorker(thumbs=True)
+                    sigs = fingerprint(self.cache, path, worker, self._halted, keep_frames=False)
+                except OSError:
+                    continue  # gone, or unreadable
+                except Exception:  # noqa: BLE001 - one bad file must not stop the pass
+                    log.exception("background fingerprint failed: %s", path)
+                    if worker is not None:
+                        worker.close()
+                        worker = None
+                    continue
+                if sigs is None:  # paused (or stopped) mid-video: it is done again later
+                    with self._cond:
+                        if self._paths is paths:
+                            self._next = min(self._next, i)
+                    continue
+                self.made += 1
+                if self.made % 100 == 0:
+                    log.info("background fingerprints: %d made, %d to look at",
+                             self.made, self.remaining())
+        finally:
+            if worker is not None:
+                worker.close()

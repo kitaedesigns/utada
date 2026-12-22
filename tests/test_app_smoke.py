@@ -6128,3 +6128,42 @@ def test_footer_shows_performance_at_the_left(app, window, talks):
     window._update_stats()
     assert "stats" not in f.controls()
 
+
+def test_a_click_on_the_library_title_shows_the_folders_it_is_in(app, window, talks, monkeypatch):
+    from PySide6.QtCore import QEvent
+    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtWidgets import QApplication
+    from mosaicplayer.sidebar import THIS_PC, path_chain
+    s = window.sidebar
+    window.show()
+    sub = talks / "Best of"
+    sub.mkdir()
+    s.add_root(str(talks))
+    s.show_location(str(sub))
+    pump(app, 0.2)
+    # The menu (never opened here: built and its actions triggered)
+    menu = s.path_menu()
+    texts = [a.text().strip() for a in menu.actions() if not a.isSeparator()]
+    names = [os.path.basename(p.rstrip("\\/")) or p for p in path_chain(str(sub))]
+    assert texts[0] == "This PC" and texts[1:-2] == names
+    assert texts[-2:] == ["Open in Explorer", "Copy path"]
+    current = [a for a in menu.actions() if a.isChecked()]
+    assert [a.text().strip() for a in current] == ["Best of"]
+    next(a for a in menu.actions() if a.text().strip() == "talks").trigger()
+    assert _wait(app, lambda: os.path.normcase(s.location) == os.path.normcase(str(talks)))
+    menu.deleteLater()
+    # A click on the title asks for it (a drag would move the pane instead)
+    shown = []
+    monkeypatch.setattr(s, "show_path_menu", lambda: shown.append(s.location))
+    title = s.title
+    point = QPointF(title.rect().center())
+    for kind, buttons in ((QEvent.MouseButtonPress, Qt.LeftButton),
+                          (QEvent.MouseButtonRelease, Qt.NoButton)):
+        QApplication.sendEvent(title, QMouseEvent(kind, point, title.mapToGlobal(point),
+                                                  Qt.LeftButton, buttons, Qt.NoModifier))
+    pump(app, 0.1)
+    assert shown == [s.location]
+    # Nothing to show for This PC
+    s.show_location(THIS_PC)
+    pump(app, 0.1)
+    assert s.path_menu() is None

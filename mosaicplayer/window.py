@@ -318,6 +318,17 @@ class MainWindow(QMainWindow):
         self.sidebar.wall_action.connect(self.wall_action)
         self._sync_walls()
         self.file_index.updated.connect(self.quick_open.refresh_entries)
+        # Visual search: the library's videos are fingerprinted in the background
+        # while nothing plays (similar.Prefingerprinter), from the file index,
+        # which is also listed once a little after start.
+        from .similar import Prefingerprinter
+        self.prefingerprint = Prefingerprinter(self.sidebar.service.cache)
+        self.file_index.updated.connect(lambda: self.prefingerprint.set_paths(self.file_index.paths))
+        self._idle_check = QTimer(self, interval=BACKGROUND_CHECK_MS)
+        self._idle_check.timeout.connect(
+            lambda: self.prefingerprint.set_paused(self._busy_for_background()))
+        self._idle_check.start()
+        QTimer.singleShot(INDEX_AFTER_START_MS, self, self._refresh_file_index)
         self.file_index.updated.connect(self.go_to_folder.refresh_entries)
         # The footer's play/pause shows whether anything plays; tiles pause and
         # play from many places (keys, bars, ends of clips), so it looks often.
@@ -3330,6 +3341,15 @@ class MainWindow(QMainWindow):
 
     # --- Ctrl+F (search) and Ctrl+K (go to folder) ------------------------------
 
+    def _busy_for_background(self) -> bool:
+        """Something plays (on the wall or in Browse) or a visual search runs:
+        background work waits."""
+        for c in (self.canvas, self.preview.canvas):
+            if any(not t.paused and t.entry.kind != IMAGE for t in c.tiles):
+                return True
+        similar = self._similar
+        return similar is not None and shiboken6.isValid(similar) and similar.isVisible()
+
     def _refresh_file_index(self):
         roots = list(dict.fromkeys(self.cfg.library_roots + self.cfg.library_pinned
                                    + [d.path for d in self.destinations]))
@@ -3801,6 +3821,8 @@ class MainWindow(QMainWindow):
             self._job.wait(10)
         self.cfg.save()
         self.save_session()
+        self._idle_check.stop()
+        self.prefingerprint.stop()  # before the cache closes with the sidebar's service
         self.sidebar.shutdown()
         self.canvas.shutdown()
         # Browse's preview has its own render threads: left running, Qt ended the
@@ -3809,6 +3831,10 @@ class MainWindow(QMainWindow):
         self.preview.canvas.shutdown()
         self.library_db.close()
         super().closeEvent(event)
+
+
+BACKGROUND_CHECK_MS = 2000  # how often background work checks whether something plays
+INDEX_AFTER_START_MS = 20_000  # the library is indexed (for background fingerprints) after start
 
 
 def _key(path: str) -> str:

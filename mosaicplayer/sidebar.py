@@ -23,7 +23,7 @@ from PySide6.QtCore import (QAbstractTableModel, QEvent, QFileSystemWatcher, QIt
                             QItemSelectionModel, QMimeData, QModelIndex, QObject, QPoint, QPointF,
                             QRect, QRectF, QSize, Qt, QTimer, QUrl,
                             Signal)
-from PySide6.QtGui import (QColor, QDrag, QIcon, QFont, QFontMetrics, QKeySequence, QPainter,
+from PySide6.QtGui import (QColor, QDesktopServices, QDrag, QIcon, QFont, QFontMetrics, QKeySequence, QPainter,
                            QPainterPath, QLinearGradient, QPen, QPixmap)
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup,
                                QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel,
@@ -1755,6 +1755,17 @@ def _logged(fn):
     return run
 
 
+def path_chain(folder: str) -> list[str]:
+    """The folders from the drive down to ``folder`` (itself last)."""
+    out, here = [], os.path.normpath(folder)
+    while True:
+        out.append(here)
+        parent = os.path.dirname(here)
+        if not parent or parent == here:
+            return out[::-1]
+        here = parent
+
+
 def reveal_in_explorer(path: str):
     """Show the file selected in Explorer (Finder / file manager elsewhere)."""
     if sys.platform == "win32":
@@ -1880,7 +1891,8 @@ class _Keys(QObject):
 
 class _PaneGrab(QObject):
     """Dragging a pane's "Library" title moves the pane (when there are two):
-    let go near an edge of the library and it sits there."""
+    let go near an edge of the library and it sits there. A click on it (no
+    drag) shows the folders it is in (``Sidebar.show_path_menu``)."""
 
     def __init__(self, sidebar):
         super().__init__(sidebar)
@@ -1895,14 +1907,18 @@ class _PaneGrab(QObject):
         if t not in self.MOUSE:
             return False  # (also while the window closes and a pane is already gone)
         host = self.sidebar.host
-        if not shiboken6.isValid(host) or host.pane is None or not shiboken6.isValid(host.pane) \
-                or host.pane.isHidden():
+        if not shiboken6.isValid(host):
             return False
+        split = (host.pane is not None and shiboken6.isValid(host.pane)
+                 and not host.pane.isHidden())
         if t == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
             self.start, self.dragging = event.globalPosition().toPoint(), False
-            obj.setCursor(Qt.ClosedHandCursor)
+            if split:
+                obj.setCursor(Qt.ClosedHandCursor)
             return True
         if t == QEvent.MouseMove and self.start is not None:
+            if not split:
+                return True  # one pane: nothing to drag
             at = event.globalPosition().toPoint()
             if (at - self.start).manhattanLength() >= QApplication.startDragDistance():
                 self.dragging = True
@@ -1912,8 +1928,10 @@ class _PaneGrab(QObject):
         if t == QEvent.MouseButtonRelease and self.start is not None:
             if self.dragging:
                 host.drop_pane(event.globalPosition().toPoint(), self.sidebar)
+            elif obj.rect().contains(event.position().toPoint()):
+                QTimer.singleShot(0, self.sidebar.show_path_menu)  # once this click is over
             self.start, self.dragging = None, False
-            obj.setCursor(Qt.OpenHandCursor)
+            obj.setCursor(Qt.OpenHandCursor if split else Qt.PointingHandCursor)
             return True
         return False
 
@@ -2096,6 +2114,7 @@ class Sidebar(QWidget):
         head.addWidget(self.back_button)
         head.addWidget(self.up_button)
         self.title = _Elided("Library", objectName="title")
+        self.title.setCursor(Qt.PointingHandCursor)  # a click shows the folders it is in
         self._grab = _PaneGrab(self)
         self.title.installEventFilter(self._grab)
         head.addSpacing(4)
@@ -3015,6 +3034,37 @@ class Sidebar(QWidget):
     def go_forward(self):
         self._step(self._forward, self._back)
 
+    def path_menu(self) -> QMenu | None:
+        """The menu under the title of a folder: This PC, the drive and each
+        folder down to this one (a click goes there; this one is checked), then
+        Open in Explorer and Copy path. None when no folder is shown."""
+        loc = self.location
+        if not loc or loc == THIS_PC or _ref(loc) is not None:
+            return None
+        menu = QMenu(self)
+        menu.addAction(theme.icon("drive", theme.MUTED), "This PC",
+                       lambda: self.show_location(THIS_PC))
+        chain = path_chain(loc)
+        for depth, folder in enumerate(chain):
+            name = os.path.basename(folder.rstrip("\\/")) or folder
+            icon = "drive" if depth == 0 else "folder"
+            act = menu.addAction(theme.icon(icon, theme.MUTED), "    " * depth + name,
+                                 lambda f=folder: self.show_location(f))
+            if folder == chain[-1]:
+                act.setCheckable(True)
+                act.setChecked(True)
+        menu.addSeparator()
+        menu.addAction("Open in Explorer", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(loc)))
+        menu.addAction("Copy path", lambda: QApplication.clipboard().setText(os.path.normpath(loc)))
+        return menu
+
+    def show_path_menu(self):
+        """A click on the title: the folders this one is in, under the title."""
+        menu = self.path_menu()
+        if menu is not None:
+            menu.exec(self.title.mapToGlobal(self.title.rect().bottomLeft()))
+            menu.deleteLater()
+
     def go_up(self):
         """The folder this one is in; from a drive, a playlist or a tag: This PC."""
         loc = self.location
@@ -3570,7 +3620,7 @@ class Sidebar(QWidget):
             self._side_by_side_width(bool(on))
         for title in (self.title, self.pane.title if self.pane else None):
             if title is not None:
-                title.setCursor(Qt.OpenHandCursor if on else Qt.ArrowCursor)
+                title.setCursor(Qt.OpenHandCursor if on else Qt.PointingHandCursor)
                 title.setToolTip("Drag to move the pane" if on else "")
         if self.cfg.library_split != bool(on):
             self.cfg.library_split = bool(on)

@@ -76,3 +76,11 @@ def test_which_dropped_files_and_folders_can_go_into_a_folder(tmp_path):
     # A library folder or favorite (protected) stays where it is
     from mosaicplayer.sidebar import _key
     assert movable_into([str(sub)], str(other), [_key(str(sub))]) == []
+
+
+def test_the_folders_a_folder_is_in_from_its_drive_down():
+    from mosaicplayer.sidebar import path_chain
+    assert path_chain("D:\\talks\\2025\\best") == ["D:\\", "D:\\talks", "D:\\talks\\2025",
+                                                   "D:\\talks\\2025\\best"]
+    assert path_chain("D:\\talks\\") == ["D:\\", "D:\\talks"]
+    assert path_chain("D:\\") == ["D:\\"]
