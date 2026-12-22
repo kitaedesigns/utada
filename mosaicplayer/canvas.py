@@ -167,6 +167,18 @@ class Canvas(QOpenGLWidget):
         self._relayout_timer.timeout.connect(self._relayout_now)
         self._layout_done.connect(self._apply_layout)
 
+        # The zoom dock (zoomdock.py): while a video is zoomed in, a zoom slider
+        # and Reset at the top centre. It drives the last tile zoomed; a timer
+        # hides it when that tile is gone, replaced or back at fit.
+        from .zoomdock import ZoomDock
+        self.zoom_dock = ZoomDock(self)
+        self.zoom_dock.zoom_set.connect(self._dock_zoom)
+        self.zoom_dock.reset.connect(
+            lambda: self._dock_tile is not None and self.reset_zoom(self._dock_tile))
+        self._dock_tile: Tile | None = None
+        self._dock_timer = QTimer(self, interval=300)
+        self._dock_timer.timeout.connect(self._sync_zoom_dock)
+
         # Progress bars and the stats overlay need repainting even when videos are
         # paused; the timer only runs while one of them is on screen.
         self._overlay_timer = QTimer(self, interval=250)
@@ -848,6 +860,8 @@ class Canvas(QOpenGLWidget):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self.schedule_relayout()
+        if self.zoom_dock.isVisible():
+            self.zoom_dock.place(self.width())
 
     def event(self, event):
         # Moving to a screen with another scale factor changes the size in device
@@ -1447,10 +1461,36 @@ class Canvas(QOpenGLWidget):
         self._zoom_changed(tile)
 
     def _zoom_changed(self, tile: Tile):
+        if tile.zoomed:
+            self._dock_tile = tile
+        self._sync_zoom_dock()
         self._remember_zoom(tile)
         self.show_bar(tile)  # the reset button appears or goes
         self._sync_overlay_timer()
         self.update()
+
+    def _sync_zoom_dock(self):
+        """The dock shows the zoomed tile's zoom, or goes once it is back at fit
+        (or gone, or showing another file)."""
+        t, dock = self._dock_tile, self.zoom_dock
+        if t is None or t not in self.tiles or t.closed or not t.zoomed:
+            self._dock_tile = None
+            self._dock_timer.stop()
+            dock.hide()
+            return
+        dock.set_zoom(t.zoom)
+        if not dock.isVisible():
+            dock.place(self.width())
+            dock.show()
+            dock.raise_()
+        self._dock_timer.start()
+
+    def _dock_zoom(self, zoom: float):
+        """The dock's slider or −/+: zoom about the middle of what is shown."""
+        t = self._dock_tile
+        if t is not None and t in self.tiles:
+            t.zoom_to(zoom, 0.5, 0.5)
+            self._zoom_changed(t)
 
     def _end_pan(self):
         if self._pan is not None:
@@ -1493,7 +1533,10 @@ class Canvas(QOpenGLWidget):
             try:
                 tile.set_view(*(float(v) for v in saved), badge=False)
             except (TypeError, ValueError):
-                pass
+                return
+            if tile.zoomed:  # the dock shows it can be reset
+                self._dock_tile = tile
+                self._sync_zoom_dock()
 
     # --- hover controls (plan 2.4) -------------------------------------------
 

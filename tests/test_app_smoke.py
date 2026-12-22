@@ -6415,3 +6415,29 @@ def test_marking_a_clip_stops_the_video_at_its_end_instead_of_looping(app, windo
     window.clear_clip(t)
     assert t.player.loop_file == "inf"  # back to looping once the clip is done
 
+
+def test_the_zoom_dock_shows_while_zoomed_and_its_slider_and_reset_work(app, window, clips):
+    from mosaicplayer import zoom as zoommath
+    c, dock = window.canvas, window.canvas.zoom_dock
+    window.resize(1200, 700)
+    window.load([str(clips / "c0.mp4")])
+    assert _wait(app, lambda: len(c.tiles) == 1)
+    t = c.tiles[0]
+    assert not dock.isVisible()
+    t.zoom_to(1.0)
+    c._zoom_changed(t)  # (as the wheel and the keys do)
+    assert dock.isVisible() and dock.label.text() == "200 %"
+    assert abs(dock.geometry().center().x() - c.width() / 2) <= 2 and dock.y() <= 12  # top centre
+    dock.slider.setValue(int(2 * 100))  # the slider: 400 %
+    assert abs(t.zoom - 2.0) < 1e-6 and dock.label.text() == "400 %"
+    dock.out_button.click()
+    assert abs(t.zoom - (2.0 - zoommath.KEY_STEP)) < 1e-6
+    dock.reset_button.click()
+    assert not t.zoomed and not dock.isVisible()
+    # Gone with the tile, too
+    t.zoom_to(1.0)
+    c._zoom_changed(t)
+    assert dock.isVisible()
+    window.remove_tiles([t])
+    assert _wait(app, lambda: not dock.isVisible())
+

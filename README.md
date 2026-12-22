@@ -136,7 +136,7 @@ in the middle of the ring) for all options.
 | | |
 |---|---|
 | Click / double-click | pause one video / show it full screen |
-| Mouse wheel, Ctrl+wheel, +, − | zoom in or out where the mouse points (the wall stays put) |
+| Mouse wheel, Ctrl+wheel, +, − | zoom in or out where the mouse points (the wall stays put); while zoomed, a bar at the top centre has a zoom slider, − and +, the zoom in percent and Reset |
 | Middle-drag, Shift+arrows | move around a zoomed video |
 | 0 or Z, 1 | back to fit, 100 % (one video pixel per screen pixel) |
 | Drag a video left or right | scrub forward or back (a sideways touchpad swipe too) |
