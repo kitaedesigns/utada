@@ -5060,7 +5060,8 @@ def test_adding_videos_and_the_dice_are_undoable(app, window, talks, monkeypatch
     c.remove_tiles(list(c.tiles))
 
 
-def test_browse_wheel_only_scrubs_and_never_changes_the_file(app, window, talks):
+def test_browse_wheel_zooms_the_top_two_thirds_scrubs_the_bottom_and_keeps_the_file(app, window,
+                                                                                     talks):
     from mosaicplayer import browse
     s, pv = window.sidebar, window.preview
     window.resize(1400, 800)
@@ -5074,18 +5075,21 @@ def test_browse_wheel_only_scrubs_and_never_changes_the_file(app, window, talks)
     c = pv.canvas
     tile = c.tiles[0]
     vr = c.video_rect(tile)
-    black = QPointF(vr.left() / 2, c.height() / 3)
-    assert not vr.contains(black)
     c.hide_bar()
     seeks = []
     tile.seek = seeks.append
-    _wheel(c, black, dy=-120)  # over the black: scrubs back
-    _wheel(c, vr.center() - QPointF(0, vr.height() / 3), dy=120)  # the top of the picture too
+    # The bottom third of the preview scrubs: over the black and over the picture
+    low = c.height() * 0.8
+    _wheel(c, QPointF(vr.left() / 2, low), dy=-120)
+    _wheel(c, QPointF(vr.center().x(), low), dy=120)
     pump(app, 0.3)
     assert seeks == [-5, 5] and not tile.zoomed
-    assert pv.path == str(talks / "t1.mp4")  # the same file
-    _wheel(c, vr.center(), dy=120, mods=Qt.ControlModifier)  # Ctrl+wheel still zooms
+    # The top two thirds zoom (over the black too), and the file never changes
+    _wheel(c, QPointF(vr.left() / 2, c.height() * 0.3), dy=-120)
+    _wheel(c, QPointF(vr.center().x(), c.height() * 0.3), dy=120)
+    pump(app, 0.3)
     assert tile.zoomed and seeks == [-5, 5]
+    assert pv.path == str(talks / "t1.mp4")
     del tile.seek
     window.set_app_mode(browse.PLAYBACK)
 

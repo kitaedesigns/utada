@@ -97,8 +97,9 @@ class Canvas(QOpenGLWidget):
         # Browse mode's preview: the controls stay up, at the bottom centre of the
         # preview (not of the picture), since only one video plays there.
         self.sticky_bars = False
-        # Browse mode's preview: the plain wheel anywhere over it scrubs the video
-        # (never another file); Ctrl+wheel still zooms.
+        # Browse mode's preview: the plain wheel zooms over the top two thirds of
+        # the preview and scrubs over the bottom third (the black around the
+        # picture too); it never changes the file.
         self.wheel_seeks = False
         # Browse's preview: a click on a GIF or image calls this with +1 (the
         # library's next file) instead of pausing.
@@ -1972,12 +1973,11 @@ class Canvas(QOpenGLWidget):
         Over the hover bars the wheel works the control under it (volume, seek).
         Shift+wheel seeks, and so does the plain wheel over the bottom third of a
         video (the top two thirds zoom). In Browse's preview (``wheel_seeks``)
-        the plain wheel seeks anywhere over it, the black around the picture too.
+        the thirds are of the preview itself, the black around the picture too.
         """
         pos = event.position()
         tile = self._tile_under(pos)
-        if (tile is None and self.wheel_seeks and len(self.tiles) == 1
-                and self.tiles[0].entry.kind == VIDEO):
+        if tile is None and self.wheel_seeks and len(self.tiles) == 1:
             tile = self.tiles[0]  # the black around the preview's picture
         if tile is None:
             return
@@ -1991,12 +1991,10 @@ class Canvas(QOpenGLWidget):
                 return  # elsewhere on the bars the wheel does nothing
         elif mods & Qt.ShiftModifier:
             action = "seek"
-        elif (self.wheel_seeks and tile.entry.kind == VIDEO
-              and not mods & (Qt.AltModifier | Qt.ControlModifier)
-              and not (dx and abs(dx) > abs(dy))):
-            action = "seek"  # Browse: scrub only (a sideways swipe scrubs below)
         elif (not mods & (Qt.AltModifier | Qt.ControlModifier) and tile.entry.kind == VIDEO
-              and not (dx and abs(dx) > abs(dy)) and self._in_bottom_third(tile, pos)):
+              and not (dx and abs(dx) > abs(dy))
+              and (pos.y() >= self.height() * 2 / 3 if self.wheel_seeks
+                   else self._in_bottom_third(tile, pos))):
             action = "seek"  # the bottom third of a video scrubs; the rest zooms
         elif dx and abs(dx) > abs(dy) and not mods & Qt.AltModifier:
             self._wheel_scrub(tile, event)
