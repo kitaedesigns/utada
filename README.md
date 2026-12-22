@@ -142,6 +142,7 @@ in the middle of the ring) for all options.
 | Drag a video left or right | scrub forward or back (a sideways touchpad swipe too) |
 | Wheel over the bottom third of a video | jump 5 s back or forward (the top two thirds zoom) |
 | ← →, Shift+wheel | jump 5 s back or forward (a video with bookmarks: to the previous or next bookmark; Ctrl+← → still jump 5 s) |
+| I, O | clip: I marks where it starts (a yellow band on the seek bar), O where it ends; a copy of just that part is cut beside the video ("Name clip 0m12s-0m45s.mp4") without re-encoding, the way LosslessCut does it, and a notice says when it's saved. Needs FFmpeg (on PATH, or the one LosslessCut comes with). The clip starts at the keyframe at or just before I |
 | B | bookmark this moment of the video (a blue mark on its seek bar; right-click the mark to jump there or delete it). Bookmarks and Flip are kept for each file |
 | Drag a video's grip (the dots on its bar, or Alt+drag the video) onto another | swap them |
 | Right-click, Shift+right-click | the ring (move, tags, rotate, flip, LosslessCut, close), the full menu |

@@ -281,6 +281,7 @@ def paint_bars(p: QPainter, bars: Bars, tile, opacity: float, hot: str | None,
         _slider(p, c["seek"], pos / dur if dur > 0 else 0.0, QColor(255, 255, 255),
                 thick=hot == "seek")
         _bookmarks(p, c["seek"], getattr(tile, "bookmarks", ()), dur)
+        _clip_marks(p, c["seek"], getattr(tile, "clip_in", None), pos, dur)
         if bars.times:
             p.setPen(MUTED)
             p.drawText(bars.times[0], Qt.AlignVCenter | Qt.AlignRight, _fmt(pos))
@@ -350,6 +351,28 @@ def _bookmarks(p: QPainter, r: QRectF, marks, duration: float):
     for b in marks:
         x = r.left() + r.width() * min(max(b / duration, 0.0), 1.0)
         p.drawRoundedRect(QRectF(x - 2, r.center().y() - 6, 4, 12), 1.5, 1.5)
+
+
+CLIP_COLOR = QColor(255, 196, 0)
+
+
+def _clip_marks(p: QPainter, r: QRectF, start, now: float, duration: float):
+    """I pressed (O not yet): a band from the In mark to where the video is,
+    with a bracket at the In mark."""
+    if start is None or duration <= 0:
+        return
+    x0 = r.left() + r.width() * min(max(start / duration, 0.0), 1.0)
+    x1 = r.left() + r.width() * min(max(now / duration, 0.0), 1.0)
+    band = QColor(CLIP_COLOR)
+    band.setAlpha(110)
+    p.setPen(Qt.NoPen)
+    p.setBrush(band)
+    p.drawRect(QRectF(min(x0, x1), r.center().y() - 3, abs(x1 - x0), 6))
+    p.setPen(QPen(CLIP_COLOR, 2))
+    y = r.center().y()
+    p.drawLine(QPointF(x0, y - 7), QPointF(x0, y + 7))
+    p.drawLine(QPointF(x0, y - 7), QPointF(x0 + 4, y - 7))
+    p.drawLine(QPointF(x0, y + 7), QPointF(x0 + 4, y + 7))
 
 
 def _drag_icon(p: QPainter, box: QRectF, color: QColor):

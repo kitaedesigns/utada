@@ -188,6 +188,8 @@ class Tile(QObject):
         # the canvas): its flip, its rotation and its bookmarks (seconds, in order).
         self.store = None
         self.bookmarks: list[float] = []
+        # I: where the clip to cut starts (seconds; None: not marked). O cuts it.
+        self.clip_in: float | None = None
         self.master = master  # audio.MasterAudio (plan 2.5); None: no master
         self.policy = policy
         self.end_action = end_action
@@ -695,6 +697,8 @@ class Tile(QObject):
         """The file's remembered flip, rotation and bookmarks. ``new_file``: another
         file in this tile, so a flip or turn never set for it means none."""
         known = self.store is not None and "://" not in self.entry.path
+        if new_file:
+            self.clip_in = None
         flip, self.bookmarks = self.store.media_info(self.entry.path) if known else (None, [])
         if flip is not None:
             self.entry.flip = flip

@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDialog, QFileDialo
                                QVBoxLayout, QWidget)
 
 from . import (APP_NAME, __version__, browse, destinations, details, dropwork, fileops, hoverbar, librarydb, sendto, settings_file,
-               losslesscut, notices, quickopen, radial, smooth, tagui, tasks, theme, trash, walls,
+               clips, losslesscut, notices, quickopen, radial, smooth, tagui, tasks, theme, trash, walls,
                winmode)
 from .canvas import FREE_TILES, MAX_TILES, TILE_MIME, WALL_FULL_TEXT, Canvas
 from .undo import Step, UndoStack
@@ -144,6 +144,7 @@ class MainWindow(QMainWindow):
         self.sidebar.add_requested.connect(self._add_from_preview)
         self.sidebar.similar_requested.connect(self.find_similar)
         self._similar = None  # the visual search's window, while open
+        self._clip_jobs: set = set()  # clips being cut (I/O), kept alive until done
         self.sidebar.lucky_requested.connect(lambda paths, n: self.feeling_lucky(n, paths))
         self.sidebar.play_folder_requested.connect(self.play_queue)
         self.sidebar.remove_from_wall_requested.connect(self._remove_path_from_wall)
@@ -603,6 +604,11 @@ class MainWindow(QMainWindow):
                   self._current(lambda t: on().add_bookmark(t)), ["B"], icon="bookmark")
         self._act(m, "Delete the current video's bookmarks",
                   self._current(lambda t: on().remove_bookmark(t)))
+        self._act(m, "Clip: mark In here (then O at the end cuts a copy)",
+                  self._current(self.mark_clip_in), ["I"], icon="scissors")
+        self._act(m, "Clip: mark Out here and cut a copy beside the video",
+                  self._current(self.mark_clip_out), ["O"])
+        self._act(m, "Clip: clear the In mark", self._current(self.clear_clip))
         self._act(m, "Next file in the current tile's folder",
                   lambda: self._step_file(1), ["PgDown", "N"])
         self._act(m, "Previous file in the current tile's folder",
@@ -902,6 +908,80 @@ class MainWindow(QMainWindow):
         if folder:
             label = os.path.basename(folder.rstrip("/\\")) or folder
             self.send_paths(paths, -1, copy, dest=destinations.Destination(label, folder))
+
+    # --- clips: I and O cut a copy without re-encoding (clips.py) ---------------------
+
+    def _clip_ready(self, tile) -> bool:
+        if tile.entry.kind != VIDEO or "://" in tile.entry.path:
+            self.toast("Clips are cut from video files", 2500)
+            return False
+        return True
+
+    def mark_clip_in(self, tile):
+        """I: the clip starts where the video is now."""
+        if not self._clip_ready(tile):
+            return
+        tile.clip_in = round(tile.progress()[0], 3)
+        self.toast(f"Clip from {_clock(tile.clip_in)}: press O where it should end", 3000)
+
+    def clear_clip(self, tile):
+        tile.clip_in = None
+        self.toast("Clip mark cleared", 1500)
+
+    def mark_clip_out(self, tile):
+        """O: the clip ends here (from the In mark, or from the start without
+        one); a copy of just that part is cut beside the video, in the background."""
+        if not self._clip_ready(tile):
+            return
+        start = tile.clip_in or 0.0
+        end = round(tile.progress()[0], 3)
+        if end - start < clips.MIN_CLIP_S:
+            self.toast("The Out mark must come after the In mark (I)", 3000)
+            return
+        ffmpeg = clips.find_ffmpeg(self.cfg.losslesscut_path)
+        if not ffmpeg:
+            self.toast("Cutting a clip needs FFmpeg: install it (for example winget install "
+                       "Gyan.FFmpeg) or LosslessCut, then press O again", NOTICE_MS)
+            return
+        tile.clip_in = None
+        self.cut_clip(ffmpeg, tile.entry.path, start, end)
+
+    def cut_clip(self, ffmpeg: str, path: str, start: float, end: float):
+        job = clips.ClipJob(ffmpeg, path, start, end, self)
+        self._clip_jobs.add(job)
+        task = tasks.Task("Cutting", 1, name=os.path.basename(job.out), cancel=job.cancel)
+        self.tasks.insert(0, task)
+        self._show_task(task)
+        self.toast(f"Cutting {_clock(start)}–{_clock(end)} of {os.path.basename(path)}…", 2500)
+
+        def progress(fraction):
+            if task.state == tasks.RUNNING:
+                task.fraction = fraction
+                self._show_task(task)
+
+        def finished(out, error):
+            self._clip_jobs.discard(job)
+            task.cancel = None
+            task.fraction = 1.0
+            if out:
+                task.state, task.summary = tasks.DONE, f"Clip saved: {os.path.basename(out)}"
+                self.toast(f"Clip saved: {os.path.basename(out)}", NOTICE_MS,
+                           action=("Show", lambda: reveal_in_explorer(out)))
+                self.sidebar.files_changed()
+            elif error == "cancelled":
+                task.state, task.summary = tasks.CANCELLED, "Clip cancelled"
+            else:
+                task.state, task.summary = tasks.FAILED, "Clip failed"
+                self.toast(f"Couldn't cut the clip: {error}", NOTICE_MS)
+            del self.tasks[tasks.KEEP:]
+            if self._running_task() is None:
+                self.task_card.hide()
+                self.footer.set_tasks(-1)
+
+        job.progress.connect(progress)
+        job.finished.connect(finished)
+        job.start()
+        return job
 
     def open_in_losslesscut(self, path: str):
         exe = losslesscut.find(self.cfg.losslesscut_path)
@@ -3831,6 +3911,12 @@ class MainWindow(QMainWindow):
         self.preview.canvas.shutdown()
         self.library_db.close()
         super().closeEvent(event)
+
+
+def _clock(seconds: float) -> str:
+    """0:12, 1:02:03."""
+    s = int(seconds)
+    return f"{s // 3600}:{s % 3600 // 60:02d}:{s % 60:02d}" if s >= 3600 else f"{s // 60}:{s % 60:02d}"
 
 
 BACKGROUND_CHECK_MS = 2000  # how often background work checks whether something plays

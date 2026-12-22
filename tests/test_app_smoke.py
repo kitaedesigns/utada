@@ -6171,3 +6171,48 @@ def test_a_click_on_the_library_title_opens_explorer_a_right_click_shows_its_fol
     s.show_location(THIS_PC)
     pump(app, 0.1)
     assert s.path_menu() is None
+
+
+def test_i_and_o_cut_a_clip_beside_the_video_and_say_when_it_is_done(app, window, clips,
+                                                                         monkeypatch):
+    from PySide6.QtTest import QTest
+    from mosaicplayer import clips as C, tasks
+    c = window.canvas
+    window.resize(1400, 800)
+    window.show()
+    window.load([str(clips / "c0.mp4")])
+    assert _wait(app, lambda: len(c.tiles) == 1)
+    t = c.tiles[0]
+    c.hovered = t
+    at = [1.0]
+    monkeypatch.setattr(t, "progress", lambda: (at[0], 10.0))
+    QTest.keyClick(app.focusWidget() or window, Qt.Key_I)
+    assert t.clip_in == 1.0
+    at[0] = 0.5
+    QTest.keyClick(app.focusWidget() or window, Qt.Key_O)  # before the In mark: nothing cut
+    assert t.clip_in == 1.0 and not window._clip_jobs
+    # A real cut, with the clip's job stood in for by one that finishes at once
+    made = []
+
+    class Job(C.ClipJob):
+        def start(self):
+            made.append((self.source, self.start_s, self.end_s))
+            open(self.out, "wb").close()
+            self.finished.emit(self.out, "")
+
+    monkeypatch.setattr(C, "ClipJob", Job)
+    monkeypatch.setattr(C, "find_ffmpeg", lambda *a: "ffmpeg")
+    at[0] = 3.25
+    QTest.keyClick(app.focusWidget() or window, Qt.Key_O)
+    assert made == [(str(clips / "c0.mp4"), 1.0, 3.25)]
+    out = str(clips / "c0 clip 0m01s-0m03s.mp4")
+    assert os.path.isfile(out)
+    assert t.clip_in is None and not window._clip_jobs
+    assert window.tasks[0].state == tasks.DONE and "c0 clip" in window.tasks[0].summary
+    assert window.notices[0].text.startswith("Clip saved") and window.notices[0].action[0] == "Show"
+    # Without FFmpeg it says how to get it
+    monkeypatch.setattr(C, "find_ffmpeg", lambda *a: "")
+    QTest.keyClick(app.focusWidget() or window, Qt.Key_O)
+    assert "FFmpeg" in window.notices[0].text
+    os.remove(out)
+

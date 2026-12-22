@@ -39,6 +39,7 @@ HOTKEYS = (
     ("Del", "Remove from the wall"),
     ("Shift+Del", "Delete file (Recycle Bin)"),
     ("Ctrl+E", "Show in Explorer"),
+    ("I / O", "Clip: mark in / out (cuts a copy)"),
     ("Ctrl+1…9", "Move to a destination"),
     ("Ctrl+Shift+1…9", "Copy to a destination"),
     ("Ctrl+Z", "Undo"),
