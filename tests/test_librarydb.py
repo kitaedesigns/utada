@@ -337,3 +337,21 @@ def test_a_copy_gets_the_flip_and_bookmarks(db, files, tmp_path):
     assert db.media_info(copy) == (None, [2.0, 4.0])  # flip never set: still not set
     db.set_bookmarks(copy, [9.0])
     assert db.media_info(files[0]) == (None, [2.0, 4.0])  # each its own from then on
+
+
+def test_tags_follow_the_files_of_a_moved_folder(db, tmp_path):
+    folder = tmp_path / "talks" / "set"
+    (folder / "sub").mkdir(parents=True)
+    a, b = folder / "a.mp4", folder / "sub" / "b.mp4"
+    outside = tmp_path / "talks" / "settled.mp4"  # (same start of name, not in the folder)
+    for f in (a, b, outside):
+        f.write_bytes(os.urandom(100))
+    db.edit_tags([str(a), str(b), str(outside)], add=["keynote"])
+    new = tmp_path / "keep" / "set"
+    assert db.moved_folder(str(folder), str(new))
+    assert db.tags_of(str(new / "a.mp4")) == ["keynote"]
+    assert db.tags_of(str(new / "sub" / "b.mp4")) == ["keynote"]
+    assert db.tags_of(str(outside)) == ["keynote"]
+    assert sorted(os.path.basename(p) for p in db.all_tagged()) == ["a.mp4", "b.mp4",
+                                                                    "settled.mp4"]
+    assert not db.moved_folder(str(folder), str(new))  # nothing left at the old place

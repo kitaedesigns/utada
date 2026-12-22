@@ -1,3 +1,5 @@
+import os
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 
@@ -54,3 +56,23 @@ def test_the_move_pointer_is_drawn():
     assert image.pixelColor(4, 10).alpha() > 0  # the arrow
     assert image.pixelColor(46, 46).alpha() > 0  # the badge
     assert image.pixelColor(66, 2).alpha() == 0  # see-through around them
+
+
+def test_which_dropped_files_and_folders_can_go_into_a_folder(tmp_path):
+    from mosaicplayer.sidebar import movable_into
+    talks = tmp_path / "talks"
+    sub, other = talks / "sub", talks / "other"
+    for f in (sub, other):
+        f.mkdir(parents=True)
+    clip = talks / "a.mp4"
+    clip.write_bytes(b"x")
+    root = os.path.splitdrive(str(tmp_path))[0] + os.sep
+    dropped = [str(clip), str(sub), str(other), str(talks), root, str(tmp_path / "gone")]
+    # Into "other": the file and "sub" go; "other" itself, "talks" (it holds
+    # "other"), a drive and a missing path don't
+    assert movable_into(dropped, str(other)) == [str(clip), str(sub)]
+    # Already in "talks": nothing moves there
+    assert movable_into([str(clip), str(sub)], str(talks)) == []
+    # A library folder or favorite (protected) stays where it is
+    from mosaicplayer.sidebar import _key
+    assert movable_into([str(sub)], str(other), [_key(str(sub))]) == []

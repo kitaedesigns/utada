@@ -334,3 +334,58 @@ def test_move_to_offers_recent_folders_newest_first_each_once():
              for n, folder in enumerate(["D:/b", "D:/a", "d:/B", "D:/c", "D:/d", "D:/e", "D:/f"])]
     assert D.recent_folders(moves) == ["D:/b", "D:/a", "D:/c", "D:/d", "D:/e"]
     assert D.recent_folders([]) == []
+
+
+def test_a_folder_moves_with_everything_in_it_and_undoes(tmp_path):
+    src = tmp_path / "talks" / "Best.of"
+    _file(src / "a.mp4")
+    _file(src / "deep" / "b.mp4", byte=b"b")
+    keep = tmp_path / "keep"
+    keep.mkdir()
+    r = F.send(str(src), str(keep), copy=False)
+    assert r.target == str(keep / "Best.of") and not r.copied
+    assert not src.exists() and (keep / "Best.of" / "deep" / "b.mp4").read_bytes() == b"b" * 1000
+    F.undo(r.source, r.target, False)
+    assert (src / "deep" / "b.mp4").exists() and not (keep / "Best.of").exists()
+    F.redo(r.source, r.target, False)
+    assert (keep / "Best.of" / "a.mp4").exists() and not src.exists()
+
+
+def test_a_folder_never_merges_and_never_goes_inside_itself(tmp_path):
+    src = tmp_path / "talks" / "Best.of"
+    _file(src / "a.mp4")
+    keep = tmp_path / "keep"
+    _file(keep / "Best.of" / "other.mp4")  # a folder of that name is there
+    r = F.send(str(src), str(keep), copy=False, policy=F.REPLACE)  # (never replaces a folder)
+    assert r.target == str(keep / "Best.of (2)")  # the name taken: "(2)", no merge
+    assert (keep / "Best.of" / "other.mp4").exists() and (keep / "Best.of (2)" / "a.mp4").exists()
+    inner = keep / "Best.of (2)" / "inner"
+    inner.mkdir()
+    with pytest.raises(F.OperationError, match="inside itself"):
+        F.send(str(keep / "Best.of (2)"), str(inner), copy=False)
+    assert (keep / "Best.of (2)" / "a.mp4").exists()
+
+
+def test_a_folder_copy_is_whole_and_undoing_it_recycles_the_copy(tmp_path, monkeypatch):
+    from mosaicplayer import trash
+    src = tmp_path / "talks" / "set"
+    _file(src / "a.mp4")
+    _file(src / "sub" / "b.mp4")
+    keep = tmp_path / "keep"
+    keep.mkdir()
+    r = F.send(str(src), str(keep), copy=True)
+    assert r.copied and (src / "sub" / "b.mp4").exists()
+    assert (keep / "set" / "sub" / "b.mp4").exists()
+    binned = []
+    monkeypatch.setattr(trash, "recycle", lambda p: binned.append(p) or shutil.rmtree(p))
+    F.undo(r.source, r.target, True)
+    assert binned == [r.target] and not (keep / "set").exists() and src.exists()
+
+
+def test_a_folder_moves_to_another_drive(tmp_path, other_drive):
+    src = tmp_path / "set"
+    _file(src / "a.mp4")
+    _file(src / "sub" / "b.mp4")
+    r = F.send(str(src), str(other_drive), copy=False)
+    assert r.copied and not src.exists()
+    assert (other_drive / "set" / "sub" / "b.mp4").stat().st_size == 1000

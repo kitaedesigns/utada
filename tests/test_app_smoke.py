@@ -3677,6 +3677,53 @@ def test_drag_select_in_the_library_grid_and_list(app, window, talks):
     s.set_view("list")
 
 
+def test_a_folder_dropped_on_a_folder_moves_with_its_tiles_tags_and_undo(app, window, talks,
+                                                                         tmp_path):
+    from mosaicplayer import fileops
+    s, c = window.sidebar, window.canvas
+    window.cfg.after_move = "keep"
+    window.show()
+    talk_set = talks / "set"
+    (talk_set / "deep").mkdir(parents=True)
+    shutil.copy(talks / "t0.mp4", talk_set / "a.mp4")
+    shutil.copy(talks / "t1.mp4", talk_set / "deep" / "b.mp4")
+    window.tagging.add_tags([str(talk_set / "deep" / "b.mp4")], ["keynote"])
+    keep = talks / "keep"
+    keep.mkdir()
+    s.add_root(str(talks))
+    s.show_location(str(talk_set))  # the library shows the folder that moves
+    window.load([str(talk_set / "deep" / "b.mp4")])
+    assert _wait(app, lambda: len(c.tiles) == 1)
+    # The drop rules: the folder goes into "keep", not into itself or where it is
+    paths = s.model._files_for(_urls([str(talk_set)]), str(keep))
+    assert paths == [str(talk_set)]
+    assert s.model._files_for(_urls([str(talk_set)]), str(talk_set / "deep")) == []
+    assert s.model._files_for(_urls([str(talks)]), str(keep)) == []  # a library folder
+    window.move_into_folder(paths, str(keep))
+    moved = keep / "set" / "deep" / "b.mp4"
+    assert _wait(app, lambda: moved.exists() and window._job is None, 15)
+    assert not talk_set.exists()
+    # The tile closed for the move and came back on the file at its new place
+    assert _wait(app, lambda: [t.entry.path for t in c.tiles] == [str(moved)])
+    assert window.library_db.tags_of(str(moved)) == ["keynote"]
+    assert s.location == str(keep / "set")  # the library followed the folder
+    window.undo()
+    assert _wait(app, lambda: (talk_set / "deep" / "b.mp4").exists() and window._job is None, 15)
+    assert not (keep / "set").exists()
+    assert window.library_db.tags_of(str(talk_set / "deep" / "b.mp4")) == ["keynote"]
+    assert _wait(app, lambda: [fileops.long_path(t.entry.path) for t in c.tiles]
+                 == [fileops.long_path(str(talk_set / "deep" / "b.mp4"))])
+    for t in c.tiles:
+        t.set_muted(True)
+
+
+def _urls(paths):
+    from PySide6.QtCore import QMimeData, QUrl
+    data = QMimeData()
+    data.setUrls([QUrl.fromLocalFile(p) for p in paths])
+    return data
+
+
 def test_browse_mode_previews_the_chosen_file_and_pauses_the_wall(app, window, talks):
     from PySide6.QtCore import QEvent
     from PySide6.QtGui import QMouseEvent

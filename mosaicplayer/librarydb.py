@@ -465,6 +465,20 @@ class LibraryDB:
             self.con.commit()
             return True
 
+    def moved_folder(self, old: str, new: str) -> bool:
+        """The app moved a folder: the tags and playlists of every file in it
+        (at any depth) follow."""
+        prefix = path_key(old).rstrip("\\/") + os.sep
+        with self._lock:
+            rows = self.con.execute("SELECT path FROM media WHERE substr(key, 1, ?) = ?",
+                                    (len(prefix), prefix)).fetchall()
+        base = len(os.path.abspath(old).rstrip("\\/")) + 1
+        changed = False
+        for row in rows:
+            rest = os.path.abspath(row["path"])[base:]
+            changed |= self.moved(row["path"], os.path.join(new, rest))
+        return changed
+
     def _merge_media(self, keep: int, gone: int):
         """Fold row ``gone`` into ``keep`` (a file arrived where a known one was)."""
         self.con.execute("INSERT OR IGNORE INTO media_tag (media_id, tag_id) "

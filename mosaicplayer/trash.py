@@ -194,7 +194,8 @@ def restore(kept: Recycled) -> str | None:
 
 
 def recycle(path: str) -> str | None:
-    """Send one file to the Recycle Bin; returns None on success, else the reason."""
+    """Send one file (or a folder) to the Recycle Bin; returns None on success, else
+    the reason."""
     if sys.platform != "win32":
         return "deleting to the Recycle Bin is only built for Windows"
     import ctypes
@@ -214,9 +215,10 @@ def recycle(path: str) -> str | None:
     # deleted for good without a word: Windows asks first instead.
     FOF_WANTNUKEWARNING = 0x4000
     full = os.path.abspath(path)
-    if not os.path.isfile(full):
+    folder = os.path.isdir(full)  # (a folder copy undone goes to the bin as a whole)
+    if not folder and not os.path.isfile(full):
         return "the file is gone"
-    if _is_locked(full):
+    if not folder and _is_locked(full):
         return "the file is in use by another program"
     op = SHFILEOPSTRUCTW()
     op.wFunc = FO_DELETE

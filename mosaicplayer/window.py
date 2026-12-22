@@ -1850,8 +1850,8 @@ class MainWindow(QMainWindow):
                  for p in paths if fileops.same_folder(p, dest.path)]
         paths = [p for p in paths if not fileops.same_folder(p, dest.path)]
         notes += [f"{os.path.basename(p)}: the file is gone." for p in paths
-                  if not os.path.isfile(fileops.long_path(p))]
-        paths = [p for p in paths if os.path.isfile(fileops.long_path(p))]
+                  if not os.path.exists(fileops.long_path(p))]
+        paths = [p for p in paths if os.path.exists(fileops.long_path(p))]  # files, folders
         if not paths:
             self.toast("\n".join(notes) or "Nothing to move.", NOTICE_MS)
             return
@@ -1863,8 +1863,10 @@ class MainWindow(QMainWindow):
             if answer != QMessageBox.Yes:
                 return
         policies, every = {}, None
-        clashes = [p for p in paths if os.path.exists(fileops.long_path(
-            os.path.join(dest.path, os.path.basename(p))))]
+        # (A folder whose name is taken goes in as "Name (2)": never merged or replaced.)
+        clashes = [p for p in paths if not os.path.isdir(fileops.long_path(p))
+                   and os.path.exists(fileops.long_path(
+                       os.path.join(dest.path, os.path.basename(p))))]
         for n, p in enumerate(clashes):
             if every is None:
                 policy, apply_all = sendto.ask_collision(self, os.path.basename(p), dest.path,
@@ -1902,9 +1904,14 @@ class MainWindow(QMainWindow):
         Next mode shows its next file (plan 2.13, "after move/delete in a queue");
         the others close. Returns (closed TileStates, [(tile, old path)])."""
         advanced = []
+        exact = {_key(p) for p in paths}
+        folders = [p for p in paths if os.path.isdir(fileops.long_path(p))]
+        if folders:
+            self.sidebar.let_go_of(folders)  # (Windows won't move a watched folder)
         if self.cfg.advance_after_move:
             for t in self._tiles_showing(paths):
-                if t.end_action == NEXT:
+                # (a tile in a moved folder closes: its next file is going too)
+                if t.end_action == NEXT and _key(t.entry.path) in exact:
                     following = self.canvas.next_for(t, 1, skip=paths)
                     if following is not None:
                         advanced.append((t, t.entry.path))
@@ -1912,7 +1919,8 @@ class MainWindow(QMainWindow):
         moved_on = {id(t) for t, _ in advanced}
         closing = [t for t in self._tiles_showing(paths) if id(t) not in moved_on]
         self._preview_let_go = None
-        if self.preview.path and _key(self.preview.path) in {_key(p) for p in paths}:
+        if self.preview.path and any(_within(_key(self.preview.path), k)
+                                     for k in {_key(p) for p in paths}):
             self._preview_let_go = self.preview.path
             self.preview.show_file("")  # Browse's preview lets go of it too
         return self.canvas.remove_tiles(closing), advanced
@@ -1928,8 +1936,10 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(20, lambda: self._after_release(busy, then, waited + 20))
 
     def _tiles_showing(self, paths) -> list[Tile]:
+        """Tiles showing one of ``paths``, or a file in one of them (a folder)."""
         keys = {_key(p) for p in paths}
-        return [t for t in self.canvas.tiles if _key(t.entry.path) in keys]
+        return [t for t in self.canvas.tiles
+                if any(_within(_key(t.entry.path), k) for k in keys)]
 
     def _run_job(self, work, verb: str, on_done):
         job = self._job = sendto.Worker(work, self)
@@ -2047,7 +2057,7 @@ class MainWindow(QMainWindow):
         Returns the states left off the wall (undo brings them back)."""
         back, left = [], []
         for s in states:
-            new = new_paths.get(_key(s.entry.path))
+            new = _follow(s.entry.path, new_paths)
             if new is None:
                 back.append(s)
             elif follow:
@@ -2228,8 +2238,17 @@ class MainWindow(QMainWindow):
         """Files the app moved keep their tags and playlists (R22); copies get the
         original's flip and bookmarks."""
         for source, copy in copies:
-            self.library_db.copied(source, copy)
-        changed = [self.library_db.moved(old, new) for old, new in pairs]
+            if not os.path.isdir(copy):
+                self.library_db.copied(source, copy)
+        changed, folders = [], {}
+        for old, new in pairs:
+            if os.path.isdir(new):  # a folder: every file in it
+                changed.append(self.library_db.moved_folder(old, new))
+                folders[_key(old)] = new
+            else:
+                changed.append(self.library_db.moved(old, new))
+        if folders:
+            self.sidebar.follow_moved(folders)
         if any(changed):
             self.tagging.changed.emit()
 
@@ -2244,12 +2263,13 @@ class MainWindow(QMainWindow):
     def _keep_advanced(moves, advanced):
         """Remember which tile moved on from each file (undo shows it there again)."""
         for m in moves:
-            m.advanced_tiles = [t.entry.id for t, old in advanced if _key(old) == _key(m.source)]
+            m.advanced_tiles = [t.entry.id for t, old in advanced
+                                if _within(_key(old), _key(m.source))]
 
     def _put_back_advanced(self, advanced, keys):
         """Files that didn't go after all: their tiles show them again."""
         for t, old in advanced:
-            if _key(old) in keys and t in self.canvas.tiles:
+            if any(_within(_key(old), k) for k in keys) and t in self.canvas.tiles:
                 self.canvas.replace_tile(t, old)
 
     @staticmethod
@@ -2257,7 +2277,7 @@ class MainWindow(QMainWindow):
         """Each move holds the tiles that closed with it (undo brings them back,
         from the history or from Recent moves)."""
         for m in moves:
-            m.closed_tiles = [s for s in states if _key(s.entry.path) == _key(m.source)]
+            m.closed_tiles = [s for s in states if _within(_key(s.entry.path), _key(m.source))]
 
     def _undo_moves(self, moves):
         """Put moved files back (copies go to the Recycle Bin), and their tiles."""
@@ -2271,6 +2291,9 @@ class MainWindow(QMainWindow):
         # Tiles playing a moved file at its new place close, then come back at the old.
         moved_targets = [m.target for m in moves if not m.copy]
         closed = self.canvas.remove_tiles(self._tiles_showing(moved_targets))
+        folders = [p for p in moved_targets if os.path.isdir(fileops.long_path(p))]
+        if folders:
+            self.sidebar.let_go_of(folders)
         tasks = [(os.path.basename(m.target),
                   lambda progress, m=m: fileops.undo(m.source, m.target, m.copy, m.sidecars))
                  for m in moves]
@@ -3790,6 +3813,25 @@ class MainWindow(QMainWindow):
 
 def _key(path: str) -> str:
     return os.path.normcase(os.path.abspath(path))
+
+
+def _within(key: str, folder_key: str) -> bool:
+    """A path's key is ``folder_key`` itself or inside that folder (a moved file,
+    or a file in a moved folder)."""
+    return key == folder_key or key.startswith(folder_key.rstrip("\\/") + os.sep)
+
+
+def _follow(path: str, moved: dict) -> str | None:
+    """Where ``path`` is after the moves in ``moved`` (key of the old place -> the
+    new path): the moved file itself, or a file in a moved folder; None if it
+    didn't move."""
+    k = _key(path)
+    if k in moved:
+        return moved[k]
+    for old, new in moved.items():
+        if _within(k, old):
+            return os.path.join(new, os.path.abspath(path)[len(old.rstrip("\\/")) + 1:])
+    return None
 
 
 def _copy(text: str):

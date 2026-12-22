@@ -510,12 +510,12 @@ class FileListModel(QAbstractTableModel):
             return self.drop_folder
         return None
 
+    protected = staticmethod(lambda: ())  # keys of folders a drop never moves (Sidebar sets)
+
     def _files_for(self, data, folder: str) -> list[str]:
-        """The dropped files that can move into ``folder`` (not already there)."""
-        key = os.path.normcase(os.path.abspath(folder))
-        return [p for p in (u.toLocalFile() for u in data.urls() if u.isLocalFile())
-                if os.path.isfile(p)
-                and os.path.normcase(os.path.dirname(os.path.abspath(p))) != key]
+        """The dropped files and folders that can move into ``folder``."""
+        return movable_into([u.toLocalFile() for u in data.urls() if u.isLocalFile()],
+                            folder, self.protected())
 
     def canDropMimeData(self, data, action, row, column, parent):
         folder = self._drop_folder(data, row, parent)
@@ -987,6 +987,43 @@ def _ref(location) -> tuple[str, int] | None:
 
 def _is_folder(path) -> bool:
     return bool(path) and not str(path).startswith("::")
+
+
+def _inside_key(key: str, folder_key: str) -> bool:
+    return key == folder_key or key.startswith(folder_key.rstrip("\\/") + os.sep)
+
+
+@functools.lru_cache(maxsize=1)
+def _usual_keys() -> frozenset:
+    """Folders a drop never moves: your home folder and its usual folders."""
+    from PySide6.QtCore import QStandardPaths as SP
+    kinds = (SP.HomeLocation, SP.DesktopLocation, SP.DocumentsLocation, SP.DownloadLocation,
+             SP.MoviesLocation, SP.PicturesLocation, SP.MusicLocation)
+    return frozenset(_key(p) for p in (SP.writableLocation(k) for k in kinds) if p)
+
+
+def movable_into(paths: list[str], folder: str, protected=()) -> list[str]:
+    """The dropped files and folders that can move into ``folder``: not already
+    in it, and for a folder, not ``folder`` itself or a folder it is in, not a
+    drive, your usual folders (Desktop, Downloads...) or ``protected`` (keys: the
+    library folders and favorites)."""
+    key = _key(folder)
+    kept = set(protected) | _usual_keys()
+    out = []
+    for p in paths:
+        if not p or p.startswith("::"):
+            continue
+        k = _key(p)
+        if os.path.dirname(k) == key:
+            continue  # already there
+        if os.path.isfile(p):
+            out.append(p)
+        elif os.path.isdir(p):
+            if (os.path.splitdrive(k)[1].strip("\\/") == "" or k in kept
+                    or _inside_key(key, k)):
+                continue
+            out.append(p)
+    return out
 
 
 def drop_copies(paths: list[str], folder: str) -> bool:
@@ -1569,11 +1606,30 @@ class _Tree(QTreeWidget):
     def supportedDropActions(self):
         return Qt.CopyAction
 
+    kept = staticmethod(lambda: ())  # keys of folders a drop never moves (Sidebar sets)
+
     def startDrag(self, actions):
+        """A folder dragged out: onto the wall (its media are added), into another
+        folder here or in the file list (it moves there; Ctrl: copied), or to
+        another program. A drive, a library folder, a favorite or a usual
+        folder (Desktop...) is only ever copied by such a drag."""
         item = self.currentItem()
-        if item is not None and _is_folder(item.data(0, ROLE_PATH)):
-            with dropwork.dragging():
-                super().startDrag(Qt.CopyAction)  # never a move: the tree stays as it is
+        path = item.data(0, ROLE_PATH) if item is not None else None
+        if not _is_folder(path):
+            return
+        drag = QDrag(self)
+        drag.setMimeData(self.mimeData([item]))
+        drag.setPixmap(drag_picture(None, 1, self.devicePixelRatioF()))
+        drag.setHotSpot(DRAG_OFFSET)
+        k = _key(path)
+        fixed = (os.path.splitdrive(k)[1].strip("\\/") == "" or k in set(self.kept())
+                 or k in _usual_keys())
+        allowed = Qt.CopyAction if fixed else Qt.CopyAction | Qt.MoveAction
+        if not fixed:
+            drag.setDragCursor(move_cursor(self.devicePixelRatioF()), Qt.MoveAction)
+        with dropwork.dragging("library folder drag"):  # (never Qt's own: it would
+            drag.exec(allowed, Qt.CopyAction)            # remove the row after a move)
+        self._end_drag()
 
     def star_at(self, pos) -> str | None:
         item = self.itemAt(pos)
@@ -1596,16 +1652,17 @@ class _Tree(QTreeWidget):
         if not location:
             return None
         if _ref(location) is None:
-            # A folder: dropped files move into it (Ctrl: copy).
-            return location if os.path.isdir(location) else None
+            # A folder: dropped files and folders move into it (Ctrl: copy).
+            if not os.path.isdir(location):
+                return None
+            paths = [u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile()]
+            return location if movable_into(paths, location, self.kept()) else None
         if location.startswith(PLAYLIST) and item.data(0, ROLE_KIND) != MANUAL:
             return None  # a smart playlist follows its rule
         return location
 
     def dragEnterEvent(self, event):
-        if event.source() is self:
-            event.ignore()  # a folder dragged within the tree: nothing to do
-        elif event.mimeData().hasUrls():
+        if event.mimeData().hasUrls():
             event.acceptProposedAction()
         else:
             event.ignore()
@@ -1665,8 +1722,11 @@ class _Tree(QTreeWidget):
         self._end_drag()
         location = self._target(event)
         paths = [u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile()]
-        paths = [p for p in paths if librarydb.is_media(p)]
-        log.info("drop on the folder tree: %d file(s)%s", len(paths),
+        if location and _ref(location) is None:  # a folder: files and folders move in
+            paths = movable_into(paths, location, self.kept())
+        else:  # a tag or playlist: media files
+            paths = [p for p in paths if librarydb.is_media(p)]
+        log.info("drop on the folder tree: %d item(s)%s", len(paths),
                  "" if location else ", no folder there")
         if location and paths:
             _accept_drop(event, moves=_ref(location) is None
@@ -1936,6 +1996,7 @@ class Sidebar(QWidget):
         self.model.reorder_requested.connect(self._reorder)
         self.model.files_dropped.connect(self._files_into_playlist)
         self.model.move_to_folder.connect(self.move_to_folder_requested)
+        self.model.protected = self.kept_folders
         self.lister = _Lister(self)
         self.lister.listed.connect(self._on_listed)
         self.lister.children.connect(self._on_children)
@@ -2069,6 +2130,7 @@ class Sidebar(QWidget):
         column.addLayout(head)
 
         self.tree = _Tree()
+        self.tree.kept = self.kept_folders
         self.tree.files_dropped.connect(self._tree_drop)
         self.tree.star_clicked.connect(lambda path: self.set_pinned(
             path, path not in self.cfg.library_pinned))
@@ -3265,11 +3327,57 @@ class Sidebar(QWidget):
             menu.addAction("Show all files", lambda: self.set_tag_filter([]))
         menu.exec(self.tag_button.mapToGlobal(self.tag_button.rect().bottomLeft()))
 
+    def kept_folders(self) -> list[str]:
+        """Keys of the folders a drop never moves: the library folders and favorites."""
+        return [_key(p) for p in self.cfg.library_roots + self.cfg.library_pinned if p]
+
+    def let_go_of(self, folders: list[str]):
+        """Before folders move: stop watching them and what is in them (Windows
+        won't move a folder that is watched). The next listing watches again."""
+        keys = [_key(f) for f in folders]
+        for pane in (self, self.pane):
+            if pane is None or not shiboken6.isValid(pane):
+                continue
+            gone = [d for d in pane._watcher.directories()
+                    if any(_inside_key(_key(d), k) for k in keys)]
+            if gone:
+                pane._watcher.removePaths(gone)
+
+    def follow_moved(self, moved: dict):
+        """Folders moved (``moved``: key of the old place -> the new path): a pane
+        showing one (or a folder in it) shows it at its new place, and Places
+        lists the old and new parent folders again."""
+        for pane in (self, self.pane):
+            if pane is None or not shiboken6.isValid(pane):
+                continue
+            loc = pane.location
+            if not loc or _ref(loc) is not None or loc == THIS_PC:
+                continue
+            k = _key(loc)
+            for old, new in moved.items():
+                if _inside_key(k, old):
+                    rest = os.path.abspath(loc)[len(old.rstrip("\\/")) + 1:]
+                    pane.show_location(os.path.join(new, rest) if rest else new)
+                    break
+        parents = set()
+        for old, new in moved.items():
+            parents.add(os.path.dirname(old.rstrip("\\/")))
+            parents.add(_key(os.path.dirname(os.path.abspath(new).rstrip("\\/"))))
+        stack = [self.tree.topLevelItem(i) for i in range(self.tree.topLevelItemCount())]
+        reload = set()
+        while stack:
+            item = stack.pop()
+            path = item.data(0, ROLE_PATH)
+            if (_is_folder(path) and item.data(0, Qt.UserRole + 2)
+                    and _key(path) in parents):
+                reload.add(path)
+            stack += [item.child(i) for i in range(item.childCount())]
+        for path in reload:
+            self.lister.subfolders(path)
+
     def _tree_drop(self, location: str, paths: list[str]):
         if _ref(location) is None:  # a folder
-            key = os.path.normcase(os.path.abspath(location))
-            paths = [p for p in paths if os.path.isfile(p)
-                     and os.path.normcase(os.path.dirname(os.path.abspath(p))) != key]
+            paths = movable_into(paths, location, self.kept_folders())
             if paths:
                 self.move_to_folder_requested.emit(paths, location,
                                                    drop_copies(paths, location))

@@ -84,7 +84,7 @@ def check_destination(folder: str, create_missing=False) -> str | None:
 def target_for(source: str, folder: str, policy: str = KEEP_BOTH) -> str | None:
     """Where ``source`` goes in ``folder``. With a name collision: KEEP_BOTH adds
     " (2)", " (3)", … before the extension; REPLACE keeps the name; SKIP gives None."""
-    name = os.path.basename(source)
+    name = os.path.basename(source.rstrip("\\/"))
     target = os.path.join(folder, name)
     if not os.path.exists(long_path(target)):
         return target
@@ -92,7 +92,8 @@ def target_for(source: str, folder: str, policy: str = KEEP_BOTH) -> str | None:
         return None
     if policy == REPLACE:
         return target
-    stem, ext = os.path.splitext(name)
+    # (A folder's name has no extension: "My.Talks (2)", not "My (2).Talks".)
+    stem, ext = (name, "") if os.path.isdir(long_path(source)) else os.path.splitext(name)
     n = 2
     while True:
         candidate = os.path.join(folder, f"{stem} ({n}){ext}")
@@ -245,14 +246,80 @@ def _when_free(path: str, action, *args):
         time.sleep(0.1)
 
 
+def inside(path: str, folder: str) -> bool:
+    """``path`` is ``folder`` or somewhere in it."""
+    return _inside(path, folder)
+
+
+FOLDER_RETRY_S = 3.0  # a folder rename refused (a file in it still open): tried again
+
+
+def _transfer_folder(source: str, target: str, copy: bool, progress=None) -> Result:
+    """Move (or copy) a folder and everything in it to ``target``. A move within
+    a drive is a rename; across drives the folder is copied, then the original
+    removed. Never merges into or overwrites a folder that is there."""
+    if inside(target, source):
+        raise OperationError("a folder can't go inside itself")
+    if os.path.exists(long_path(target)):
+        raise OperationError("a folder with that name is there")
+    rename = not copy and _same_drive(source, target)
+    try:
+        os.makedirs(long_path(os.path.dirname(target)), exist_ok=True)
+        if rename:
+            # Refused while a file in it is open (5 or 32): a thumbnail being
+            # read, a player letting go; tried again for a moment.
+            started = time.monotonic()
+            while True:
+                try:
+                    os.replace(long_path(source), long_path(target))
+                    break
+                except OSError as e:
+                    if (getattr(e, "winerror", None) not in (5, 32, 33)
+                            or time.monotonic() - started >= FOLDER_RETRY_S):
+                        raise
+                time.sleep(0.15)
+        else:
+            try:
+                shutil.copytree(long_path(source), long_path(target))
+            except BaseException as e:
+                shutil.rmtree(long_path(target), ignore_errors=True)  # no half copy left
+                if isinstance(e, shutil.Error):
+                    raise OperationError(f"{len(e.args[0])} of its files couldn't be copied") \
+                        from None
+                raise
+            if not copy:
+                errors = []
+                shutil.rmtree(long_path(source), onexc=lambda _f, _p, e: errors.append(e))
+                if errors:
+                    first = errors[0]
+                    why = _reason(first) if isinstance(first, OSError) else str(first)
+                    raise OperationError(f"copied, but some of the original couldn't be "
+                                         f"removed ({why}); both are there now")
+    except OperationError:
+        log.warning("%s failed: %s -> %s", "folder copy" if copy else "folder move",
+                    source, target)
+        raise
+    except OSError as e:
+        log.warning("%s failed: %s -> %s (%s)", "folder copy" if copy else "folder move",
+                    source, target, e)
+        raise OperationError(_reason(e)) from None
+    if progress:
+        progress(1, 1)
+    log.info("%s: %s -> %s", "copied folder" if copy else "moved folder", source, target)
+    return Result(source, target, copied=not rename)
+
+
 def transfer(source: str, target: str, copy: bool, progress=None, verify_bytes=None,
              fail_after: int | None = None) -> Result:
-    """Move (or copy) one file to ``target`` (a full path from ``target_for``).
+    """Move (or copy) one file, or a folder with everything in it, to ``target``
+    (a full path from ``target_for``).
 
     Raises OperationError with a readable reason; the source is untouched then.
     """
     source = os.path.abspath(source)
     target = os.path.abspath(target)
+    if os.path.isdir(long_path(source)):
+        return _transfer_folder(source, target, copy, progress)
     if not os.path.isfile(long_path(source)):
         raise OperationError("the file is gone")
     folder = os.path.dirname(target)
@@ -319,6 +386,12 @@ def send(source: str, folder: str, copy: bool, policy: str = KEEP_BOTH,
         raise OperationError(problem)
     if same_folder(source, folder):
         raise OperationError("it is already in that folder")
+    is_folder = os.path.isdir(long_path(source))
+    if is_folder:
+        if inside(folder, source):
+            raise OperationError("a folder can't go inside itself")
+        policy = KEEP_BOTH  # never replaces or merges into a folder that is there
+        with_sidecars = False
     target = target_for(source, folder, policy)
     if target is None:
         log.info("skipped (name taken): %s -> %s", source, folder)
@@ -409,8 +482,8 @@ def rename(source: str, target: str, progress=None) -> Result:
 def undo(source: str, target: str, copy: bool, sidecar_pairs=()) -> None:
     """Take back one move (the file goes back where it was) or copy (the copy goes
     to the Recycle Bin). Raises OperationError and changes nothing if it can't."""
-    if not os.path.isfile(long_path(target)):
-        raise OperationError("the file is no longer where it was moved to")
+    if not os.path.exists(long_path(target)):
+        raise OperationError("it is no longer where it was moved to")
     if copy:
         from . import trash
         reason = trash.recycle(target)
