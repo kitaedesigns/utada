@@ -6835,3 +6835,40 @@ def test_a_folder_is_tagged_shows_in_its_tag_and_plays_its_videos(app, window, t
     new = talks / "Still tagged"
     assert _wait(app, lambda: window._job is None and new.is_dir())
     assert db.tags_of(str(new)) == ["best of"]
+
+
+def test_a_click_on_the_black_bars_does_not_pause_only_one_on_the_picture(app, window, clips):
+    window.resize(1500, 700)
+    window.load([clips / "c0.mp4"])
+    c = window.canvas
+    assert _wait(app, lambda: len(c._layout_tiles) == 1)
+    video = c.tiles[0]
+    r = c._rect_of(video)
+    video.aspect = 4.0  # a wide picture: black bars above and below it
+    c.update()
+    vr = c.video_rect(video)
+    assert vr.top() > r.top() + 10
+    bar = QPointF(r.center().x(), (r.top() + vr.top()) / 2)
+    assert not c.on_picture(video, bar) and c.on_picture(video, r.center())
+    was = video.paused
+    _drag(app, c, bar, bar + QPointF(1, 0), steps=1)  # a click on the bar
+    assert video.paused == was
+    _drag(app, c, r.center(), r.center() + QPointF(1, 0), steps=1)  # on the picture
+    assert video.paused != was
+    # A double-click on the bar still goes solo, and doesn't toggle play either
+    was = video.paused
+    for kind, buttons in (("press", Qt.LeftButton), ("release", Qt.NoButton),
+                          ("double", Qt.LeftButton), ("release", Qt.NoButton)):
+        _mouse(c, kind, bar, buttons, Qt.LeftButton)  # what Qt sends for a double-click
+    assert video.paused == was and c.solo is video
+    c.set_solo(None)
+    # A double-click on the picture: the first click's pause is undone, and solo
+    for kind, buttons in (("press", Qt.LeftButton), ("release", Qt.NoButton),
+                          ("double", Qt.LeftButton), ("release", Qt.NoButton)):
+        _mouse(c, kind, r.center(), buttons, Qt.LeftButton)
+    assert video.paused == was and c.solo is video
+    c.set_solo(None)
+    # Zoomed in, the picture covers the bars: a click there pauses
+    video.set_view(2.0, badge=False)
+    assert c.on_picture(video, bar)
+    video.set_view(0.0, badge=False)

@@ -117,6 +117,7 @@ class Canvas(QOpenGLWidget):
         self._press: tuple[QPointF, Tile] | None = None
         self._dragging = False
         self._press_on_title = False  # the press was on a tile's title (drag to swap)
+        self._click_paused = None  # the tile the last click paused or played
         # What a left-drag does (plan 2.9): "scrub" a video, "swap" with Alt, or "none".
         self._press_mode = "none"
         self._scrub: dict | None = None  # tile, start, target, x0, width, wheel
@@ -1421,6 +1422,19 @@ class Canvas(QOpenGLWidget):
                                          cover=self._crop())
         return QRectF(x, y, w, h)
 
+    def on_picture(self, tile: Tile, pos: QPointF) -> bool:
+        """Whether ``pos`` is on the picture itself, not the black bars around
+        it: the fitted picture, grown by the zoom and moved by the pan (a zoomed
+        picture can cover the bars), within the tile."""
+        r, vr = self._rect_of(tile), self.video_rect(tile)
+        if r is None or vr is None:
+            return False
+        scale = 2.0 ** tile.zoom if tile.zoomed else 1.0
+        w, h = vr.width() * scale, vr.height() * scale
+        cx = vr.center().x() + tile.pan_x * w
+        cy = vr.center().y() + tile.pan_y * h
+        return QRectF(cx - w / 2, cy - h / 2, w, h).intersected(r).contains(pos)
+
     def _fractions(self, tile: Tile, pos: QPointF | None) -> tuple[float, float]:
         """``pos`` as fractions of the tile's picture; the middle if it isn't over it."""
         vr = self.video_rect(tile)
@@ -1865,6 +1879,8 @@ class Canvas(QOpenGLWidget):
     def mousePressEvent(self, event):
         pos = event.position()
         tile = self._tile_under(pos)
+        if event.button() == Qt.LeftButton:
+            self._click_paused = None  # (a double-click's second press keeps it: no press)
         if self.pick is None and event.button() == Qt.LeftButton:
             live = self._live_bars(pos)
             if live is not None:
@@ -1956,8 +1972,11 @@ class Canvas(QOpenGLWidget):
         elif target is source and not self._press_on_title:
             if self.click_still is not None and source.entry.kind in (GIF, IMAGE):
                 self.click_still(1)
-            else:
+            elif self.on_picture(source, self._press[0]):
+                # Only a click on the picture pauses or plays, not one on the
+                # black bars around it.
                 source.toggle_pause()
+                self._click_paused = source
         self._press_on_title = False
         self._press = None
         self._press_mode = "none"
@@ -2009,7 +2028,9 @@ class Canvas(QOpenGLWidget):
         if tile is not None and event.button() == Qt.LeftButton:
             self._press = None  # don't treat the second click as a pause toggle
             self._press_mode = "none"
-            tile.toggle_pause()  # undo the pause from the first click
+            paused, self._click_paused = self._click_paused, None
+            if paused is tile:
+                tile.toggle_pause()  # undo the pause from the first click (if it paused)
             self.set_solo(None if self.solo else tile)
 
     def wheelEvent(self, event):
