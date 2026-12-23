@@ -83,6 +83,7 @@ VIDEO_FILTER = ("Videos, GIFs, images and playlists ("
                 + " ".join(f"*{x}" for x in sorted(MEDIA_EXTENSIONS | PLAYLIST_EXTENSIONS))
                 + ");;All files (*)")
 NOTICE_MS = 6000  # how long notices about skipped files stay up
+CLIPS_AT_ONCE = 2  # clips cut at the same time (stream copy: the disk is the limit)
 log = logging.getLogger(__name__)
 
 
@@ -383,6 +384,9 @@ class MainWindow(QMainWindow):
         # minimized, the footer's Tasks button lists them.
         self.tasks: list[tasks.Task] = []
         self._tasks_minimized = False
+        self._card_task = None  # the task the card shows (several can run at once)
+        self._clip_queue: list = []  # clips waiting their turn (CLIPS_AT_ONCE run at once)
+        self._notice_panel = None  # the bell's list while it's open
         self.task_card = tasks.TaskCard(self)
         self.task_card.minimize_clicked.connect(lambda: self.set_tasks_minimized(True))
         self.task_card.cancel_clicked.connect(self.cancel_task)
@@ -613,6 +617,8 @@ class MainWindow(QMainWindow):
         self._act(m, "Clip: save the parts as one video beside it (no re-encoding)",
                   self._current(self.save_clip), ["Shift+O"])
         self._act(m, "Clip: clear the parts", self._current(self.clear_clip), ["Shift+I"])
+        self._act(m, "Clip: save every video's parts (each its own clip, at the same time)",
+                  self.save_all_clips)
         self._act(m, "Next file in the current tile's folder",
                   lambda: self._step_file(1), ["PgDown", "N"])
         self._act(m, "Previous file in the current tile's folder",
@@ -844,14 +850,20 @@ class MainWindow(QMainWindow):
                 radial.Item("flip", "Flip", "flip", stay=True, run=flip)]
 
     def _clip_items(self, tiles) -> list[radial.Item]:
-        """Save clip, for a video with parts marked (I and O)."""
+        """Save clip, for a video with parts marked (I and O); several selected
+        videos with parts: Save clips, each its own clip, cut at the same time."""
+        marked = [t for t in tiles if t.clip_parts]
+        if len(marked) > 1:
+            return [radial.Item("clip", f"Save clips ({len(marked)} videos)", "scissors",
+                                run=lambda m: self.save_clips(marked),
+                                tip="Each video's parts as one video beside it, "
+                                    "without re-encoding")]
         out = []
-        for tile in tiles[:1]:
+        for tile in marked[:1]:
             n = len(tile.clip_parts)
-            if n:
-                out.append(radial.Item("clip", f"Save clip ({n} part{'s' * (n != 1)})", "scissors",
-                                       run=lambda m, tile=tile: self.save_clip(tile),
-                                       tip="One video beside this one, without re-encoding"))
+            out.append(radial.Item("clip", f"Save clip ({n} part{'s' * (n != 1)})", "scissors",
+                                   run=lambda m, tile=tile: self.save_clip(tile),
+                                   tip="One video beside this one, without re-encoding"))
         return out
 
     def _file_ring_items(self, paths: list[str]) -> list[radial.Item]:
@@ -977,39 +989,71 @@ class MainWindow(QMainWindow):
 
     def save_clip(self, tile):
         """Shift+O: the parts, one after another in the order marked, saved as
-        one video beside the original, without re-encoding (clips.ClipJob)."""
+        one video beside the original, without re-encoding (clips.ClipJob).
+        Another clip can be marked and saved while this one is cut."""
         if not tile.clip_parts:
             self.toast("No parts yet: I where a part starts, O where it ends", 3000)
+            return
+        self.save_clips([tile])
+
+    def save_all_clips(self):
+        """Every video on the wall (and in Browse) with parts marked: each its own clip."""
+        tiles = [t for c in (self.canvas, self.preview.canvas) for t in c.tiles if t.clip_parts]
+        if not tiles:
+            self.toast("No parts yet: I where a part starts, O where it ends", 3000)
+            return
+        self.save_clips(tiles)
+
+    def save_clips(self, tiles):
+        """Each tile's parts as its own clip; they're cut CLIPS_AT_ONCE at a time
+        (the rest wait their turn), each with its progress in the bell's list."""
+        tiles = [t for t in tiles if t.clip_parts and t.entry is not None]
+        if not tiles:
             return
         ffmpeg = clips.find_ffmpeg(self.cfg.losslesscut_path)
         if not ffmpeg:
             self.toast("Cutting a clip needs FFmpeg: install it (for example winget install "
                        "Gyan.FFmpeg) or LosslessCut, then press Shift+O again", NOTICE_MS)
             return
-        parts = tile.clip_parts
-        tile.clip_in, tile.clip_parts = None, []
-        self._clip_changed(tile)
-        self.cut_clip(ffmpeg, tile.entry.path, parts)
+        for tile in tiles:
+            parts = tile.clip_parts
+            tile.clip_in, tile.clip_parts = None, []
+            self._clip_changed(tile)
+            self.cut_clip(ffmpeg, tile.entry.path, parts)
 
     def cut_clip(self, ffmpeg: str, path: str, parts):
-        job = clips.ClipJob(ffmpeg, path, parts, self)
+        job = clips.ClipJob(ffmpeg, path, parts, self,
+                            taken=[j.out for j in self._clip_jobs])
         self._clip_jobs.add(job)
-        task = tasks.Task("Cutting", 1, name=os.path.basename(job.out), cancel=job.cancel)
+        task = tasks.Task("Cutting", 1, name=os.path.basename(job.out),
+                          cancel=lambda: self._cancel_clip(job))
         self.tasks.insert(0, task)
         self._show_task(task)
         what = (f"{_clock(parts[0][0])}–{_clock(parts[0][1])}" if len(parts) == 1
                 else f"{len(parts)} parts")
-        self.toast(f"Cutting {what} of {os.path.basename(path)}…", 2500)
+        waiting = self._clips_running() >= CLIPS_AT_ONCE
+        verb = "Waiting to cut" if waiting else "Cutting"
+        # Its notice (the toast and the bell's list) shows its progress, with Cancel.
+        self.toast(f"{verb} {what} of {os.path.basename(path)}…", 2500,
+                   action=("Cancel", lambda: self._cancel_clip(job)))
+        notice = self.notices[0]
+        notice.fraction = 0.0
+        notice.valid = lambda: task.state == tasks.RUNNING
+        notice.text = f"Cutting {what} of {os.path.basename(path)}"
 
         def progress(fraction):
             if task.state == tasks.RUNNING:
-                task.fraction = fraction
+                task.fraction = notice.fraction = fraction
                 self._show_task(task)
+                self._refresh_notice(notice)
 
         def finished(out, error):
             self._clip_jobs.discard(job)
+            if job in self._clip_queue:
+                self._clip_queue.remove(job)
             task.cancel = None
             task.fraction = 1.0
+            self._take_notice(notice)  # (the result takes its place)
             if out:
                 task.state, task.summary = tasks.DONE, f"Clip saved: {os.path.basename(out)}"
                 self.toast(f"Clip saved: {os.path.basename(out)}", NOTICE_MS,
@@ -1017,18 +1061,49 @@ class MainWindow(QMainWindow):
                 self.sidebar.files_changed()
             elif error == "cancelled":
                 task.state, task.summary = tasks.CANCELLED, "Clip cancelled"
+                self.toast(f"Clip of {os.path.basename(path)} cancelled", 2500)
             else:
                 task.state, task.summary = tasks.FAILED, "Clip failed"
                 self.toast(f"Couldn't cut the clip: {error}", NOTICE_MS)
             del self.tasks[tasks.KEEP:]
-            if self._running_task() is None:
-                self.task_card.hide()
-                self.footer.set_tasks(-1)
+            self._task_finished()
+            self._start_queued_clips()
 
         job.progress.connect(progress)
         job.finished.connect(finished)
-        job.start()
+        if waiting:
+            self._clip_queue.append(job)
+        else:
+            job.start()
         return job
+
+    def _cancel_clip(self, job):
+        job.cancel()
+        if job in self._clip_queue:  # (waiting its turn: it ends now)
+            self._clip_queue.remove(job)
+            job.finished.emit("", "cancelled")
+
+    def _clips_running(self) -> int:
+        return len(self._clip_jobs) - len(self._clip_queue)
+
+    def _start_queued_clips(self):
+        while self._clip_queue and self._clips_running() < CLIPS_AT_ONCE:
+            job = self._clip_queue.pop(0)
+            job.start()
+
+    def _refresh_notice(self, notice):
+        panel = self._notice_panel
+        if panel is not None and panel.isVisible():
+            panel.refresh(notice)
+
+    def _take_notice(self, notice):
+        """A notice the app replaces (a clip's progress, when it's done)."""
+        if notice in self.notices:
+            self.notices = [n for n in self.notices if n is not notice]
+            self.footer.set_notices(len(self.notices))
+        panel = self._notice_panel
+        if panel is not None and panel.isVisible():
+            panel.drop(notice)
 
     def open_in_losslesscut(self, path: str):
         exe = losslesscut.find(self.cfg.losslesscut_path)
@@ -2106,8 +2181,7 @@ class MainWindow(QMainWindow):
                             + (" (cancelled)" if job.cancelled else ""))
             task.fraction = 1.0
             del self.tasks[tasks.KEEP:]
-            self.task_card.hide()
-            self.footer.set_tasks(-1)
+            self._task_finished()
             self.sidebar.files_changed()  # moved files leave their old folder's list
             try:
                 on_done(results)
@@ -2124,10 +2198,18 @@ class MainWindow(QMainWindow):
     # --- file tasks: the card and the footer's Tasks list ------------------------------
 
     def _show_task(self, task):
-        self.footer.set_tasks(task.fraction)
+        """A task started or moved on. Several can run at once (moves, clips): the
+        footer's ring shows them together, the card keeps showing the one it
+        shows until that one ends, with how many more are running."""
+        running = [t for t in self.tasks if t.state == tasks.RUNNING]
+        self.footer.set_tasks(sum(t.fraction for t in running) / len(running) if running
+                              else task.fraction)
+        shown = self._card_task
+        if shown is None or shown.state != tasks.RUNNING or shown not in self.tasks:
+            shown = self._card_task = task
         if self._tasks_minimized:
             return
-        self.task_card.show_task(task)
+        self.task_card.show_task(shown, max(0, len(running) - 1))
         self._place_task_card()
         self.task_card.show()
         self.task_card.raise_()
@@ -2140,6 +2222,17 @@ class MainWindow(QMainWindow):
     def _running_task(self):
         return next((t for t in self.tasks if t.state == tasks.RUNNING), None)
 
+    def _task_finished(self):
+        """A task ended: the card goes on to another running one, or goes."""
+        running = self._running_task()
+        if running is None:
+            self._card_task = None
+            self.task_card.hide()
+            self.footer.set_tasks(-1)
+        else:
+            self._card_task = running
+            self._show_task(running)
+
     def set_tasks_minimized(self, on: bool):
         """Minimized: the card goes into the footer's Tasks button (and stays there
         for the next tasks until you show it again)."""
@@ -2151,7 +2244,10 @@ class MainWindow(QMainWindow):
             self._show_task(running)
 
     def cancel_task(self):
-        running = self._running_task()
+        """The card's Cancel: the task it shows."""
+        shown = self._card_task
+        running = (shown if shown is not None and shown.state == tasks.RUNNING
+                   else self._running_task())
         if running is not None and running.cancel is not None:
             running.cancel()
 
@@ -2159,13 +2255,15 @@ class MainWindow(QMainWindow):
         """The footer's Tasks button: the running task (show it, cancel it), then
         the finished ones, newest first."""
         menu = QMenu(self)
-        running = self._running_task()
-        if running is not None:
-            menu.addAction(running.line(), lambda: self.set_tasks_minimized(False))
-            menu.addAction(theme.icon("x", theme.DANGER), "Cancel", self.cancel_task)
+        running = [t for t in self.tasks if t.state == tasks.RUNNING]
+        for t in running:  # (each running task, with its own Cancel)
+            menu.addAction(t.line(), lambda t=t: self._show_card_for(t))
+            act = menu.addAction(theme.icon("x", theme.DANGER), "Cancel",
+                                 lambda t=t: t.cancel and t.cancel())
+            act.setEnabled(t.cancel is not None)
         finished = [t for t in self.tasks if t.state != tasks.RUNNING]
         if finished:
-            if running is not None:
+            if running:
                 menu.addSeparator()
             for t in finished:
                 act = menu.addAction(theme.icon("check" if t.state == tasks.DONE else "x",
@@ -2174,6 +2272,10 @@ class MainWindow(QMainWindow):
             menu.addSeparator()
             menu.addAction("Clear finished", self.clear_finished_tasks)
         return menu
+
+    def _show_card_for(self, task):
+        self._card_task = task
+        self.set_tasks_minimized(False)
 
     def show_tasks_menu(self):
         menu = self.tasks_menu()
@@ -3885,6 +3987,9 @@ class MainWindow(QMainWindow):
                 notice.valid = lambda: step is not None and self.history.last() is step
             self.notices.insert(0, notice)
             del self.notices[notices.KEEP:]
+            panel = self._notice_panel
+            if panel is not None and panel.isVisible():
+                panel.add(notice)
         self.footer.set_notices(len(self.notices))
         self._toast.setText(text)
         self._toast.adjustSize()
@@ -3931,7 +4036,7 @@ class MainWindow(QMainWindow):
         return panel
 
     def show_notices(self):
-        panel = self.notices_panel()
+        panel = self._notice_panel = self.notices_panel()
         r = self.footer.controls()["notices"]
         at = self.footer.mapToGlobal(r.topRight().toPoint())
         panel.adjustSize()

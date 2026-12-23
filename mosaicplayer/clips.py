@@ -59,9 +59,10 @@ def total(segments) -> float:
     return sum(max(0.0, b - a) for a, b in segments)
 
 
-def clip_path(source: str, segments) -> str:
+def clip_path(source: str, segments, taken=()) -> str:
     """Beside the video: "Name clip 0m12s-0m45s.mp4" for one part, "Name clip
-    3 parts 1m05s.mp4" for several; "... (2)" if that is taken."""
+    3 parts 1m05s.mp4" for several; "... (2)" if that is taken (on disk, or in
+    ``taken``: clips still being cut)."""
     folder, name = os.path.split(source)
     stem, ext = os.path.splitext(name)
     if len(segments) == 1:
@@ -70,7 +71,9 @@ def clip_path(source: str, segments) -> str:
     else:
         base = f"{stem} clip {len(segments)} parts {stamp(total(segments))}"
     out, n = os.path.join(folder, base + ext), 2
-    while os.path.exists(out) or os.path.exists(_working_path(out)):
+    taken = {os.path.normcase(p) for p in taken}
+    while (os.path.exists(out) or os.path.exists(_working_path(out))
+           or os.path.normcase(out) in taken):
         out = os.path.join(folder, f"{base} ({n}){ext}")
         n += 1
     return out
@@ -129,11 +132,11 @@ class ClipJob(QObject):
     progress = Signal(float)
     finished = Signal(str, str)
 
-    def __init__(self, ffmpeg: str, source: str, segments, parent=None):
+    def __init__(self, ffmpeg: str, source: str, segments, parent=None, taken=()):
         super().__init__(parent)
         self.ffmpeg, self.source = ffmpeg, source
         self.segments = [(float(a), float(b)) for a, b in segments]
-        self.out = clip_path(source, self.segments)
+        self.out = clip_path(source, self.segments, taken)
         self.cancelled = False
         self._proc: subprocess.Popen | None = None
         self._lock = threading.Lock()
@@ -142,6 +145,7 @@ class ClipJob(QObject):
         threading.Thread(target=self._run, name="clip", daemon=True).start()
 
     def cancel(self):
+        """Stop it (one not started yet won't start: ``finished`` says cancelled)."""
         with self._lock:
             self.cancelled = True
             if self._proc is not None and self._proc.poll() is None:

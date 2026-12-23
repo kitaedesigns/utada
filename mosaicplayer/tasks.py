@@ -92,9 +92,11 @@ class TaskCard(QFrame):
         col.addLayout(row)
         self.hide()
 
-    def show_task(self, task: Task):
-        self.title.setText(f"{task.verb} {task.index + 1} of {task.count}" if task.count > 1
-                           else task.verb)
+    def show_task(self, task: Task, more: int = 0):
+        """``more``: other tasks running at the same time (the Tasks list has them)."""
+        title = (f"{task.verb} {task.index + 1} of {task.count}" if task.count > 1
+                 else task.verb)
+        self.title.setText(title + (f"  (+{more} more)" if more else ""))
         width = self.width() - 28
         self.name.setText(self.name.fontMetrics().elidedText(task.name, Qt.ElideMiddle, width))
         self.bar.setValue(round(task.fraction * 1000))

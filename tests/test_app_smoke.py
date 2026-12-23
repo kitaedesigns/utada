@@ -6483,3 +6483,72 @@ def test_a_folder_is_renamed_from_places_and_right_click_doesnt_open_it(app, win
     assert _wait(app, lambda: window._job is None and sub.is_dir() and not new.exists())
     assert db.tags_of(str(clip)) == ["keeper"]
     assert window.cfg.library_pinned == [str(sub)]
+
+
+def test_several_clips_are_cut_at_once_each_with_its_progress_in_the_notices(app, window, clips,
+                                                                           monkeypatch):
+    from mosaicplayer import clips as C, tasks
+    from mosaicplayer import window as W
+    c = window.canvas
+    window.resize(1400, 800)
+    window.show()
+    window.load([str(clips / f"c{i}.mp4") for i in range(3)])
+    assert _wait(app, lambda: len(c.tiles) == 3)
+    for t in c.tiles:
+        t.clip_parts = [(0.5, 1.5)]
+    started = []
+
+    class Job(C.ClipJob):  # (stood in for: runs until the test finishes it)
+        def start(self):
+            started.append(self)
+
+    monkeypatch.setattr(C, "ClipJob", Job)
+    monkeypatch.setattr(C, "find_ffmpeg", lambda *a: "ffmpeg")
+    ring = window._clip_items(c.tiles)
+    assert [i.label for i in ring] == ["Save clips (3 videos)"]
+    window.save_all_clips()
+    assert all(not t.clip_parts for t in c.tiles)
+    assert len(window._clip_jobs) == 3 and len(started) == W.CLIPS_AT_ONCE == 2
+    assert len(window._clip_queue) == 1
+    # Each has its notice with a bar and Cancel; the card shows one, "+2 more"
+    cutting = [n for n in window.notices if n.text.startswith("Cutting")]
+    assert len(cutting) == 3 and all(n.fraction == 0.0 and n.can_act() for n in cutting)
+    assert "+2 more" in window.task_card.title.text()
+    menu = [a.text() for a in window.tasks_menu().actions() if a.text()]
+    assert menu.count("Cancel") == 3
+    window.show_notices()
+    panel = window._notice_panel
+    pump(app, 0.1)
+    started[0].progress.emit(0.5)
+    pump(app, 0.1)
+    job0_notice = next(n for n in window.notices if n.fraction == 0.5)
+    text, bar, _act = panel._live[id(job0_notice)]
+    assert bar.isVisibleTo(panel) and bar.value() == 500
+    # One done: its notice becomes "Clip saved" and the waiting one starts
+    first = started[0]
+    open(first.out, "wb").close()
+    first.finished.emit(first.out, "")
+    pump(app, 0.1)
+    assert window.notices[0].text.startswith("Clip saved") and len(started) == 3
+    assert job0_notice not in window.notices and id(job0_notice) not in panel._live
+    assert not window._clip_queue
+    # Cancel from the bell's list ends one; the rest go on
+    other = next(n for n in window.notices if n.text.startswith("Cutting"))
+    window._notice_action(other)
+    cancelled = [j for j in started if j.cancelled]
+    assert len(cancelled) == 1
+    cancelled[0].finished.emit("", "cancelled")
+    pump(app, 0.1)
+    last = next(j for j in started[1:] if not j.cancelled)
+    open(last.out, "wb").close()
+    last.finished.emit(last.out, "")
+    pump(app, 0.1)
+    assert not window._clip_jobs and window.footer.tasks == -1
+    assert not window.task_card.isVisible()
+    states = sorted(t.state for t in window.tasks[:3])
+    assert states == sorted([tasks.DONE, tasks.DONE, tasks.CANCELLED])
+    assert len({j.out for j in started}) == 3
+    panel.close()
+    for j in started:
+        if os.path.exists(j.out):
+            os.remove(j.out)

@@ -9,8 +9,8 @@ import time
 from dataclasses import dataclass, field
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea,
-                               QToolButton, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QProgressBar, QPushButton,
+                               QScrollArea, QToolButton, QVBoxLayout, QWidget)
 
 from . import theme
 
@@ -23,6 +23,7 @@ class Notice:
     action: tuple[str, object] | None = None  # (button text, callback)
     at: float = field(default_factory=time.time)
     valid: object = None  # () -> bool: whether the button still does what it says
+    fraction: float | None = None  # work in progress (a clip being cut): its bar
 
     def can_act(self) -> bool:
         return self.action is not None and (self.valid is None or bool(self.valid()))
@@ -46,7 +47,11 @@ class NoticePanel(QFrame):
             "border-radius: 10px; }"
             "#noticepanel QLabel { background: transparent; }"
             f"#noticepanel QLabel#noticewhen {{ color: {theme.MUTED}; }}"
-            f"#noticepanel QWidget#noticerow {{ border-bottom: 1px solid {theme.BORDER}; }}")
+            f"#noticepanel QWidget#noticerow {{ border-bottom: 1px solid {theme.BORDER}; }}"
+            "#noticepanel QProgressBar { background: rgba(255,255,255,0.12); border: none; "
+            "border-radius: 2px; max-height: 4px; }"
+            f"#noticepanel QProgressBar::chunk {{ background: {theme.ACCENT}; "
+            "border-radius: 2px; }")
         self.setFixedWidth(360)
         col = QVBoxLayout(self)
         col.setContentsMargins(12, 10, 8, 10)
@@ -67,6 +72,7 @@ class NoticePanel(QFrame):
         self.rows.setContentsMargins(0, 0, 4, 0)
         self.rows.setSpacing(2)
         self.row_widgets: dict[int, QWidget] = {}
+        self._live: dict[int, tuple] = {}  # id(notice): (its text, its bar, its button)
         for n in notices:
             self._add_row(n)
         if not notices:
@@ -82,7 +88,7 @@ class NoticePanel(QFrame):
         scroll.setMinimumHeight(min(380, 30 + 54 * len(notices)))
         col.addWidget(scroll)
 
-    def _add_row(self, n: Notice):
+    def _add_row(self, n: Notice, at: int | None = None):
         row = QWidget(objectName="noticerow")
         line = QHBoxLayout(row)
         line.setContentsMargins(0, 4, 0, 6)
@@ -94,22 +100,61 @@ class NoticePanel(QFrame):
         words = QVBoxLayout()
         words.setSpacing(1)
         words.addWidget(text)
+        bar = QProgressBar()
+        bar.setRange(0, 1000)
+        bar.setTextVisible(False)
+        bar.setVisible(n.fraction is not None)
+        bar.setValue(round((n.fraction or 0) * 1000))
+        words.addWidget(bar)
         words.addWidget(when)
         line.addLayout(words, 1)
+        act = None
         if n.can_act():  # (an old Undo whose step isn't the last one any more: no button)
             act = QPushButton(n.action[0])
             act.clicked.connect(lambda _=False, n=n: (self.acted.emit(n), self._close(n)))
             line.addWidget(act, 0, Qt.AlignTop)
+        self._live[id(n)] = (text, bar, act)
         close = QToolButton()
         close.setIcon(theme.icon("x", theme.MUTED))
         close.setAutoRaise(True)
         close.setToolTip("Close")
         close.clicked.connect(lambda _=False, n=n: self._close(n))
         line.addWidget(close, 0, Qt.AlignTop)
-        self.rows.addWidget(row)
+        if at is None:
+            self.rows.addWidget(row)
+        else:
+            self.rows.insertWidget(at, row)
         self.row_widgets[id(n)] = row
 
+    def add(self, n: Notice):
+        """A new notice while the list is open: at the top."""
+        if id(n) not in self.row_widgets:
+            self._add_row(n, 0)
+            self.clear_button.setEnabled(True)
+
+    def refresh(self, n: Notice):
+        """A notice changed while the list is open (its progress, its text)."""
+        live = self._live.get(id(n))
+        if live is None:
+            return
+        text, bar, act = live
+        text.setText(n.text)
+        bar.setVisible(n.fraction is not None)
+        bar.setValue(round((n.fraction or 0) * 1000))
+        if act is not None:
+            act.setVisible(n.can_act())
+
+    def drop(self, n: Notice):
+        """A notice the app took back (a finished clip's progress): its row goes."""
+        row = self.row_widgets.pop(id(n), None)
+        self._live.pop(id(n), None)
+        if row is not None:
+            row.hide()
+            row.deleteLater()
+        self.clear_button.setEnabled(bool(self.row_widgets))
+
     def _close(self, n: Notice):
+        self._live.pop(id(n), None)
         row = self.row_widgets.pop(id(n), None)
         if row is not None:
             row.hide()

@@ -97,3 +97,10 @@ def test_clips_are_cut_and_joined_without_touching_the_original(tmp_path):
     assert 3.6 < length < 4.6
     assert not [n for n in os.listdir(tmp_path) if n.startswith(".diva-clip-")]  # parts gone
     assert source.read_bytes() == before
+
+
+def test_a_clip_name_still_being_cut_is_taken(tmp_path):
+    src = str(tmp_path / "Talk.mp4")
+    first = clips.clip_path(src, [(1, 2)])
+    second = clips.clip_path(src, [(1, 2)], taken=[first])
+    assert first != second and second.endswith("(2).mp4")
