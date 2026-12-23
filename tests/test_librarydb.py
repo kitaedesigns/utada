@@ -357,7 +357,7 @@ def test_tags_follow_the_files_of_a_moved_folder(db, tmp_path):
     assert not db.moved_folder(str(folder), str(new))  # nothing left at the old place
 
 
-def test_new_tags_take_a_color_no_tag_has_and_repeat_only_when_all_are_used():
+def test_new_tags_take_a_color_no_tag_has_and_never_repeat_one():
     from mosaicplayer.librarydb import TAG_COLORS
     db = LibraryDB(None)
     for i in range(len(TAG_COLORS)):
@@ -370,9 +370,43 @@ def test_new_tags_take_a_color_no_tag_has_and_repeat_only_when_all_are_used():
     db.delete_tag(gone.id)
     db.edit_tags(["C:/v/new.mp4"], add=["fresh"])
     assert next(t.color for t in db.tags() if t.name == "fresh") == gone.color
-    # All used: the least used, in the list's order
-    db.edit_tags(["C:/v/more.mp4"], add=["one more"])
-    assert next(t.color for t in db.tags() if t.name == "one more") == TAG_COLORS[0]
+    # All 24 used: more colors, still none repeated, none red, orange or yellow
+    import colorsys
+    for i in range(60):
+        db.edit_tags([f"C:/v/more {i}.mp4"], add=[f"more {i}"])
+    colors = [t.color for t in db.tags()]
+    assert len(colors) == len(TAG_COLORS) + 60 and len(set(colors)) == len(colors)
+    for c in [t.color for t in db.tags() if t.name.startswith("more ")]:  # (the made ones)
+        h, _l, _s = colorsys.rgb_to_hls(*(int(c[i:i + 2], 16) / 255 for i in (1, 3, 5)))
+        assert not (h * 360 < 70 or h * 360 > 345), c
+
+
+def test_tags_that_share_a_color_get_their_own_once(tmp_path):
+    """A library from before: tags took colors in turn from 10, so they repeat."""
+    import sqlite3
+    from mosaicplayer import librarydb
+    path = tmp_path / "library.db"
+    db = LibraryDB(path)
+    for i in range(14):
+        db.edit_tags([f"C:/v/{i}.mp4"], add=[f"tag {i}"])
+    db.close()
+    con = sqlite3.connect(path)
+    old = librarydb.TAG_COLORS[:10]
+    for tag_id, in con.execute("SELECT id FROM tag ORDER BY id").fetchall():
+        con.execute("UPDATE tag SET color = ? WHERE id = ?", (old[(tag_id - 1) % 10], tag_id))
+    con.execute("UPDATE tag SET color = NULL WHERE name = 'tag 13'")
+    con.execute("PRAGMA user_version = 3")
+    con.commit()
+    before = dict(con.execute("SELECT name, color FROM tag").fetchall())
+    con.close()
+    db = LibraryDB(path)
+    after = {t.name: t.color for t in db.tags()}
+    colored = [c for c in after.values() if c]
+    assert len(set(colored)) == len(colored)  # none shared now
+    assert after["tag 13"] is None  # no color stays so
+    kept = [n for n in before if before[n] and after[n] == before[n]]
+    assert len(kept) >= 10  # the first with each color kept it
+    assert (tmp_path / "library.v3.bak").exists()
 
 
 def test_a_folder_can_be_tagged_and_its_tags_follow_it(tmp_path):

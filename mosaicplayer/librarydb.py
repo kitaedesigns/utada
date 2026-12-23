@@ -21,6 +21,7 @@ database file is set aside and replaced (``recovered_from`` says where it went).
 
 from __future__ import annotations
 
+import colorsys
 import hashlib
 import json
 import logging
@@ -39,7 +40,7 @@ from .playlist import media_kind, natural_key
 log = logging.getLogger(__name__)
 
 FILE_NAME = "library.db"
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 FINGERPRINT_CHUNK = 1 << 20  # hash of the first and last 1 MB, plus the size
 MANUAL, SMART = "manual", "smart"
 FAVORITE = "Favorite"  # the built-in tag the ring's Favorite sets; always listed first
@@ -52,6 +53,41 @@ TAG_COLORS = ["#64b5f6", "#81c784", "#4dd0e1", "#9575cd", "#4db6ac", "#7986cb",
               "#1e88e5", "#9ccc65", "#00acc1", "#b39ddb", "#80cbc4", "#5c6bc0",
               "#f48fb1", "#ce93d8", "#8d6e63", "#78909c", "#43a047", "#7e57c2",
               "#ec407a", "#bcaaa4"]
+
+
+def tag_color(i: int) -> str:
+    """The ``i``-th tag color: TAG_COLORS, then as many more as needed, hues
+    spread by the golden angle over green to pink (no red, orange or yellow)
+    at three lightnesses, so no two tags ever need the same color."""
+    if i < len(TAG_COLORS):
+        return TAG_COLORS[i]
+    i -= len(TAG_COLORS)
+    hue = (75 + (i * 137.508) % 260) / 360  # 75°..335°: green, cyan, blue, purple, pink
+    light = (0.62, 0.74, 0.50)[(i // 7) % 3]
+    r, g, b = colorsys.hls_to_rgb(hue, light, 0.55)
+    return "#%02x%02x%02x" % (round(r * 255), round(g * 255), round(b * 255))
+
+
+def _spread_tag_colors(con):
+    """Tags sharing a color (they took them in turn from a short list): the
+    oldest keeps it, each other one takes the first color no tag has."""
+    if not con.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'tag'") \
+            .fetchone():
+        return
+    rows = con.execute("SELECT id, color FROM tag ORDER BY id").fetchall()
+    used, again = set(), []
+    for tag_id, color in rows:
+        if not color:
+            continue  # no color: left so
+        if color.lower() in used:
+            again.append(tag_id)
+        used.add(color.lower())
+    i = 0
+    for tag_id in again:
+        while tag_color(i) in used:
+            i += 1
+        used.add(tag_color(i))
+        con.execute("UPDATE tag SET color = ? WHERE id = ?", (tag_color(i), tag_id))
 
 _SCHEMA = """
 CREATE TABLE media (
@@ -336,6 +372,8 @@ class LibraryDB:
                 con.execute("ALTER TABLE media ADD COLUMN bookmarks TEXT")
             if version < 3:  # v3: each file's rotation
                 con.execute("ALTER TABLE media ADD COLUMN rotate INTEGER")
+            if version < 4:  # v4: tags that share a color get colors of their own
+                _spread_tag_colors(con)
             con.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             con.commit()
         con.execute("PRAGMA foreign_keys = OFF")
@@ -634,12 +672,13 @@ class LibraryDB:
                                     "color": self._free_color()})
 
     def _free_color(self) -> str:
-        """The first of TAG_COLORS no tag has; when all are taken, the least used."""
-        used: dict[str, int] = {}
-        for row in self.con.execute("SELECT color FROM tag"):
-            if row["color"]:
-                used[row["color"].lower()] = used.get(row["color"].lower(), 0) + 1
-        return min(TAG_COLORS, key=lambda c: (used.get(c, 0), TAG_COLORS.index(c)))
+        """The first color (TAG_COLORS, then ``tag_color``'s) no tag has."""
+        used = {row["color"].lower() for row in self.con.execute("SELECT color FROM tag")
+                if row["color"]}
+        i = 0
+        while tag_color(i) in used:
+            i += 1
+        return tag_color(i)
 
     def tags_of(self, path: str) -> list[str]:
         return self.tags_for([path]).get(path_key(path), [])
