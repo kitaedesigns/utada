@@ -303,3 +303,25 @@ def test_cached_thumbnails_never_wait_behind_new_ones(tmp_path):
     service.drop(["f" * 40])
     assert service.pending() == 0
     service.shutdown()
+
+
+def test_date_added_is_when_a_file_came_into_its_folder(tmp_path):
+    other, here = tmp_path / "other", tmp_path / "here"
+    other.mkdir()
+    here.mkdir()
+    (other / "old.mp4").write_bytes(b"o")  # made first, moved in last
+    (here / "new.mp4").write_bytes(b"n")
+    time.sleep(1.2)
+    before = time.time()
+    os.replace(other / "old.mp4", here / "old.mp4")
+    added = library.added_times(str(here))
+    assert added["old.mp4"] >= before - 0.5
+    assert added["new.mp4"] < before
+    items, _done = scan_folder(str(here))
+    by_name = {i.name: i for i in items}
+    assert by_name["old.mp4"].added > by_name["old.mp4"].created  # (created stays the first one)
+    assert [i.name for i in library.sort_items(items, "added", descending=True)] == [
+        "old.mp4", "new.mp4"]
+    assert "added" in library.SORT_FIELDS
+    # Rows made without it (playlists, tags) use the date created
+    assert FileItem("x", "x", VIDEO, 1, 5.0, 7.0).added == 7.0

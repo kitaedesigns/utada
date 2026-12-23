@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import os
 import re
+import struct
+import sys
 import time
 from dataclasses import dataclass
 
@@ -18,6 +20,7 @@ from .playlist import GIF, IMAGE, VIDEO, media_kind, natural_key
 SORT_FIELDS = {
     "name": "Name",
     "modified": "Date modified",
+    "added": "Date added",
     "created": "Date created",
     "size": "Size",
     "type": "Type",
@@ -53,6 +56,13 @@ class FileItem:
     missing: bool = False
     position: int | None = None
     item_id: int | None = None
+    # When the file came into its folder (moved, copied or saved there); see
+    # ``added_times``. Without it, the date it was created.
+    added: float = 0.0
+
+    def __post_init__(self):
+        if not self.added:
+            self.added = self.created
 
     @property
     def pixels(self) -> int | None:
@@ -61,7 +71,66 @@ class FileItem:
         return self.width * self.height
 
 
-def _item(entry: os.DirEntry) -> FileItem | None:
+def added_times(folder: str) -> dict[str, float]:
+    """When each entry of ``folder`` came into it, by name: NTFS's change time,
+    which a move, copy or save into the folder sets (Windows keeps no "date
+    added"; a rename or an edit sets it too). Read with the folder's listing in
+    one call per 64 KB of entries, no file opened. Empty where it can't be read
+    (then the date created stands in)."""
+    if sys.platform != "win32":
+        out = {}
+        try:
+            with os.scandir(folder) as it:
+                for e in it:
+                    try:
+                        out[e.name] = e.stat(follow_symlinks=False).st_ctime  # (change time here)
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+        return out
+    import ctypes
+    from ctypes import wintypes as W
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateFileW.restype = W.HANDLE
+    k.CreateFileW.argtypes = [W.LPCWSTR, W.DWORD, W.DWORD, ctypes.c_void_p, W.DWORD,
+                              W.DWORD, W.HANDLE]
+    k.GetFileInformationByHandleEx.argtypes = [W.HANDLE, ctypes.c_int, ctypes.c_void_p, W.DWORD]
+    k.CloseHandle.argtypes = [W.HANDLE]
+    # FILE_READ_ATTRIBUTES, share all, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS (a folder)
+    h = k.CreateFileW(_long(folder), 0x80, 7, None, 3, 0x02000000, None)
+    if h is None or h == W.HANDLE(-1).value:
+        return {}
+    out = {}
+    try:
+        buf = ctypes.create_string_buffer(64 * 1024)
+        kind = 15  # FileFullDirectoryRestartInfo, then FileFullDirectoryInfo
+        while k.GetFileInformationByHandleEx(h, kind, buf, len(buf)):
+            kind = 14
+            raw, at = buf.raw, 0
+            while True:
+                step, = struct.unpack_from("<I", raw, at)
+                change, = struct.unpack_from("<q", raw, at + 32)
+                size, = struct.unpack_from("<I", raw, at + 60)
+                name = raw[at + 68:at + 68 + size].decode("utf-16-le", "replace")
+                if change > 0:
+                    out[name] = change / 1e7 - 11644473600  # (100 ns since 1601)
+                if not step:
+                    break
+                at += step
+    finally:
+        k.CloseHandle(h)
+    return out
+
+
+def _long(path: str) -> str:
+    path = os.path.abspath(path)
+    if len(path) < 240 or path.startswith("\\\\"):
+        return path
+    return "\\\\?\\" + path
+
+
+def _item(entry: os.DirEntry, added: dict | None = None) -> FileItem | None:
     kind = media_kind(entry.name)
     if kind is None or entry.name.startswith("._"):
         return None
@@ -70,7 +139,8 @@ def _item(entry: os.DirEntry) -> FileItem | None:
     except OSError:
         return None
     created = getattr(st, "st_birthtime", st.st_ctime)
-    return FileItem(entry.path, entry.name, kind, st.st_size, st.st_mtime, created)
+    return FileItem(entry.path, entry.name, kind, st.st_size, st.st_mtime, created,
+                    added=(added or {}).get(entry.name, 0.0))
 
 
 def scan_folder(folder: str, recursive=False, limit=SCAN_LIMIT, cancelled=lambda: False):
@@ -83,6 +153,7 @@ def scan_folder(folder: str, recursive=False, limit=SCAN_LIMIT, cancelled=lambda
         if cancelled():
             return items, False
         current = pending.pop()
+        added = added_times(current)
         try:
             with os.scandir(current) as it:
                 for entry in it:
@@ -93,7 +164,7 @@ def scan_folder(folder: str, recursive=False, limit=SCAN_LIMIT, cancelled=lambda
                             continue
                     except OSError:
                         continue
-                    item = _item(entry)
+                    item = _item(entry, added)
                     if item is not None:
                         items.append(item)
                         if len(items) >= limit:
@@ -195,6 +266,7 @@ def sort_items(items: list[FileItem], field: str, descending=False) -> list[File
     value = {
         "modified": lambda i: i.modified,
         "created": lambda i: i.created,
+        "added": lambda i: i.added,
         "size": lambda i: i.size,
         "duration": lambda i: i.duration,
         "resolution": lambda i: i.pixels,
@@ -211,7 +283,7 @@ def sort_folders(folders: list[FileItem], field: str, descending=False) -> list[
     by_name = sorted(folders, key=lambda i: (natural_key(i.name), i.path.lower()))
     if field == "name":
         return by_name[::-1] if descending else by_name
-    if field in ("modified", "created"):
+    if field in ("modified", "created", "added"):  # (a folder's date added: its date created)
         return sorted(by_name, key=lambda i: getattr(i, field), reverse=descending)
     return by_name
 

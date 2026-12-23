@@ -43,10 +43,17 @@ log = logging.getLogger(__name__)
 
 ACCENT = QColor(76, 141, 255)
 PANEL = theme.PANEL
-COLUMNS = ("name", "type", "duration", "resolution", "size", "modified", "created", "tags")
+# (New columns go at the end, so saved widths keep their places; DEFAULT_ORDER
+# is how they are shown until the columns are dragged.)
+COLUMNS = ("name", "type", "duration", "resolution", "size", "modified", "created", "tags",
+           "added")
+DEFAULT_ORDER = ("name", "type", "duration", "resolution", "size", "modified", "added",
+                 "created", "tags")
 COLUMN_TITLES = {"name": "Name", "type": "Type", "duration": "Duration",
                  "resolution": "Resolution", "size": "Size", "modified": "Date modified",
-                 "created": "Date created", "tags": "Tags"}
+                 "created": "Date created", "tags": "Tags", "added": "Date added"}
+COLUMN_TIPS = {"added": "When the file came into this folder: moved, copied or saved here.\n"
+                        "(Windows keeps no date added: a rename or an edit counts too.)"}
 PIXMAP_CACHE = 600  # thumbnails kept in memory
 SCALED_CACHE = 400  # of them, ready-scaled for the grid's cells (a few screens' worth)
 PREFETCH_MS = 250  # how often the background asks for more off-screen thumbnails
@@ -424,6 +431,8 @@ class FileListModel(QAbstractTableModel):
     def headerData(self, section, orientation, role=Qt.DisplayRole):
         if orientation == Qt.Horizontal and role == Qt.DisplayRole:
             return COLUMN_TITLES[COLUMNS[section]]
+        if orientation == Qt.Horizontal and role == Qt.ToolTipRole:
+            return COLUMN_TIPS.get(COLUMNS[section])
         return None
 
     def data(self, index, role=Qt.DisplayRole):
@@ -572,6 +581,8 @@ def _cell(item: FileItem, column: str) -> str:
         return library.format_time(item.modified)
     if column == "created":
         return library.format_time(item.created)
+    if column == "added":
+        return library.format_time(item.added)
     return ""
 
 
@@ -2660,7 +2671,7 @@ class Sidebar(QWidget):
         columns not named keep their place after the named ones)."""
         header = self.table.horizontalHeader()
         names = [n for n in self.cfg.library_column_order if n in COLUMNS and n != "name"]
-        order = ["name"] + names + [n for n in COLUMNS if n not in names and n != "name"]
+        order = ["name"] + names + [n for n in DEFAULT_ORDER if n not in names and n != "name"]
         header.blockSignals(True)
         for visual, name in enumerate(order):
             logical = COLUMNS.index(name)

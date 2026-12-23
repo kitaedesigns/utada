@@ -33,8 +33,9 @@ CHOICES = {
     "app_mode": {"playback", "browse"},
     "enhance_preset": {"off", "standard", "sharp"},
     "library_kind": {"all", "video", "gif", "image"},
-    "library_sort": {"name", "modified", "created", "size", "type", "duration", "resolution"},
-    "library_playlist_sort": {"playlist", "name", "modified", "created", "size", "type",
+    "library_sort": {"name", "modified", "added", "created", "size", "type", "duration",
+                     "resolution"},
+    "library_playlist_sort": {"playlist", "name", "modified", "added", "created", "size", "type",
                               "duration", "resolution"},
 }
 
