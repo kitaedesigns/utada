@@ -6796,3 +6796,42 @@ def test_clip_marks_undo_redo_and_delete_from_their_right_click(app, window, cli
     assert t.clip_parts == [(1.0, 3.0)] and t.clip_in == 6.0
     window.clear_clip(t)
     c.remove_tiles(list(c.tiles))
+
+
+def test_a_folder_is_tagged_shows_in_its_tag_and_plays_its_videos(app, window, talks,
+                                                                  monkeypatch):
+    from mosaicplayer import sidebar as S
+    s, db = window.sidebar, window.library_db
+    sub = talks / "Tagged"
+    sub.mkdir()
+    for n in ("b.mp4", "a.mp4"):
+        (sub / n).write_bytes((talks / "t0.mp4").read_bytes())
+    s.add_root(str(talks))
+    s.show_location(str(talks))
+    assert _wait(app, lambda: any(f.path == str(sub) for f in s.model.folders))
+    # Tags… on a folder: the quick picker, for the folder
+    window.tagging.edit_tags([str(sub)])
+    picker = window._tag_picker
+    assert picker.title.text() == "Tags of “Tagged”"
+    picker.entry.setText("best of")
+    picker.add_from_entry()
+    picker.close()
+    assert db.tags_of(str(sub)) == ["best of"]
+    assert window.history.undo_label() == "Tag 1 folder"
+    # The Tags column and the grid's dots
+    assert _wait(app, lambda: s.model.tag_text.get(S._key(str(sub))) == "best of")
+    assert len(s.model.tag_colors[S._key(str(sub))]) == 1
+    # The tag's view: the folder, as a folder
+    tid = db.tag_id("best of")
+    s.show_location(f"{S.TAG}{tid}")
+    assert _wait(app, lambda: [f.path for f in s.model.folders] == [str(sub)])
+    assert all(i.kind != S.FOLDER for i in s.model.items)
+    # Playing the tag plays the folder's videos
+    assert S._tagged_media(db.tag_items(tid)) == [str(sub / "a.mp4"), str(sub / "b.mp4")]
+    # Renamed: the tag goes with it
+    s.show_location(str(talks))
+    monkeypatch.setattr(window, "_ask_name", lambda *a, **k: ("Still tagged", True))
+    window.rename_file(str(sub))
+    new = talks / "Still tagged"
+    assert _wait(app, lambda: window._job is None and new.is_dir())
+    assert db.tags_of(str(new)) == ["best of"]

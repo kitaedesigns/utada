@@ -478,7 +478,7 @@ class LibraryDB:
             rows = self.con.execute("SELECT path FROM media WHERE substr(key, 1, ?) = ?",
                                     (len(prefix), prefix)).fetchall()
         base = len(os.path.abspath(old).rstrip("\\/")) + 1
-        changed = False
+        changed = self.moved(old, new)  # the folder's own tags (folders can be tagged too)
         for row in rows:
             rest = os.path.abspath(row["path"])[base:]
             changed |= self.moved(row["path"], os.path.join(new, rest))
@@ -682,7 +682,9 @@ class LibraryDB:
                     for mid in ids:
                         self._delete("media_tag", "media_id = ? AND tag_id = ?", (mid, row["id"]))
         what = "Tag" if add and not remove else "Untag" if remove and not add else "Edit tags of"
-        return self._run(f"{what} {n} file{'s' if n != 1 else ''}", work)
+        folders = sum(1 for p in paths if os.path.isdir(p))
+        noun = ("folder" if folders == n else "item") if folders else "file"
+        return self._run(f"{what} {n} {noun}{'s' if n != 1 else ''}", work)
 
     def rename_tag(self, tag_id: int, name: str) -> Change:
         """Rename; renaming to another tag's name merges into that tag."""

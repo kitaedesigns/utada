@@ -373,3 +373,19 @@ def test_new_tags_take_a_color_no_tag_has_and_repeat_only_when_all_are_used():
     # All used: the least used, in the list's order
     db.edit_tags(["C:/v/more.mp4"], add=["one more"])
     assert next(t.color for t in db.tags() if t.name == "one more") == TAG_COLORS[0]
+
+
+def test_a_folder_can_be_tagged_and_its_tags_follow_it(tmp_path):
+    db = LibraryDB(None)
+    folder = tmp_path / "Talks"
+    folder.mkdir()
+    (folder / "a.mp4").write_bytes(b"a")
+    change = db.edit_tags([str(folder)], add=["keynote"])
+    assert change.label == "Tag 1 folder"
+    assert db.tags_of(str(folder)) == ["keynote"]
+    assert [i.path for i in db.tag_items(db.tag_id("keynote"))] == [str(folder)]
+    db.edit_tags([str(folder / "a.mp4")], add=["clip"])
+    new = tmp_path / "Best talks"
+    db.moved_folder(str(folder), str(new))  # (renamed by the app)
+    assert db.tags_of(str(new)) == ["keynote"] and db.tags_of(str(folder)) == []
+    assert db.tags_of(str(new / "a.mp4")) == ["clip"]

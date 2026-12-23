@@ -137,6 +137,7 @@ class FileListModel(QAbstractTableModel):
         self.kind, self.text, self.since = "all", "", None
         self.wants_thumbs = True  # Grid view (List view shows small ones too)
         self.tag_text: dict[str, str] = {}  # path key -> "tag, tag" (the Tags column)
+        self.tag_colors: dict[str, list] = {}  # path key -> its tags' colors (a folder's dots)
         self.tag_keys: set[str] | None = None  # the tag filter: only these paths
         self.accepts_drops = False  # a manual playlist view
         self.drop_folder: str | None = None  # the folder shown: files dropped here move in
@@ -186,8 +187,10 @@ class FileListModel(QAbstractTableModel):
         self.tag_keys = tag_keys
         self.apply()
 
-    def set_tag_text(self, tags: dict[str, list[str]]):
+    def set_tag_text(self, tags: dict[str, list[str]], colors: dict | None = None):
         self.tag_text = {k: ", ".join(v) for k, v in tags.items()}
+        colors = colors or {}
+        self.tag_colors = {k: [colors.get(librarydb.tag_key(n)) for n in v] for k, v in tags.items()}
         if self.rows:
             column = COLUMNS.index("tags")
             self.dataChanged.emit(self.index(0, column), self.index(len(self.rows) - 1, column))
@@ -603,11 +606,12 @@ FOLDER_NAME = QColor(236, 236, 240)  # a folder's name on its front (light gray)
 
 
 def paint_folder(p: QPainter, box: QRectF, thumbs: list, color: str | None = None,
-                 name: str = "", font: QFont | None = None):
+                 name: str = "", font: QFont | None = None, tags=None):
     """A solid folder filling ``box``: back with its tab, up to three of its
     files' thumbnails (None: not ready yet, False: none can be made) fanned
     out of it like papers, and the front over their lower part, in ``color``
-    (else the usual yellow), with ``name`` written along its bottom."""
+    (else the usual yellow), with ``name`` written along its bottom and a dot
+    for each of its ``tags`` (their colors) at the top right."""
     if color:
         tint = QColor(color)
         back_color, front_top, front_bottom = tint.darker(135), tint.lighter(108), tint
@@ -673,6 +677,12 @@ def paint_folder(p: QPainter, box: QRectF, thumbs: list, color: str | None = Non
             p.drawText(line.translated(0, 1), Qt.AlignHCenter | Qt.AlignVCenter, text)
             p.setPen(FOLDER_NAME)
             p.drawText(line, Qt.AlignHCenter | Qt.AlignVCenter, text)
+    if tags:  # the folder's tags: a dot each, along the top right (four at most)
+        d = max(6.0, fw * 0.06)
+        p.setPen(QPen(QColor(0, 0, 0, 120), 1))
+        for i, c in enumerate(tags[:4]):
+            p.setBrush(QColor(c or "#8e8e93"))
+            p.drawEllipse(QRectF(x + fw - r - (i + 1) * (d + 3), y + fh * 0.1 + 3, d, d))
     p.restore()
 
 
@@ -770,7 +780,8 @@ class ThumbDelegate(QStyledItemDelegate):
             # its name on its front, at the bottom.
             _small, name_font, _metrics = self._fonts(option.font)
             paint_folder(p, box, self.model.folder_thumbs(item) or [],
-                         self.model.folder_color(item.path), item.name, name_font)
+                         self.model.folder_color(item.path), item.name, name_font,
+                         self.model.tag_colors.get(_key(item.path)))
             p.restore()
             return
         p.fillPath(path, QColor(42, 42, 44))
@@ -1010,6 +1021,19 @@ class _Lister(QObject):
         self._tree_pool.shutdown(wait=False, cancel_futures=True)
 
 
+def _tagged_media(items) -> list[str]:
+    """A tag's files to play: its files, and a tagged folder's own media files
+    (in name order) where the folder is."""
+    out = []
+    for i in items:
+        if os.path.isdir(i.path):
+            found, _done = library.scan_folder(i.path)
+            out += [f.path for f in library.sort_items(found, "name")]
+        elif os.path.exists(i.path):
+            out.append(i.path)
+    return list(dict.fromkeys(out))
+
+
 def _file_item(entry) -> FileItem:
     """A row for a playlist or tag entry; a file that's gone is kept, marked missing."""
     path = entry.path
@@ -1017,6 +1041,9 @@ def _file_item(entry) -> FileItem:
     kind = media_kind(path) or VIDEO
     try:
         st = os.stat(path)
+        if os.path.isdir(path):  # a tagged folder
+            kind = FOLDER
+            name = os.path.basename(path.rstrip("\\/")) or path
         return FileItem(path, name, kind, st.st_size, st.st_mtime,
                         getattr(st, "st_birthtime", st.st_ctime),
                         position=entry.position, item_id=entry.item_id)
@@ -3141,6 +3168,7 @@ class Sidebar(QWidget):
     def _on_children(self, folder: str, children: list[str]):
         if folder == self.location:
             self.model.set_folders(children)
+            self._sync_tag_text()  # (its subfolders' tags)
             self._select_wanted()  # (a new folder: its row comes with the folders)
         self._children[folder] = children
         self._listed_at[folder] = time.monotonic()
@@ -3476,10 +3504,14 @@ class Sidebar(QWidget):
         # so nothing was selected and the drag carried nothing.
         keep = self.selected_paths() if getattr(self, "_keep_selection", None) else []
         self._keep_selection = []
+        if _ref(self.location) is not None:  # a tag's (or smart playlist's) folders: as folders
+            folders = [i for i in items if i.kind == FOLDER]
+            if folders:
+                items = [i for i in items if i.kind != FOLDER]
+                self.model.set_folders([(f.path, f.modified, f.created) for f in folders])
         self.model.set_items(items)
         self._prefetch.start()
-        if self.db is not None:
-            self.model.set_tag_text(self.db.tags_for([i.path for i in items]))
+        self._sync_tag_text()
         if keep:
             self.select_paths(keep)
         self._select_wanted()
@@ -3690,7 +3722,15 @@ class Sidebar(QWidget):
         if ref is not None:
             self._list(keep=True)
         else:
-            self.model.set_tag_text(self.db.tags_for([i.path for i in self.model.items]))
+            self._sync_tag_text()
+
+    def _sync_tag_text(self):
+        """The Tags column (and a tagged folder's dots): for the files and folders shown."""
+        if self.db is None:
+            return
+        paths = [i.path for i in self.model.items] + [f.path for f in self.model.folders]
+        colors = {librarydb.tag_key(t.name): t.color for t in self.db.tags()}
+        self.model.set_tag_text(self.db.tags_for(paths), colors)
 
     def _refresh_tag_filter(self):
         names = list(self.cfg.library_tag_filter) if self.db is not None else []
@@ -4186,6 +4226,9 @@ class Sidebar(QWidget):
                            "Remove from Favorites" if pinned else "Add to Favorites",
                            lambda: self.set_pinned(folders[0], not pinned))
             self._destination_action(menu, folders[0])
+            if self.tagging is not None:
+                menu.addAction(theme.icon("tag", theme.MUTED), "Tags…\tT",
+                               lambda: self.tagging.edit_tags(folders))
             self._color_menu(menu, folders)
             menu.addAction("Show in Explorer", lambda: reveal_in_explorer(folders[0]))
             menu.exec(where)
@@ -4278,7 +4321,7 @@ class Sidebar(QWidget):
             elif ref is not None:
                 tid = ref[1]
                 menu.addAction("Play in a tile", lambda: self.play_folder_requested.emit(
-                    [i.path for i in self.db.tag_items(tid) if os.path.exists(i.path)]))
+                    _tagged_media(self.db.tag_items(tid))))
                 menu.addAction("Filter by this tag", lambda: self.set_tag_filter(
                     [t.name for t in self.db.tags() if t.id == tid]))
                 menu.addSeparator()
@@ -4299,6 +4342,9 @@ class Sidebar(QWidget):
             menu.addAction("Remove from Favorites" if pinned else "Add to Favorites",
                            lambda: self.set_pinned(path, not pinned))
             self._destination_action(menu, path)
+            if self.tagging is not None:
+                menu.addAction(theme.icon("tag", theme.MUTED), "Tags…",
+                               lambda: self.tagging.edit_tags([path]))
             self._color_menu(menu, [path])
             if path in self.cfg.library_roots:
                 menu.addAction("Remove from library", lambda: self.remove_root(path))
