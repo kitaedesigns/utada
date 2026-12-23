@@ -2268,6 +2268,27 @@ class Canvas(QOpenGLWidget):
         x = seek.left() + seek.width() * best / duration
         return best if abs(x - pos.x()) <= 6 else None
 
+    def clip_mark_at(self, tile: Tile, pos: QPointF):
+        """The clip mark on the seek bar at ``pos``: ("in", None) for the In mark,
+        ("part", i) for a marked part (its band or its ends), else None."""
+        bars = self._bars_for(tile)
+        seek = bars.controls.get("seek") if bars is not None else None
+        duration = tile.progress()[1]
+        if seek is None or duration <= 0 or (tile.clip_in is None and not tile.clip_parts):
+            return None
+        if abs(pos.y() - seek.center().y()) > seek.height() / 2 + 6:
+            return None
+
+        def x(t):
+            return seek.left() + seek.width() * min(max(t / duration, 0.0), 1.0)
+
+        if tile.clip_in is not None and abs(x(tile.clip_in) - pos.x()) <= 6:
+            return ("in", None)
+        for i, (a, b) in enumerate(tile.clip_parts):
+            if x(a) - 6 <= pos.x() <= x(b) + 6:
+                return ("part", i)
+        return None
+
     def replace_with_random(self, tile: Tile, quiet=False) -> bool:
         in_use = {t.entry.path for t in self.tiles}
         choices = [p for p in siblings(tile.entry.path) if p not in in_use]

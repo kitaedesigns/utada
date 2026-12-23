@@ -760,7 +760,7 @@ class MainWindow(QMainWindow):
         c = self.canvas
         if c.cancel_pick():
             return  # right-click while choosing a tile to replace: cancel
-        menu = self.bookmark_menu(event.globalPos())
+        menu = self.bookmark_menu(event.globalPos()) or self.clip_mark_menu(event.globalPos())
         if menu is not None:
             menu.exec(event.globalPos())
             return
@@ -818,6 +818,53 @@ class MainWindow(QMainWindow):
             menu.addAction(f"Delete all {len(tile.bookmarks)} bookmarks",
                            lambda: on.remove_bookmark(tile))
         return menu
+
+    def clip_mark_menu(self, where) -> QMenu | None:
+        """Right-click on an In mark or a marked part (I/O) on a seek bar: jump
+        there, delete it, or clear them all. None when not on one."""
+        on = self._active_canvas()
+        pos = on.mapFromGlobal(where).toPointF()
+        tile = on.tile_at(pos)
+        mark = on.clip_mark_at(tile, pos) if tile is not None else None
+        if mark is None:
+            return None
+        menu = QMenu(self)
+        kind, i = mark
+        if kind == "in":
+            at = tile.clip_in
+            menu.addAction(f"Jump to {_clock(at)}", lambda: tile.seek_to(at, exact=True))
+            menu.addAction(theme.icon("trash", theme.DANGER), "Delete the In mark",
+                           lambda: self.delete_clip_mark(tile, "in"))
+        else:
+            a, b = tile.clip_parts[i]
+            menu.addAction(f"Jump to {_clock(a)}", lambda: tile.seek_to(a, exact=True))
+            menu.addAction(theme.icon("trash", theme.DANGER),
+                           f"Delete part {i + 1} ({_clock(a)}–{_clock(b)})",
+                           lambda: self.delete_clip_mark(tile, "part", i))
+        marks = len(tile.clip_parts) + (tile.clip_in is not None)
+        if marks > 1:
+            menu.addAction("Clear all clip parts", lambda: self.clear_clip(tile))
+        return menu
+
+    def delete_clip_mark(self, tile, kind: str, i: int | None = None):
+        """Delete the In mark, or one marked part (Ctrl+Z brings it back)."""
+        before = self._clip_marks(tile)
+        if kind == "in":
+            if tile.clip_in is None:
+                return
+            label = f"Deleted the In mark at {_clock(tile.clip_in)}"
+            tile.clip_in = None
+        else:
+            if i is None or not 0 <= i < len(tile.clip_parts):
+                return
+            a, b = tile.clip_parts[i]
+            label = f"Deleted clip part {i + 1} ({_clock(a)}–{_clock(b)})"
+            tile.clip_parts = [p for n, p in enumerate(tile.clip_parts) if n != i]
+        self._clip_changed(tile)
+        self._clip_step(tile, label, before)
+        self.canvas.update()
+        self.preview.canvas.update()
+        self.toast(label + ".", 2000, action=("Undo", self.undo))
 
     def show_tile_card(self, tile: Tile, where):
         """Middle click on a video (the wall or Browse's preview): its name and facts,
@@ -977,16 +1024,42 @@ class MainWindow(QMainWindow):
         """I: a part of the clip starts where the video is now."""
         if not self._clip_ready(tile):
             return
+        before = self._clip_marks(tile)
         tile.clip_in = round(tile.progress()[0], 3)
         self._clip_changed(tile)
+        self._clip_step(tile, f"In mark at {_clock(tile.clip_in)}", before)
         self.toast(f"Part {len(tile.clip_parts) + 1} from {_clock(tile.clip_in)}: "
                    "press O where it ends", 3000)
 
     def clear_clip(self, tile):
         """Shift+I: forget the parts and the In mark."""
+        before = self._clip_marks(tile)
         tile.clip_in, tile.clip_parts = None, []
         self._clip_changed(tile)
-        self.toast("Clip parts cleared", 1500)
+        if before != self._clip_marks(tile):
+            self._clip_step(tile, "Cleared the clip parts", before)
+            self.toast("Clip parts cleared", 1500, action=("Undo", self.undo))
+
+    @staticmethod
+    def _clip_marks(tile) -> tuple:
+        return tile.clip_in, list(tile.clip_parts)
+
+    def _clip_step(self, tile, label: str, before: tuple):
+        """I, O and Shift+I are undo steps (Ctrl+Z, Ctrl+Shift+Z): the marks go
+        back as they were, while the tile still shows that video."""
+        after = self._clip_marks(tile)
+        path = tile.entry.path
+
+        def put(marks):
+            if tile.closed or tile.entry.path != path or not any(
+                    tile in c.tiles for c in (self.canvas, self.preview.canvas)):
+                return  # (another file now, or closed: its marks went with it)
+            tile.clip_in, tile.clip_parts = marks[0], list(marks[1])
+            self._clip_changed(tile)
+            self.canvas.update()
+            self.preview.canvas.update()
+
+        self.history.push(Step(label, lambda: put(before), lambda: put(after)))
 
     def _clip_changed(self, tile):
         """While a clip is marked the video stops at its end (no loop, no next
@@ -1008,9 +1081,11 @@ class MainWindow(QMainWindow):
         if end - start < clips.MIN_CLIP_S:
             self.toast("The Out mark must come after the In mark (I)", 3000)
             return
+        before = self._clip_marks(tile)
         tile.clip_parts = [*tile.clip_parts, (start, end)]
         tile.clip_in = None
         self._clip_changed(tile)
+        self._clip_step(tile, f"Out mark at {_clock(end)}", before)
         n = len(tile.clip_parts)
         self.toast(f"Part {n} added ({_clock(start)}–{_clock(end)}; {_clock(clips.total(tile.clip_parts))} "
                    "in all). I and O for another part, Shift+O to save the clip",
@@ -1051,6 +1126,7 @@ class MainWindow(QMainWindow):
             self.cut_clip(ffmpeg, tile.entry.path, parts)
 
     def cut_clip(self, ffmpeg: str, path: str, parts):
+        waiting = self._clips_running() >= CLIPS_AT_ONCE  # (before this one counts)
         job = clips.ClipJob(ffmpeg, path, parts, self,
                             taken=[j.out for j in self._clip_jobs])
         self._clip_jobs.add(job)
@@ -1060,7 +1136,6 @@ class MainWindow(QMainWindow):
         self._show_task(task)
         what = (f"{_clock(parts[0][0])}–{_clock(parts[0][1])}" if len(parts) == 1
                 else f"{len(parts)} parts")
-        waiting = self._clips_running() >= CLIPS_AT_ONCE
         verb = "Waiting to cut" if waiting else "Cutting"
         # Its notice (the toast and the bell's list) shows its progress, with Cancel.
         self.toast(f"{verb} {what} of {os.path.basename(path)}…", 2500,
@@ -1122,7 +1197,7 @@ class MainWindow(QMainWindow):
 
     def _refresh_notice(self, notice):
         panel = self._notice_panel
-        if panel is not None and panel.isVisible():
+        if panel is not None and shiboken6.isValid(panel):  # (open or not: it shows it next time)
             panel.refresh(notice)
 
     def _take_notice(self, notice):
@@ -1131,7 +1206,7 @@ class MainWindow(QMainWindow):
             self.notices = [n for n in self.notices if n is not notice]
             self.footer.set_notices(len(self.notices))
         panel = self._notice_panel
-        if panel is not None and panel.isVisible():
+        if panel is not None and shiboken6.isValid(panel):  # (open or not: it shows it next time)
             panel.drop(notice)
 
     def open_in_losslesscut(self, path: str):
@@ -4040,7 +4115,7 @@ class MainWindow(QMainWindow):
             self.notices.insert(0, notice)
             del self.notices[notices.KEEP:]
             panel = self._notice_panel
-            if panel is not None and panel.isVisible():
+            if panel is not None and shiboken6.isValid(panel):  # (open or not: it shows it next time)
                 panel.add(notice)
         self.footer.set_notices(len(self.notices))
         self._toast.setText(text)

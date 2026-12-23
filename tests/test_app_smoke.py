@@ -6172,7 +6172,6 @@ def test_a_click_on_the_library_title_opens_explorer_a_right_click_shows_its_fol
 
 
 def test_i_and_o_mark_parts_and_shift_o_saves_them_as_one_clip(app, window, clips, monkeypatch):
-    from PySide6.QtTest import QTest
     from mosaicplayer import clips as C, tasks
     c = window.canvas
     window.resize(1400, 800)
@@ -6185,7 +6184,10 @@ def test_i_and_o_mark_parts_and_shift_o_saves_them_as_one_clip(app, window, clip
     monkeypatch.setattr(t, "progress", lambda: (at[0], 10.0))
 
     def key(k, mods=Qt.NoModifier):
-        QTest.keyClick(app.focusWidget() or window, k, mods)
+        # (the action bound to the key: offscreen the window is never active, so
+        # its shortcuts don't fire from key presses)
+        name = {Qt.Key_I: "I", Qt.Key_O: "O"}[k]
+        _run(window, ("Shift+" if mods & Qt.ShiftModifier else "") + name).trigger()
 
     key(Qt.Key_I)
     assert t.clip_in == 1.0
@@ -6741,3 +6743,56 @@ def test_folders_can_be_colored_undone_and_the_color_follows_a_rename(app, windo
     front = img.pixelColor(40, 110)  # (the front, left of the name)
     assert front.red() > 150 and front.green() < 120  # red, not the usual yellow
     s.set_folder_color([str(new)], None, undoable=False)
+
+
+def test_clip_marks_undo_redo_and_delete_from_their_right_click(app, window, clips):
+    c = window.canvas
+    window.resize(1400, 800)
+    window.show()
+    window.load([str(clips / "c0.mp4")])
+    assert _wait(app, lambda: len(c.tiles) == 1 and c._bars_for(c.tiles[0]) is not None)
+    t = c.tiles[0]
+    at = [1.0]
+    t.progress = lambda: (at[0], 10.0)
+    window.mark_clip_in(t)  # I
+    at[0] = 3.0
+    window.mark_clip_out(t)  # O
+    at[0] = 6.0
+    window.mark_clip_in(t)
+    assert t.clip_parts == [(1.0, 3.0)] and t.clip_in == 6.0
+    # Undo and redo, one mark at a time
+    window.undo()
+    assert t.clip_in is None and t.clip_parts == [(1.0, 3.0)]
+    window.undo()
+    assert t.clip_in == 1.0 and t.clip_parts == []
+    window.redo()
+    window.redo()
+    assert t.clip_parts == [(1.0, 3.0)] and t.clip_in == 6.0
+    # Shift+I clears: undoable too
+    window.clear_clip(t)
+    assert t.clip_parts == [] and t.clip_in is None
+    window.undo()
+    assert t.clip_parts == [(1.0, 3.0)] and t.clip_in == 6.0
+    # A right-click on the seek bar finds the mark under it
+    seek = c._bars_for(t).controls["seek"]
+
+    def x(sec):
+        return seek.left() + seek.width() * sec / 10.0
+
+    y = seek.center().y()
+    assert c.clip_mark_at(t, QPointF(x(6.0), y)) == ("in", None)
+    assert c.clip_mark_at(t, QPointF(x(2.0), y)) == ("part", 0)
+    assert c.clip_mark_at(t, QPointF(x(8.5), y)) is None
+    menu = window.clip_mark_menu(c.mapToGlobal(QPointF(x(2.0), y).toPoint()))
+    texts = [a.text() for a in menu.actions() if a.text()]
+    assert texts == ["Jump to 0:01", "Delete part 1 (0:01–0:03)", "Clear all clip parts"]
+    next(a for a in menu.actions() if a.text().startswith("Delete part")).trigger()
+    assert t.clip_parts == [] and t.clip_in == 6.0
+    assert window._toast_action.text() == "Undo"
+    window.delete_clip_mark(t, "in")
+    assert t.clip_in is None
+    window.undo()
+    window.undo()
+    assert t.clip_parts == [(1.0, 3.0)] and t.clip_in == 6.0
+    window.clear_clip(t)
+    c.remove_tiles(list(c.tiles))
