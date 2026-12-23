@@ -175,6 +175,7 @@ class MainWindow(QMainWindow):
             lambda: self.preview.canvas.tiles and self.save_clip(self.preview.canvas.tiles[0]))
         self.preview.delete_requested.connect(self.delete_files)
         self.preview.canvas.message.connect(self.toast)
+        self.preview.canvas.bookmarks_edited.connect(self._bookmarks_edited)
         self.preview.canvas.info_requested.connect(self.show_tile_card)
         self.body.addWidget(self.preview)
         # The Details panel (2.14) right of the wall: the current file, its
@@ -248,6 +249,7 @@ class MainWindow(QMainWindow):
         self.canvas.tiles_changed.connect(
             lambda: self.sidebar.set_open_paths([t.entry.path for t in self.canvas.tiles]))
         self.canvas.message.connect(self.toast)
+        self.canvas.bookmarks_edited.connect(self._bookmarks_edited)
         self.canvas.info_requested.connect(self.show_tile_card)
         # Plan 2.10: closing tiles (X, Del, Clear all) can be undone; one history
         # for every undoable action (2.11's moves join it).
@@ -777,6 +779,27 @@ class MainWindow(QMainWindow):
             self.classic_menu(tile, event.globalPos())  # Shift+right-click: the full menu
             return
         self.tile_ring(tile, event.globalPos())
+
+    def _bookmarks_edited(self, path: str, before, after, label: str):
+        """A bookmark added or deleted: one undo step (Ctrl+Z, Ctrl+Shift+Z). It
+        puts the bookmarks back on every tile showing the video, or in the
+        library if none is showing it any more."""
+        before, after = list(before), list(after)
+
+        def put(marks):
+            tiles = [t for c in (self.canvas, self.preview.canvas) for t in c.tiles
+                     if t.entry.path == path]
+            for t in tiles:
+                t.set_bookmarks(marks)  # (each saves them to the library too)
+            if not tiles and "://" not in path:
+                self.library_db.set_bookmarks(path, marks)
+            self.canvas.update()
+            self.preview.canvas.update()
+            self._refresh_details()
+
+        self.history.push(Step(label, lambda: put(before), lambda: put(after)))
+        if len(after) < len(before):  # (adding says so already)
+            self.toast(f"{label}.", action=("Undo", self.undo))
 
     def bookmark_menu(self, where) -> QMenu | None:
         """Right-click on a bookmark's mark on a seek bar: jump there, delete it,

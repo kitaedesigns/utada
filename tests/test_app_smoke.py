@@ -6665,3 +6665,35 @@ def test_places_opens_at_once_from_what_was_listed_last_time(app, tmp_path, monk
         pump(app, 0.2)
         win.deleteLater()
         pump(app, 0.1)
+
+
+def test_bookmarks_undo_and_redo(app, window, talks):
+    c, db = window.canvas, window.library_db
+    path = str(talks / "t2.mp4")
+    window.load([path])
+    assert _wait(app, lambda: len(c.tiles) == 1)  # (no frame needed: the time is set below)
+    t = c.tiles[0]
+    t.progress = lambda: (0.5, 2.0)
+    c.add_bookmark(t)
+    t.progress = lambda: (1.5, 2.0)
+    c.add_bookmark(t)
+    assert t.bookmarks == [0.5, 1.5]
+    assert window.history.undo_label().startswith("Bookmark at")
+    window.undo()  # the second one goes
+    assert t.bookmarks == [0.5] and db.media_info(path)[1] == [0.5]
+    window.redo()
+    assert t.bookmarks == [0.5, 1.5]
+    c.remove_bookmark(t, 0.5)  # (its menu's Delete bookmark): with Undo in its notice
+    assert t.bookmarks == [1.5] and window._toast_action.text() == "Undo"
+    c.remove_bookmark(t)  # all of them
+    assert t.bookmarks == []
+    window.undo()
+    assert t.bookmarks == [1.5]
+    window.undo()
+    assert t.bookmarks == [0.5, 1.5] and db.media_info(path)[1] == [0.5, 1.5]
+    # The tile gone (closed without an undo step here): undo puts them back in the library
+    window.redo()
+    assert t.bookmarks == [1.5] and db.media_info(path)[1] == [1.5]
+    c.remove_tiles([t])
+    window.undo()
+    assert db.media_info(path)[1] == [0.5, 1.5]

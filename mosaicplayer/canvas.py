@@ -73,6 +73,9 @@ class Canvas(QOpenGLWidget):
     tiles_changed = Signal()
     selection_changed = Signal()
     message = Signal(str)
+    # A video's bookmarks changed (B, Delete bookmark): path, before, after, what
+    # happened. The window makes it one undo step.
+    bookmarks_edited = Signal(str, object, object, str)
     hover_changed = Signal()  # the tile under the mouse changed (the Details panel)
     info_requested = Signal(object, object)  # middle click on a tile: (tile, global QPoint)
     solo_changed = Signal()  # a tile was focused, or the wall came back
@@ -2213,13 +2216,23 @@ class Canvas(QOpenGLWidget):
         if any(abs(b - at) < 1.0 for b in tile.bookmarks):
             self.message.emit(f"There is a bookmark at {_fmt(at)} already")
             return
+        before = list(tile.bookmarks)
         tile.set_bookmarks([*tile.bookmarks, at])
         self.message.emit(f"Bookmark at {_fmt(at)} (Left/Right jump between bookmarks)")
+        self.bookmarks_edited.emit(tile.entry.path, before, list(tile.bookmarks),
+                                   f"Bookmark at {_fmt(at)}")
         self.update()
 
     def remove_bookmark(self, tile: Tile, at: float | None = None):
         """One bookmark, or with ``at`` None all of the video's."""
+        before = list(tile.bookmarks)
         tile.set_bookmarks([] if at is None else [b for b in tile.bookmarks if b != at])
+        if tile.bookmarks != before:
+            gone = len(before) - len(tile.bookmarks)
+            self.bookmarks_edited.emit(
+                tile.entry.path, before, list(tile.bookmarks),
+                f"Deleted the bookmark at {_fmt(at)}" if at is not None and gone == 1
+                else f"Deleted {gone} bookmark{'s' * (gone != 1)}")
         self.update()
 
     def jump_bookmark(self, tile: Tile, step: int) -> bool:
