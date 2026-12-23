@@ -3397,7 +3397,11 @@ class MainWindow(QMainWindow):
         self._sync_details()
 
     def eventFilter(self, obj, event):
-        if obj in (self._toast, self._toast_action, self._toast_close) and obj.isVisible():
+        # (Events come in while the window is still being built: before the notice
+        # exists, nothing here is about it.)
+        toast = self._toast if "_toast_close" in self.__dict__ else None
+        if (toast is not None and obj in (toast, self._toast_action, self._toast_close)
+                and obj.isVisible()):
             # The mouse on a notice keeps it up (to read it, or press Undo).
             if event.type() == QEvent.Enter:
                 self._toast_timer.stop()
