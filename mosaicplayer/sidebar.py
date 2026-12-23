@@ -599,10 +599,7 @@ FOLDER_COLORS = (("Red", "#e5484d"), ("Orange", "#f76b15"), ("Yellow", "#f5c542"
                  ("Purple", "#8e4ec6"), ("Pink", "#d6409f"), ("Gray", "#8b8d98"))
 
 
-def _readable_on(color: QColor) -> QColor:
-    """Dark text on a light color, white on a dark one."""
-    lum = 0.299 * color.red() + 0.587 * color.green() + 0.114 * color.blue()
-    return QColor(40, 30, 10) if lum > 150 else QColor(255, 255, 255)
+FOLDER_NAME = QColor(236, 236, 240)  # a folder's name on its front (light gray)
 
 
 def paint_folder(p: QPainter, box: QRectF, thumbs: list, color: str | None = None,
@@ -663,16 +660,19 @@ def paint_folder(p: QPainter, box: QRectF, thumbs: list, color: str | None = Non
     edge.setAlpha(150)
     p.setPen(QPen(edge, 1))
     p.drawLine(QPointF(x + r, top + 0.5), QPointF(x + fw - r, top + 0.5))  # its lit edge
-    if name:  # the name on the front, at the bottom
-        if font is not None:
-            p.setFont(font)
-        metrics = QFontMetrics(p.font())
+    if name:  # the name on the front, at the bottom: semi-bold, light gray
+        semi = QFont(font if font is not None else p.font())
+        semi.setWeight(QFont.DemiBold)
+        p.setFont(semi)
+        metrics = QFontMetrics(semi)
         line = QRectF(x + fw * 0.07, y + fh - metrics.height() - fh * 0.06,
                       fw * 0.86, metrics.height())
         if line.top() > top + 2:  # (only when the front is tall enough for it)
-            p.setPen(_readable_on(front_bottom))
-            p.drawText(line, Qt.AlignHCenter | Qt.AlignVCenter,
-                       metrics.elidedText(name, Qt.ElideMiddle, int(line.width())))
+            text = metrics.elidedText(name, Qt.ElideMiddle, int(line.width()))
+            p.setPen(QColor(0, 0, 0, 90))  # a soft shadow keeps it readable on light colors
+            p.drawText(line.translated(0, 1), Qt.AlignHCenter | Qt.AlignVCenter, text)
+            p.setPen(FOLDER_NAME)
+            p.drawText(line, Qt.AlignHCenter | Qt.AlignVCenter, text)
     p.restore()
 
 
