@@ -200,6 +200,10 @@ def main(argv=None):
     # However the app quits, stop the players and render threads first.
     app.aboutToQuit.connect(win.canvas.shutdown)
     win.show_at_start(fullscreen=args.fullscreen or cfg.start_fullscreen)
+    from . import STARTED
+    import time
+    logging.getLogger("mosaicplayer").info("start: window shown after %.0f ms",
+                                           (time.monotonic() - STARTED) * 1000)
     if args.no_save_config:
         win.save_session = lambda: None  # and the last session is left as it was
     if args.inputs:

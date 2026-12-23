@@ -6606,3 +6606,62 @@ def test_notices_go_after_two_seconds_and_wait_while_the_mouse_is_on_them(app, w
     assert t.isActive() and t.interval() == W.TOAST_LEAVE_MS
     assert window.notices[0].text == "Moved 3 files"  # (the bell's list keeps it)
     window._hide_toast()
+
+
+def test_places_opens_at_once_from_what_was_listed_last_time(app, tmp_path, monkeypatch):
+    from mosaicplayer import sidebar as S
+    from mosaicplayer.config import Config
+    from mosaicplayer.window import MainWindow
+    root = tmp_path / "Library"
+    for a in ("A", "B"):
+        (root / a / "inner").mkdir(parents=True)
+    calls = []
+
+    def build(cfg):
+        monkeypatch.setattr(cfg, "save", lambda: None)
+        win = MainWindow(cfg)
+        win.resize(1400, 800)
+        return win
+
+    cfg = Config(autoplay_audio="none", library_roots=[str(root)])
+    win = build(cfg)
+    win.show()
+    s = win.sidebar
+    folder = s._items_for(str(root))[0]
+    folder.setExpanded(True)
+    assert _wait(app, lambda: folder.childCount() == 2)
+    a = next(folder.child(i) for i in range(2) if folder.child(i).text(0) == "A")
+    a.setExpanded(True)
+    assert _wait(app, lambda: a.childCount() == 1)
+    win.close()
+    pump(app, 0.2)
+    win.deleteLater()
+    pump(app, 0.1)
+    assert os.path.isfile(S._places_cache_path())
+    # The next start: the open folders have their subfolders before anything is listed
+    orig = S._Lister.subfolders
+    monkeypatch.setattr(S._Lister, "subfolders",
+                        lambda self, folder, urgent=False: (calls.append(folder),
+                                                            orig(self, folder, urgent))[1])
+    win = build(cfg)
+    try:
+        s = win.sidebar
+        folder = s._items_for(str(root))[0]
+        assert folder.isExpanded() and folder.childCount() == 2  # (no event loop yet)
+        a = next(folder.child(i) for i in range(2) if folder.child(i).text(0) == "A")
+        assert a.isExpanded() and a.child(0).text(0) == "inner"
+        # Each is listed again once, in the background (a rebuild doesn't ask twice)
+        win.show()
+        pump(app, 0.5)
+        assert calls.count(str(root)) == 1 and calls.count(str(root / "A")) == 1
+        # A folder made meanwhile shows when the listing comes
+        (root / "C").mkdir()
+        s._listed_at.clear()
+        s._load_tree()
+        folder = s._items_for(str(root))[0]
+        assert _wait(app, lambda: folder.childCount() == 3)
+    finally:
+        win.close()
+        pump(app, 0.2)
+        win.deleteLater()
+        pump(app, 0.1)

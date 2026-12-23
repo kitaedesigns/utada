@@ -913,6 +913,9 @@ class _Lister(QObject):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="library")
+        # Places' subfolders on their own thread: at start a few hundred folders
+        # left open are listed again, and the files shouldn't wait behind them.
+        self._tree_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="library-tree")
         self.generation = 0
         self.db = None  # R22: tagged files renamed outside the app are found again
 
@@ -960,16 +963,19 @@ class _Lister(QObject):
         self._pool.submit(_logged(lambda: self.samples.emit(folder,
                                                            library.folder_samples(folder))))
 
-    def subfolders(self, folder: str):
+    def subfolders(self, folder: str, urgent=False):
+        """``urgent``: the folder shown (its subfolders lead the grid), with the
+        files; otherwise a folder opened in Places, on Places' own thread."""
         def work():
             # Every subfolder, like a directory (also empty ones: files can be
             # dragged into them).
             self.children.emit(folder, library.subfolder_entries(folder))
-        self._pool.submit(_logged(work))
+        (self._pool if urgent else self._tree_pool).submit(_logged(work))
 
     def shutdown(self):
         self.generation += 1
         self._pool.shutdown(wait=False, cancel_futures=True)
+        self._tree_pool.shutdown(wait=False, cancel_futures=True)
 
 
 def _file_item(entry) -> FileItem:
@@ -1051,6 +1057,45 @@ def drop_copies(paths: list[str], folder: str) -> bool:
     def drive(p):
         return os.path.splitdrive(os.path.abspath(p))[0].casefold()
     return any(drive(p) != drive(folder) for p in paths)
+
+
+PLACES_CACHE = "places.json"  # beside the thumbnails: Places' open folders' subfolders
+PLACES_KEPT = 400  # folders in it at most
+FRESH_S = 5.0  # a folder listed this recently isn't listed again when Places is rebuilt
+ASKED_S = 10.0  # a listing asked for this recently is still coming: not asked again
+
+
+def _places_cache_path() -> str:
+    from .thumbs import cache_dir
+    return os.path.join(os.path.dirname(cache_dir()), PLACES_CACHE)
+
+
+def _load_places_cache() -> dict:
+    """The subfolders of the folders left open in Places, as listed last time:
+    Places opens as it was at once (each is listed again in the background)."""
+    import json
+    try:
+        with open(_places_cache_path(), encoding="utf-8") as f:
+            data = json.load(f)
+        return {str(folder): [(str(p), 0.0, 0.0) for p in subs if isinstance(p, str)]
+                for folder, subs in data.items() if isinstance(subs, list)}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def _save_places_cache(children: dict, open_folders: set):
+    import json
+    keep = {folder: [p for p, *_t in subs] for folder, subs in children.items()
+            if folder in open_folders}
+    keep = dict(list(keep.items())[:PLACES_KEPT])
+    path = _places_cache_path()
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(keep, f)
+        os.replace(path + ".tmp", path)
+    except OSError:
+        log.warning("couldn't keep Places for next time", exc_info=True)
 
 
 def this_pc_folders() -> list[str]:
@@ -2204,7 +2249,17 @@ class Sidebar(QWidget):
         self.tree.customContextMenuRequested.connect(self._tree_menu)
         # Folders left open and headings left closed: kept through a rebuild and
         # between sessions (Config.library_tree_expanded / library_tree_closed).
-        self._open_keys: set[tuple] = {tuple(k.split("\n")) for k in self.cfg.library_tree_expanded}
+        # (The second pane's Places start closed: only the first pane's are kept,
+        # and opening them all twice made the start slow.)
+        self._open_keys: set[tuple] = (set() if self.secondary else
+                                       {tuple(k.split("\n")) for k in self.cfg.library_tree_expanded})
+        # Folder rows by path (``_items_for`` without walking the tree), and each
+        # folder's subfolders as last listed: a rebuild fills open folders from
+        # these at once, and a listing that brings nothing new changes nothing.
+        self._tree_index: dict[str, list] = {}
+        self._children: dict[str, list] = {} if self.secondary else _load_places_cache()
+        self._listed_at: dict[str, float] = {}  # when each folder's subfolders came
+        self._asked: dict[str, float] = {}  # Places' listings on their way (since when)
         self._closed_groups: set[str] = set(self.cfg.library_tree_closed)
         self._reopen_scroll: int | None = None
         self._reopening: set[str] = set()  # reopened folders whose subfolders are coming
@@ -2772,6 +2827,7 @@ class Sidebar(QWidget):
     def _load_tree(self):
         self._reopen_scroll = (self.tree.verticalScrollBar().value()
                                if self._initial_tree_scroll is None else self._initial_tree_scroll)
+        self._tree_index = {}  # (clear() deletes the rows)
         self.tree.clear()
         # Favourite folders first (☆ on any folder row, or right-click it).
         group = self._group("Favorites")
@@ -2829,6 +2885,7 @@ class Sidebar(QWidget):
         if self._initial_tree_scroll is None:  # (still restoring: keep the old one)
             c.library_tree_scroll = self.tree.verticalScrollBar().value()
         c.library_pane_sizes = [str(n) for n in self.panes.sizes()] if two else []
+        _save_places_cache(self._children, {k[-1] for k in self._open_keys})
         c.library_active_pane = 2 if two and self.active is self.pane else 1
         if two:
             self.pane.cfg.sync()
@@ -2993,6 +3050,7 @@ class Sidebar(QWidget):
         item.setIcon(0, theme.icon("drive" if drive else "folder"))
         item.setData(0, ROLE_PATH, path)
         item.setChildIndicatorPolicy(QTreeWidgetItem.ShowIndicator)  # children load on expand
+        self._tree_index.setdefault(path, []).append(item)
         return item
 
     def _collapsed(self, item: QTreeWidgetItem):
@@ -3019,26 +3077,46 @@ class Sidebar(QWidget):
             if item.data(0, ROLE_PATH) != THIS_PC:
                 return
         else:
-            self._open_keys.add(self._key(item))
-            self._keep_tree_state()
+            key = self._key(item)
+            if key not in self._open_keys:  # (reopening one left open changes nothing)
+                self._open_keys.add(key)
+                self._keep_tree_state()
         path = item.data(0, ROLE_PATH)
         if (not path or path.startswith("::")
                 or item.data(0, Qt.UserRole + 2)):
             return
         item.setData(0, Qt.UserRole + 2, True)  # loaded (or loading)
-        self.lister.subfolders(path)
+        known = self._children.get(path)
+        if known is not None:  # listed before: its subfolders show at once
+            self._fill(item, known)
+        now = time.monotonic()
+        waiting = now - self._asked.get(path, -ASKED_S) < ASKED_S  # (one that never came: ask again)
+        if not waiting and (known is None or now - self._listed_at.get(path, -FRESH_S) >= FRESH_S):
+            self._asked[path] = now
+            self.lister.subfolders(path)  # (and again, in case they changed)
+
+    def _fill(self, item: QTreeWidgetItem, children):
+        """A folder row's subfolder rows; those left open open again."""
+        item.takeChildren()
+        for path, *_times in children:
+            item.addChild(self._folder_item(path))
+        item.setChildIndicatorPolicy(QTreeWidgetItem.ShowIndicator if children
+                                     else QTreeWidgetItem.DontShowIndicator)
+        self._reopen(item)
 
     def _on_children(self, folder: str, children: list[str]):
         if folder == self.location:
             self.model.set_folders(children)
             self._select_wanted()  # (a new folder: its row comes with the folders)
+        self._children[folder] = children
+        self._listed_at[folder] = time.monotonic()
+        self._asked.pop(folder, None)
+        paths = [path for path, *_times in children]
         for item in self._items_for(folder):
-            item.takeChildren()
-            for path, *_times in children:
-                item.addChild(self._folder_item(path))
-            if not children:
-                item.setChildIndicatorPolicy(QTreeWidgetItem.DontShowIndicator)
-            self._reopen(item)
+            if item.childCount() == len(paths) and all(
+                    item.child(i).data(0, ROLE_PATH) == p for i, p in enumerate(paths)):
+                continue  # the same subfolders (filled from what was known): leave them
+            self._fill(item, children)
         if folder in self._reopening:  # (the rows come back a folder at a time)
             self._reopening.discard(folder)
             if self._reopen_scroll is not None:
@@ -3047,6 +3125,22 @@ class Sidebar(QWidget):
                 self._reopen_scroll = None
 
     def _items_for(self, folder: str):
+        """The rows showing ``folder`` (a folder can be in Favorites, Folders and
+        This PC at once), in the order the tree was always searched: from the
+        bottom heading up."""
+        if _is_folder(folder):
+            alive = []
+            for item in self._tree_index.get(folder, ()):
+                try:
+                    if item.treeWidget() is self.tree:
+                        alive.append(item)
+                except RuntimeError:  # (deleted with its parent)
+                    pass
+            if alive:
+                self._tree_index[folder] = alive
+            else:
+                self._tree_index.pop(folder, None)
+            return sorted(alive, key=self._walk_order)
         found = []
         stack = [self.tree.topLevelItem(i) for i in range(self.tree.topLevelItemCount())]
         while stack:
@@ -3055,6 +3149,17 @@ class Sidebar(QWidget):
                 found.append(item)
             stack += [item.child(i) for i in range(item.childCount())]
         return found
+
+    def _walk_order(self, item: QTreeWidgetItem) -> tuple:
+        """Where a row comes in the tree's search (last heading first, a row before
+        its children, the last child first)."""
+        at = []
+        while item is not None:
+            parent = item.parent()
+            at.append(-(parent.indexOfChild(item) if parent is not None
+                        else self.tree.indexOfTopLevelItem(item)))
+            item = parent
+        return tuple(reversed(at))
 
     def _tree_selected(self, item, _previous=None):
         if item is None:
@@ -3281,7 +3386,7 @@ class Sidebar(QWidget):
         if not keep:
             self.model.folders = []
         self._listing_gen = self.lister.list(folders, recursive)
-        self.lister.subfolders(self.location)  # shown first in the grid
+        self.lister.subfolders(self.location, urgent=True)  # shown first in the grid
 
     def _prefetch_step(self):
         """Queue the next few off-screen thumbnails, going on from what's in view
@@ -3317,6 +3422,11 @@ class Sidebar(QWidget):
     def _on_listed(self, gen: int, items, complete: bool):
         if gen != self._listing_gen:
             return
+        if not getattr(self, "_logged_first", False) and not self.secondary:
+            self._logged_first = True
+            from . import STARTED
+            log.info("start: library listed (%d files) after %.0f ms", len(items),
+                     (time.monotonic() - STARTED) * 1000)
         self.complete = complete
         if self._relisting and _same_files(self.model.items, items):
             # The folder was listed again and nothing that we show changed
@@ -3532,6 +3642,10 @@ class Sidebar(QWidget):
         """Folders moved (``moved``: key of the old place -> the new path): a pane
         showing one (or a folder in it) shows it at its new place, and Places
         lists the old and new parent folders again."""
+        for pane in (self, self.pane):
+            if pane is not None:
+                pane._children.clear()  # (subfolders as known: some are gone or renamed)
+                pane._listed_at.clear()
         for pane in (self, self.pane):
             if pane is None or not shiboken6.isValid(pane):
                 continue
