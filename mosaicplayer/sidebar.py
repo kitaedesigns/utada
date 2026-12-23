@@ -1651,6 +1651,9 @@ class _Tree(QTreeWidget):
         if path is not None and event.button() == Qt.LeftButton:
             self.star_clicked.emit(path)
             return
+        if event.button() == Qt.RightButton:
+            event.accept()  # only the menu: the row isn't selected, nothing opens
+            return
         super().mousePressEvent(event)
 
     def _target(self, event):
@@ -3534,6 +3537,19 @@ class Sidebar(QWidget):
                     rest = os.path.abspath(loc)[len(old.rstrip("\\/")) + 1:]
                     pane.show_location(os.path.join(new, rest) if rest else new)
                     break
+        # Folders left open in Places stay open at their new place.
+        def follow(p):
+            if not _is_folder(p):
+                return p
+            k = _key(p)
+            for old, new in moved.items():
+                if _inside_key(k, old):
+                    rest = os.path.abspath(p)[len(old.rstrip("\\/")) + 1:]
+                    return os.path.join(new, rest) if rest else new
+            return p
+
+        self._open_keys = {tuple(follow(p) for p in key) for key in self._open_keys}
+        self._keep_tree_state()
         parents = set()
         for old, new in moved.items():
             parents.add(os.path.dirname(old.rstrip("\\/")))
@@ -4052,6 +4068,9 @@ class Sidebar(QWidget):
             else:
                 menu.addAction("Add as a library folder", lambda: self.add_root(path, show=False))
             menu.addAction("Show in Explorer", lambda: reveal_in_explorer(path))
+            drive = os.path.splitdrive(path.rstrip("\\/"))[1] == ""
+            menu.addAction("Rename…", lambda: self.rename_requested.emit(path)).setEnabled(
+                not drive and os.path.isdir(path))
             menu.addSeparator()
         menu.addAction("Open folder…", self.ask_folder)
         menu.exec(self.tree.viewport().mapToGlobal(pos))

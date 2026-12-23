@@ -6441,3 +6441,45 @@ def test_the_zoom_dock_shows_while_zoomed_and_its_slider_and_reset_work(app, win
     window.remove_tiles([t])
     assert _wait(app, lambda: not dock.isVisible())
 
+
+def test_a_folder_is_renamed_from_places_and_right_click_doesnt_open_it(app, window, talks,
+                                                                         monkeypatch):
+    from PySide6.QtCore import QEvent
+    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtWidgets import QApplication
+    s, tree, db = window.sidebar, window.sidebar.tree, window.library_db
+    sub = talks / "Best of"
+    sub.mkdir()
+    clip = sub / "b.mp4"
+    clip.write_bytes((talks / "t0.mp4").read_bytes())
+    db.edit_tags([str(clip)], add=["keeper"])
+    s.add_root(str(talks))
+    window.cfg.library_pinned = [str(sub)]
+    s._load_tree()
+    s.show_location(str(talks))
+    pump(app, 0.3)
+    # A right-click on a folder in Places: its menu only, the pane stays where it is
+    fav = s._items_for(str(sub))[0]  # (under Favorites)
+    point = QPointF(tree.visualItemRect(fav).center())
+    for kind, buttons in ((QEvent.MouseButtonPress, Qt.RightButton),
+                          (QEvent.MouseButtonRelease, Qt.NoButton)):
+        QApplication.sendEvent(tree.viewport(), QMouseEvent(
+            kind, point, tree.viewport().mapToGlobal(point), Qt.RightButton, buttons,
+            Qt.NoModifier))
+    pump(app, 0.2)
+    assert s.location == str(talks)
+    # Rename it: the folder, its tags, the favorite and a pane showing it follow; undo
+    monkeypatch.setattr(window, "_ask_name", lambda *a, **k: ("Greatest", True))
+    s.show_location(str(sub))
+    pump(app, 0.2)
+    window.rename_file(str(sub))  # (Rename… in Places' menu sends the folder here)
+    new = talks / "Greatest"
+    assert _wait(app, lambda: window._job is None and new.is_dir())
+    assert not sub.exists()
+    assert db.tags_of(str(new / "b.mp4")) == ["keeper"]
+    assert window.cfg.library_pinned == [str(new)]
+    assert _wait(app, lambda: s.location == str(new))
+    window.undo()
+    assert _wait(app, lambda: window._job is None and sub.is_dir() and not new.exists())
+    assert db.tags_of(str(clip)) == ["keeper"]
+    assert window.cfg.library_pinned == [str(sub)]

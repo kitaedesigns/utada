@@ -389,3 +389,29 @@ def test_a_folder_moves_to_another_drive(tmp_path, other_drive):
     r = F.send(str(src), str(other_drive), copy=False)
     assert r.copied and not src.exists()
     assert (other_drive / "set" / "sub" / "b.mp4").stat().st_size == 1000
+
+
+def test_a_folder_is_renamed_with_everything_in_it(tmp_path):
+    folder = tmp_path / "Talks"
+    (folder / "sub").mkdir(parents=True)
+    (folder / "sub" / "a.mp4").write_bytes(b"a")
+    (tmp_path / "Taken").mkdir()
+    target = F.rename_folder_target(str(folder), "Best talks. ")
+    assert target == str(tmp_path / "Best talks")  # (Windows drops trailing dots and spaces)
+    with pytest.raises(F.OperationError):
+        F.rename_folder_target(str(folder), "Taken")
+    with pytest.raises(F.OperationError):
+        F.rename_folder_target(str(folder), "bad:name")
+    with pytest.raises(F.OperationError):
+        F.rename_folder_target(str(folder), "CON")
+    with pytest.raises(F.OperationError):
+        F.rename_folder_target(os.path.splitdrive(str(tmp_path))[0] + "\\", "X")
+    result = F.rename_folder(str(folder), target)
+    assert (tmp_path / "Best talks" / "sub" / "a.mp4").read_bytes() == b"a"
+    assert not folder.exists() and not result.copied
+    F.undo(result.source, result.target, False)
+    assert (folder / "sub" / "a.mp4").exists()
+    # Only the case of its name: allowed
+    target = F.rename_folder_target(str(folder), "TALKS")
+    F.rename_folder(str(folder), target)
+    assert os.listdir(tmp_path).count("TALKS") == 1 and "Talks" not in os.listdir(tmp_path)

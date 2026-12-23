@@ -258,10 +258,12 @@ def _transfer_folder(source: str, target: str, copy: bool, progress=None) -> Res
     """Move (or copy) a folder and everything in it to ``target``. A move within
     a drive is a rename; across drives the folder is copied, then the original
     removed. Never merges into or overwrites a folder that is there."""
-    if inside(target, source):
-        raise OperationError("a folder can't go inside itself")
-    if os.path.exists(long_path(target)):
-        raise OperationError("a folder with that name is there")
+    case_only = os.path.normcase(os.path.abspath(source)) == os.path.normcase(os.path.abspath(target))
+    if not case_only:  # (a rename that only changes the case of the name is fine)
+        if inside(target, source):
+            raise OperationError("a folder can't go inside itself")
+        if os.path.exists(long_path(target)):
+            raise OperationError("a folder with that name is there")
     rename = not copy and _same_drive(source, target)
     try:
         os.makedirs(long_path(os.path.dirname(target)), exist_ok=True)
@@ -454,6 +456,26 @@ def rename_target(source: str, name: str) -> str:
             and os.path.exists(long_path(target))):
         raise OperationError("a file with that name is already there")
     return target
+
+
+def rename_folder_target(source: str, name: str) -> str:
+    """The full path folder ``source`` gets when renamed to ``name`` (in the
+    folder it is in). Raises OperationError with a readable reason."""
+    name = valid_name(name)
+    if name.split(".")[0].upper() in _RESERVED:
+        raise OperationError("Windows keeps that name for itself")
+    src = os.path.abspath(source).rstrip("\\/")
+    if os.path.splitdrive(src)[1] in ("", "\\", "/"):
+        raise OperationError("a drive can't be renamed here")
+    target = os.path.join(os.path.dirname(src), name)
+    if os.path.normcase(target) != os.path.normcase(src) and os.path.exists(long_path(target)):
+        raise OperationError("something with that name is already there")
+    return target
+
+
+def rename_folder(source: str, target: str, progress=None) -> Result:
+    """Rename a folder (from ``rename_folder_target``); everything in it goes along."""
+    return _transfer_folder(source, target, copy=False, progress=progress)
 
 
 def rename(source: str, target: str, progress=None) -> Result:

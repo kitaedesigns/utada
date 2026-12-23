@@ -170,6 +170,7 @@ in the middle of the ring) for all options.
 | Ctrl+B, Ctrl+Shift+G, Ctrl+Shift+L | library on/off, thumbnails, details (drag column headings to reorder them) |
 | Double-click or Enter in the library | add the selected files to the wall |
 | Drag a folder in the library | onto another folder (in the list or in Places) to move it there with everything in it (Ctrl: copy); undoable; tags, tiles and the library follow it. Drives, library folders, favorites and Desktop, Downloads… are only ever copied |
+| F2, or right-click a folder in Places > Rename… | rename the file or folder (a folder's tags, favorites and tiles follow it); Ctrl+Z renames it back |
 | Click the folder name at the top of the library | open that folder in Explorer; right-click: the folders it is in, from the drive down (click one to go there), Open in Explorer, Copy path |
 | Drag from empty space in the library | draw a selection box (in List view, also from a column right of Name); Ctrl or Shift keeps what was selected; dragging a thumbnail or name still drags the files |
 | Ctrl+O, Ctrl+Shift+O, Ctrl+L | open videos, folder, wall layout |

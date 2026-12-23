@@ -2214,6 +2214,9 @@ class MainWindow(QMainWindow):
         if self._job is not None:
             self.toast("Wait for the files being moved first.", 2500)
             return
+        if os.path.isdir(fileops.long_path(path)):
+            self.rename_folder(path)
+            return
         old = os.path.basename(path)
         if not os.path.isfile(fileops.long_path(path)):
             self.toast(f"{old}: the file is gone.", NOTICE_MS)
@@ -2233,6 +2236,53 @@ class MainWindow(QMainWindow):
             self.preview.show_file("")  # Browse's preview lets go of it too
         self._run_job([(old, lambda progress: fileops.rename(path, target, progress))],
                       "Renaming", lambda results: self._rename_done(path, results, closed))
+
+    def rename_folder(self, path: str):
+        """Rename a folder (Places' or the library's Rename): tiles of files in it
+        close and come back from the renamed folder; tags, playlists, favorites,
+        library folders, destinations and the panes follow; undoable."""
+        old = os.path.basename(path.rstrip("\\/")) or path
+        name, ok = self._ask_name("Rename folder", "New name:", old, select=True)
+        if not ok or name.strip() == old:
+            return
+        try:
+            target = fileops.rename_folder_target(path, name)
+        except fileops.OperationError as e:
+            self.toast(f"Can't rename “{old}”: {e}.", NOTICE_MS)
+            return
+        if os.path.basename(target) == old:
+            return
+        closed, _advanced = self._free_files([path])
+        self._run_job([(old, lambda progress: fileops.rename_folder(path, target, progress))],
+                      "Renaming", lambda results: self._rename_done(path, results, closed))
+
+    def _follow_folder_settings(self, folders: dict) -> bool:
+        """Folders moved or renamed (key of the old place -> new path): library
+        folders, favorites and destinations in them follow. True if any did."""
+        changed = False
+
+        def follow(paths):
+            nonlocal changed
+            out = []
+            for p in paths:
+                new = _follow(p, folders)
+                changed |= new is not None
+                out.append(new or p)
+            return out
+
+        self.cfg.library_roots = follow(self.cfg.library_roots)
+        self.cfg.library_pinned = follow(self.cfg.library_pinned)
+        moved_dest = False
+        for d in self.destinations:
+            new = d.path and _follow(d.path, folders)
+            if new:
+                d.path, moved_dest, changed = new, True, True
+        if moved_dest:
+            destinations.save(self.destinations)
+            self._sync_send()
+        if changed:
+            self.cfg.save()
+        return changed
 
     def new_folder(self, parent: str | None = None):
         """Make a folder: in ``parent``, or in the folder the library shows. It shows
@@ -2386,7 +2436,10 @@ class MainWindow(QMainWindow):
             else:
                 changed.append(self.library_db.moved(old, new))
         if folders:
+            settings = self._follow_folder_settings(folders)
             self.sidebar.follow_moved(folders)
+            if settings:
+                self.sidebar._load_tree()  # (renamed library folders, favorites, destinations)
         if any(changed):
             self.tagging.changed.emit()
 
