@@ -238,6 +238,9 @@ class Config:
     max_playing: int = 0
     library_roots: list = field(default_factory=list)
     library_pinned: list = field(default_factory=list)
+    # Folder colors (right-click a folder > Color): the folder's key (normcased
+    # path) -> "#rrggbb". They follow a folder that is moved or renamed.
+    folder_colors: dict = field(default_factory=dict)
     # Places: the folders left open (each its place in the tree, parts joined by
     # a newline) and the headings left closed (Tags starts closed).
     library_tree_expanded: list = field(default_factory=list)

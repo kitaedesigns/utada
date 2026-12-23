@@ -2403,6 +2403,12 @@ class MainWindow(QMainWindow):
 
         self.cfg.library_roots = follow(self.cfg.library_roots)
         self.cfg.library_pinned = follow(self.cfg.library_pinned)
+        colors = {}  # folder colors (keys: the folders' keys)
+        for k, color in self.cfg.folder_colors.items():
+            new = _follow(k, folders)
+            changed |= new is not None
+            colors[_key(new) if new else k] = color
+        self.cfg.folder_colors = colors
         moved_dest = False
         for d in self.destinations:
             new = d.path and _follow(d.path, folders)

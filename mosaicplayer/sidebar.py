@@ -120,6 +120,7 @@ class FileListModel(QAbstractTableModel):
     def __init__(self, service: ThumbService, parent=None):
         super().__init__(parent)
         self.service = service
+        self.folder_color = lambda path: None  # (the sidebar's: a folder's color)
         self.items: list[FileItem] = []  # everything listed
         self.rows: list[FileItem] = []  # shown: filtered and sorted
         self.keys: dict[str, str] = {}  # path -> cache key
@@ -451,7 +452,7 @@ class FileListModel(QAbstractTableModel):
         if role == Qt.ForegroundRole and item.missing:
             return QColor(142, 142, 147)
         if role == Qt.DecorationRole and column == "name" and item.kind == FOLDER:
-            return theme.icon("folder", theme.MUTED)
+            return theme.icon("folder", self.folder_color(item.path) or theme.MUTED)
         if role == Qt.DecorationRole and column == "name":
             # An icon, not a pixmap: views draw a pixmap at its own size, an icon
             # at the table's icon size.
@@ -592,12 +593,29 @@ def _cell(item: FileItem, column: str) -> str:
 FOLDER_BACK = QColor(196, 140, 40)
 FOLDER_FRONT_TOP = QColor(246, 196, 82)
 FOLDER_FRONT_BOTTOM = QColor(228, 168, 52)
+# Folder colors (right-click a folder > Color), in the menu's order.
+FOLDER_COLORS = (("Red", "#e5484d"), ("Orange", "#f76b15"), ("Yellow", "#f5c542"),
+                 ("Green", "#30a46c"), ("Teal", "#12a594"), ("Blue", "#3e7bfa"),
+                 ("Purple", "#8e4ec6"), ("Pink", "#d6409f"), ("Gray", "#8b8d98"))
 
 
-def paint_folder(p: QPainter, box: QRectF, thumbs: list):
+def _readable_on(color: QColor) -> QColor:
+    """Dark text on a light color, white on a dark one."""
+    lum = 0.299 * color.red() + 0.587 * color.green() + 0.114 * color.blue()
+    return QColor(40, 30, 10) if lum > 150 else QColor(255, 255, 255)
+
+
+def paint_folder(p: QPainter, box: QRectF, thumbs: list, color: str | None = None,
+                 name: str = "", font: QFont | None = None):
     """A solid folder filling ``box``: back with its tab, up to three of its
     files' thumbnails (None: not ready yet, False: none can be made) fanned
-    out of it like papers, and the front over their lower part."""
+    out of it like papers, and the front over their lower part, in ``color``
+    (else the usual yellow), with ``name`` written along its bottom."""
+    if color:
+        tint = QColor(color)
+        back_color, front_top, front_bottom = tint.darker(135), tint.lighter(108), tint
+    else:
+        back_color, front_top, front_bottom = FOLDER_BACK, FOLDER_FRONT_TOP, FOLDER_FRONT_BOTTOM
     fw = min(box.width() * 0.8, box.height() * 1.22)
     fh = fw * 0.76
     x, y = box.center().x() - fw / 2, box.center().y() - fh / 2 + fh * 0.02
@@ -610,7 +628,7 @@ def paint_folder(p: QPainter, box: QRectF, thumbs: list):
     back.addRoundedRect(QRectF(x, y + fh * 0.1, fw, fh * 0.9), r, r)
     tab = QPainterPath()
     tab.addRoundedRect(QRectF(x, y, fw * 0.4, fh * 0.2), r, r)
-    p.fillPath(back.united(tab), FOLDER_BACK)
+    p.fillPath(back.united(tab), back_color)
     # The papers: back one first, each a little turned.
     papers = list(thumbs[:3])
     spots = {1: [(0.0, 0.0)], 2: [(-0.1, -4), (0.1, 4)],
@@ -638,11 +656,23 @@ def paint_folder(p: QPainter, box: QRectF, thumbs: list):
     top = y + fh * (0.56 if papers else 0.26)
     front.addRoundedRect(QRectF(x, top, fw, y + fh - top), r, r)
     shade = QLinearGradient(0, top, 0, y + fh)
-    shade.setColorAt(0, FOLDER_FRONT_TOP)
-    shade.setColorAt(1, FOLDER_FRONT_BOTTOM)
+    shade.setColorAt(0, front_top)
+    shade.setColorAt(1, front_bottom)
     p.fillPath(front, shade)
-    p.setPen(QPen(QColor(255, 236, 180, 150), 1))
+    edge = QColor(front_top.lighter(130))
+    edge.setAlpha(150)
+    p.setPen(QPen(edge, 1))
     p.drawLine(QPointF(x + r, top + 0.5), QPointF(x + fw - r, top + 0.5))  # its lit edge
+    if name:  # the name on the front, at the bottom
+        if font is not None:
+            p.setFont(font)
+        metrics = QFontMetrics(p.font())
+        line = QRectF(x + fw * 0.07, y + fh - metrics.height() - fh * 0.06,
+                      fw * 0.86, metrics.height())
+        if line.top() > top + 2:  # (only when the front is tall enough for it)
+            p.setPen(_readable_on(front_bottom))
+            p.drawText(line, Qt.AlignHCenter | Qt.AlignVCenter,
+                       metrics.elidedText(name, Qt.ElideMiddle, int(line.width())))
     p.restore()
 
 
@@ -736,9 +766,11 @@ class ThumbDelegate(QStyledItemDelegate):
         path = QPainterPath()
         path.addRoundedRect(box, 4, 4)
         if item.kind == FOLDER:  # a solid folder with a few of its files peeking out
-            # (on the list's own background: a box behind it looked selected)
-            paint_folder(p, box, self.model.folder_thumbs(item) or [])
-            self._name(p, option, item, cell, box, selected)
+            # (on the list's own background: a box behind it looked selected);
+            # its name on its front, at the bottom.
+            _small, name_font, _metrics = self._fonts(option.font)
+            paint_folder(p, box, self.model.folder_thumbs(item) or [],
+                         self.model.folder_color(item.path), item.name, name_font)
             p.restore()
             return
         p.fillPath(path, QColor(42, 42, 44))
@@ -2085,6 +2117,7 @@ class Sidebar(QWidget):
         self.cfg = config
         self.service = service or ThumbService(parent=self)
         self.model = FileListModel(self.service, self)
+        self.model.folder_color = self.folder_color
         self.model.sort_requested.connect(self._header_sort)
         self.model.reorder_requested.connect(self._reorder)
         self.model.files_dropped.connect(self._files_into_playlist)
@@ -3047,7 +3080,8 @@ class Sidebar(QWidget):
         name = os.path.basename(path.rstrip("\\/")) or path
         item = QTreeWidgetItem([name])
         drive = os.path.splitdrive(path.rstrip("\\/"))[1] == ""
-        item.setIcon(0, theme.icon("drive" if drive else "folder"))
+        color = self.folder_color(path)
+        item.setIcon(0, theme.icon("drive" if drive else "folder", color or theme.MUTED))
         item.setData(0, ROLE_PATH, path)
         item.setChildIndicatorPolicy(QTreeWidgetItem.ShowIndicator)  # children load on expand
         self._tree_index.setdefault(path, []).append(item)
@@ -3532,6 +3566,86 @@ class Sidebar(QWidget):
         return [self.model.rows[r] for r in rows if r < len(self.model.rows)]
 
     # --- tags and playlists (R22) ---
+
+    # --- folder colors ---
+
+    def folder_color(self, path: str) -> str | None:
+        return self.cfg.folder_colors.get(_key(path)) if _is_folder(path) else None
+
+    def _color_menu(self, menu: QMenu, folders: list[str]):
+        """Color ▸ the palette, and No color (for these folders)."""
+        sub = menu.addMenu(tagui.swatch(self.folder_color(folders[0]) or FOLDER_FRONT_BOTTOM.name()),
+                           "Color")
+        now = {self.folder_color(f) for f in folders}
+        for label, color in FOLDER_COLORS:
+            act = sub.addAction(tagui.swatch(color), label,
+                                lambda c=color: self.set_folder_color(folders, c))
+            act.setCheckable(True)
+            act.setChecked(now == {color})
+        sub.addSeparator()
+        sub.addAction("No color", lambda: self.set_folder_color(folders, None)).setEnabled(
+            now != {None})
+
+    def set_folder_color(self, folders: list[str], color: str | None, undoable=True):
+        """Color these folders (None: the usual yellow); Ctrl+Z puts it back."""
+        keys = [_key(f) for f in folders if _is_folder(f)]
+        before = {k: self.cfg.folder_colors.get(k) for k in keys}
+        if all(v == color for v in before.values()):
+            return
+
+        def put(colors: dict):
+            table = dict(self.cfg.folder_colors)
+            for k, c in colors.items():
+                if c:
+                    table[k] = c
+                else:
+                    table.pop(k, None)
+            self.owner().cfg.folder_colors = table
+            self.owner()._folder_colors_changed()
+
+        put({k: color for k in keys})
+        tagging = getattr(self.owner(), "tagging", None)
+        if undoable and tagging is not None:
+            from .undo import Step
+            n = len(keys)
+            what = (f"“{os.path.basename(os.path.normpath(folders[0])) or folders[0]}”" if n == 1
+                    else f"{n} folders")
+            tagging.history.push(Step(f"Colored {what}" if color else f"Took the color off {what}",
+                                      lambda: put(before), lambda: put({k: color for k in keys})))
+
+    def owner(self) -> "Sidebar":
+        """The first pane (the second pane's settings are its, but shared)."""
+        return getattr(self, "host", None) or self
+
+    def _folder_colors_changed(self):
+        """Show the colors everywhere: Places' icons, the grids and lists."""
+        self._save.start()
+        for p in (self, getattr(self, "pane", None)):
+            if p is None:
+                continue
+            for item in p._tree_index_items():
+                path = item.data(0, ROLE_PATH)
+                drive = os.path.splitdrive(path.rstrip("\\/"))[1] == ""
+                if not item.data(0, ROLE_GROUP) and p._is_plain_folder_row(item):
+                    item.setIcon(0, theme.icon("drive" if drive else "folder",
+                                               p.folder_color(path) or theme.MUTED))
+            p.grid.viewport().update()
+            p.table.viewport().update()
+
+    def _tree_index_items(self):
+        for items in list(self._tree_index.values()):
+            for item in items:
+                try:
+                    if item.treeWidget() is self.tree:
+                        yield item
+                except RuntimeError:
+                    pass
+
+    @staticmethod
+    def _is_plain_folder_row(item) -> bool:
+        """A folder row with the folder icon (destinations keep their swatch)."""
+        parent = item.parent()
+        return parent is None or parent.data(0, ROLE_PATH) != GROUP + "destinations"
 
     def set_tagging(self, tagging):
         """Turn on the Playlists and Tags sections (the window's ``tagui.Tagging``)."""
@@ -4072,6 +4186,7 @@ class Sidebar(QWidget):
                            "Remove from Favorites" if pinned else "Add to Favorites",
                            lambda: self.set_pinned(folders[0], not pinned))
             self._destination_action(menu, folders[0])
+            self._color_menu(menu, folders)
             menu.addAction("Show in Explorer", lambda: reveal_in_explorer(folders[0]))
             menu.exec(where)
             return
@@ -4184,6 +4299,7 @@ class Sidebar(QWidget):
             menu.addAction("Remove from Favorites" if pinned else "Add to Favorites",
                            lambda: self.set_pinned(path, not pinned))
             self._destination_action(menu, path)
+            self._color_menu(menu, [path])
             if path in self.cfg.library_roots:
                 menu.addAction("Remove from library", lambda: self.remove_root(path))
             else:

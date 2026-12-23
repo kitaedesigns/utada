@@ -6697,3 +6697,47 @@ def test_bookmarks_undo_and_redo(app, window, talks):
     c.remove_tiles([t])
     window.undo()
     assert db.media_info(path)[1] == [0.5, 1.5]
+
+
+def test_folders_can_be_colored_undone_and_the_color_follows_a_rename(app, window, talks,
+                                                                       monkeypatch):
+    from PySide6.QtCore import QRectF
+    from PySide6.QtGui import QImage, QPainter
+    from PySide6.QtWidgets import QMenu
+    from mosaicplayer import sidebar as S
+    s = window.sidebar
+    sub = talks / "Colored"
+    sub.mkdir()
+    s.add_root(str(talks))
+    s.show_location(str(talks))
+    assert _wait(app, lambda: any(f.path == str(sub) for f in s.model.folders))
+    # The menu: Color with the palette and No color
+    menu = QMenu(s)
+    s._color_menu(menu, [str(sub)])
+    acts = {a.text(): a for a in menu.actions()}
+    color_menu = acts["Color"].menu()
+    labels = [a.text() for a in color_menu.actions() if a.text()]
+    assert labels == [name for name, _c in S.FOLDER_COLORS] + ["No color"]
+    red = S.FOLDER_COLORS[0][1]
+    next(a for a in color_menu.actions() if a.text() == "Red").trigger()
+    assert s.folder_color(str(sub)) == red and s.model.folder_color(str(sub)) == red
+    assert window.history.undo_label() == "Colored “Colored”"
+    window.undo()
+    assert s.folder_color(str(sub)) is None
+    window.redo()
+    assert s.folder_color(str(sub)) == red
+    # Renamed: the color goes with it
+    monkeypatch.setattr(window, "_ask_name", lambda *a, **k: ("Red ones", True))
+    window.rename_file(str(sub))
+    new = talks / "Red ones"
+    assert _wait(app, lambda: window._job is None and new.is_dir())
+    assert s.folder_color(str(new)) == red and s.folder_color(str(sub)) is None
+    # A colored folder with its name on the front draws (the grid's cell)
+    img = QImage(200, 160, QImage.Format_ARGB32)
+    img.fill(0)
+    p = QPainter(img)
+    S.paint_folder(p, QRectF(0, 0, 200, 160), [], red, "Red ones")
+    p.end()
+    front = img.pixelColor(40, 110)  # (the front, left of the name)
+    assert front.red() > 150 and front.green() < 120  # red, not the usual yellow
+    s.set_folder_color([str(new)], None, undoable=False)
