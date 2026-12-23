@@ -43,10 +43,15 @@ SCHEMA_VERSION = 3
 FINGERPRINT_CHUNK = 1 << 20  # hash of the first and last 1 MB, plus the size
 MANUAL, SMART = "manual", "smart"
 FAVORITE = "Favorite"  # the built-in tag the ring's Favorite sets; always listed first
-# New tags' colours, in turn. No red, orange or yellow: the plan keeps red for
-# destructive actions and has no orange or yellow anywhere (2.14).
+# New tags' colours: the first no tag has, else the least used. No red, orange
+# or yellow: the plan keeps red for destructive actions and has no orange or
+# yellow anywhere (2.14). Neighbours differ in hue, so tags made one after
+# another never look alike.
 TAG_COLORS = ["#64b5f6", "#81c784", "#4dd0e1", "#9575cd", "#4db6ac", "#7986cb",
-              "#f06292", "#ba68c8", "#a1887f", "#90a4ae"]
+              "#f06292", "#ba68c8", "#a1887f", "#90a4ae",
+              "#1e88e5", "#9ccc65", "#00acc1", "#b39ddb", "#80cbc4", "#5c6bc0",
+              "#f48fb1", "#ce93d8", "#8d6e63", "#78909c", "#43a047", "#7e57c2",
+              "#ec407a", "#bcaaa4"]
 
 _SCHEMA = """
 CREATE TABLE media (
@@ -625,9 +630,16 @@ class LibraryDB:
         row = self.con.execute("SELECT id FROM tag WHERE key = ?", (tag_key(name),)).fetchone()
         if row:
             return row["id"]
-        n = self.con.execute("SELECT count(*) FROM tag").fetchone()[0]
         return self._insert("tag", {"name": clean_tag(name), "key": tag_key(name),
-                                    "color": TAG_COLORS[n % len(TAG_COLORS)]})
+                                    "color": self._free_color()})
+
+    def _free_color(self) -> str:
+        """The first of TAG_COLORS no tag has; when all are taken, the least used."""
+        used: dict[str, int] = {}
+        for row in self.con.execute("SELECT color FROM tag"):
+            if row["color"]:
+                used[row["color"].lower()] = used.get(row["color"].lower(), 0) + 1
+        return min(TAG_COLORS, key=lambda c: (used.get(c, 0), TAG_COLORS.index(c)))
 
     def tags_of(self, path: str) -> list[str]:
         return self.tags_for([path]).get(path_key(path), [])

@@ -355,3 +355,21 @@ def test_tags_follow_the_files_of_a_moved_folder(db, tmp_path):
     assert sorted(os.path.basename(p) for p in db.all_tagged()) == ["a.mp4", "b.mp4",
                                                                     "settled.mp4"]
     assert not db.moved_folder(str(folder), str(new))  # nothing left at the old place
+
+
+def test_new_tags_take_a_color_no_tag_has_and_repeat_only_when_all_are_used():
+    from mosaicplayer.librarydb import TAG_COLORS
+    db = LibraryDB(None)
+    for i in range(len(TAG_COLORS)):
+        db.edit_tags([f"C:/v/{i}.mp4"], add=[f"tag {i}"])
+    colors = [t.color for t in db.tags()]
+    assert len(TAG_COLORS) >= 24 and len(set(colors)) == len(colors) == len(TAG_COLORS)
+    assert not {"#f44336", "#ff9800", "#ffeb3b"} & set(TAG_COLORS)  # (no red, orange, yellow)
+    # A deleted tag's color is the next one's
+    gone = next(t for t in db.tags() if t.name == "tag 5")
+    db.delete_tag(gone.id)
+    db.edit_tags(["C:/v/new.mp4"], add=["fresh"])
+    assert next(t.color for t in db.tags() if t.name == "fresh") == gone.color
+    # All used: the least used, in the list's order
+    db.edit_tags(["C:/v/more.mp4"], add=["one more"])
+    assert next(t.color for t in db.tags() if t.name == "one more") == TAG_COLORS[0]
