@@ -3981,7 +3981,7 @@ class MainWindow(QMainWindow):
             "License: GPL-3.0-or-later.</p>")
 
     def toast(self, text: str, ms: int = 3500, action: tuple[str, object] | None = None):
-        """A notice at the bottom left, above the footer, with a ✕ (and ``action``:
+        """A notice at the top right, under the menu bar, with a ✕ (and ``action``:
         (button text, callback), e.g. Undo). It also goes in the footer bell's
         list, where it stays until you close it."""
         if self.notices and self.notices[0].text == text and action is None:
@@ -4003,18 +4003,19 @@ class MainWindow(QMainWindow):
         button, close = self._toast_action, self._toast_close
         self._toast_action_slot = action[1] if action else None
         h = self._toast.height()
-        x = 16
-        top = (self.footer.mapTo(self, QPoint(0, 0)).y() if self.footer.isVisible()
-               else self.height())
-        y = top - h - 12
+        # At the top right, under the menu bar: off the library and the footer.
+        if action:
+            button.setText(action[0])
+            button.adjustSize()
+            button.setFixedHeight(h)
+        width = self._toast.width() + 8 + (button.width() + 8 if action else 0) + h
+        x = max(16, self.width() - 16 - width)
+        y = self.centralWidget().mapTo(self, QPoint(0, 0)).y() + 12
         self._toast.move(x, y)
         self._toast.show()
         self._toast.raise_()
         right = x + self._toast.width() + 8
         if action:
-            button.setText(action[0])
-            button.adjustSize()
-            button.setFixedHeight(h)
             button.move(right, y)
             button.show()
             button.raise_()
