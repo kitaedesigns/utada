@@ -6332,22 +6332,20 @@ def test_the_library_comes_back_as_it_was_left(app, talks, monkeypatch):
     close(win)
     saved = copy.deepcopy(cfg)
     assert saved.library_split and saved.library_active_pane == 2
-    assert saved.library_current == str(talks / "t3.mp4")
-    assert saved.library_pane2["library_current"] == str(sub / "b.mp4")
     assert saved.library_pane2["library_folder"] == str(sub)
-    # The next start: two panes, each in its folder on its file, the second in use,
-    # the divider where it was and Places as it was
+    # The next start: two panes, each in its folder, the second in use, the divider
+    # where it was and Places as it was; no file is chosen (no video reopens)
     win = open_window(saved)
     try:
         s = win.sidebar
         assert s.pane is not None and s.pane.isVisible()
         assert s.location == str(talks) and s.pane.location == str(sub)
         assert s.active is s.pane
-        assert _wait(app, lambda: s.model.item(s._view().currentIndex().row()) is not None
-                     and s.model.item(s._view().currentIndex().row()).path == str(talks / "t3.mp4"))
-        assert _wait(app, lambda: s.pane.model.item(s.pane._view().currentIndex().row()) is not None
-                     and s.pane.model.item(s.pane._view().currentIndex().row()).path
-                     == str(sub / "b.mp4"))
+        assert _wait(app, lambda: s.model.rowCount() > 0 and s.pane.model.rowCount() > 0)
+        pump(app, 0.3)
+        assert s.model.item(s._view().currentIndex().row()) is None
+        assert s.pane.model.item(s.pane._view().currentIndex().row()) is None
+        assert not win.canvas.tiles and not win.preview.canvas.tiles
         now = s.panes.sizes()
         assert abs(now[0] / sum(now) - left[0] / sum(left)) < 0.05
         tops = {s.tree.topLevelItem(i).text(0): s.tree.topLevelItem(i)

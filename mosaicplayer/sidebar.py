@@ -2089,7 +2089,7 @@ class Sidebar(QWidget):
             self.tree.verticalScrollBar().actionTriggered.connect(done)  # you scrolled it
         self._load_tree()
         self._apply_view()
-        self._select_next = self.cfg.library_current or None  # the file that was current
+        # (No file is chosen at start: in Browse that would open the last video.)
         target = self.cfg.library_folder
         if target and os.path.isdir(target):
             self.show_location(target)
@@ -2830,10 +2830,6 @@ class Sidebar(QWidget):
             c.library_tree_scroll = self.tree.verticalScrollBar().value()
         c.library_pane_sizes = [str(n) for n in self.panes.sizes()] if two else []
         c.library_active_pane = 2 if two and self.active is self.pane else 1
-        for p in (self, self.pane if two else None):
-            if p is not None:
-                item = p.model.item(p._view().currentIndex().row())
-                p.cfg.library_current = item.path if item is not None else ""
         if two:
             self.pane.cfg.sync()
 
