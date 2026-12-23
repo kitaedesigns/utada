@@ -84,6 +84,8 @@ VIDEO_FILTER = ("Videos, GIFs, images and playlists ("
                 + ");;All files (*)")
 NOTICE_MS = 6000  # how long notices about skipped files stay up
 CLIPS_AT_ONCE = 2  # clips cut at the same time (stream copy: the disk is the limit)
+TOAST_MS = 2000  # a notice stays on screen this long at most (then it's in the bell's list)
+TOAST_LEAVE_MS = 1000  # after the mouse leaves a notice it was holding
 log = logging.getLogger(__name__)
 
 
@@ -367,6 +369,7 @@ class MainWindow(QMainWindow):
         self._toast_action.clicked.connect(self._run_toast_action)
         self._toast_timer = QTimer(self, singleShot=True)
         self._toast_timer.timeout.connect(self._hide_toast)
+        self._toast.installEventFilter(self)  # (the mouse on a notice holds it)
         # ✕ on the notice: off the screen (it stays in the bell's list).
         self._toast_close = QPushButton(self)
         self._toast_close.setIcon(theme.icon("x", theme.MUTED))
@@ -378,6 +381,8 @@ class MainWindow(QMainWindow):
             f"QPushButton:hover {{ background: {theme.FIELD_HOVER}; }}")
         self._toast_close.clicked.connect(self._hide_toast)
         self._toast_close.hide()
+        for w in (self._toast_action, self._toast_close):
+            w.installEventFilter(self)
         # Every notice also goes in the footer bell's list, until you close it there.
         self.notices: list[notices.Notice] = []
         self.footer.notices_clicked.connect(self.show_notices)
@@ -3392,6 +3397,13 @@ class MainWindow(QMainWindow):
         self._sync_details()
 
     def eventFilter(self, obj, event):
+        if obj in (self._toast, self._toast_action, self._toast_close) and obj.isVisible():
+            # The mouse on a notice keeps it up (to read it, or press Undo).
+            if event.type() == QEvent.Enter:
+                self._toast_timer.stop()
+            elif event.type() == QEvent.Leave:
+                self._toast_timer.start(TOAST_LEAVE_MS)
+            return False
         if obj is self.menuBar() and event.type() in (QEvent.Resize, QEvent.Show):
             self._place_mode_switch()
         elif obj is self.canvas and event.type() in (QEvent.Resize, QEvent.Show, QEvent.Move):
@@ -4026,7 +4038,7 @@ class MainWindow(QMainWindow):
         close.move(right, y)
         close.show()
         close.raise_()
-        self._toast_timer.start(ms)
+        self._toast_timer.start(min(ms, TOAST_MS))  # (gone quickly: the bell keeps it)
 
     def _hide_toast(self):
         self._toast.hide()

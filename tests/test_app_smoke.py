@@ -6586,3 +6586,23 @@ def test_the_quick_tag_picker_is_narrow_opens_at_the_bottom_and_works_from_the_k
 def tagui_width_max():
     from mosaicplayer import tagui
     return tagui.TagPicker.MAX_WIDTH
+
+
+def test_notices_go_after_two_seconds_and_wait_while_the_mouse_is_on_them(app, window):
+    from PySide6.QtCore import QEvent
+    from PySide6.QtGui import QEnterEvent
+    from PySide6.QtWidgets import QApplication
+    from mosaicplayer import window as W
+    window.show()
+    window.toast("Moved 3 files", 15000, action=("Undo", lambda: None))
+    t = window._toast_timer
+    assert window._toast.isVisible() and t.isActive() and t.interval() == W.TOAST_MS == 2000
+    # At the top right, under the menu bar
+    g = window._toast_close.geometry()
+    assert window.width() - g.right() < 30 and window._toast.geometry().top() < window.height() / 3
+    QApplication.sendEvent(window._toast, QEnterEvent(QPointF(5, 5), QPointF(5, 5), QPointF(5, 5)))
+    assert not t.isActive()  # held while the mouse is on it
+    QApplication.sendEvent(window._toast, QEvent(QEvent.Leave))
+    assert t.isActive() and t.interval() == W.TOAST_LEAVE_MS
+    assert window.notices[0].text == "Moved 3 files"  # (the bell's list keeps it)
+    window._hide_toast()
