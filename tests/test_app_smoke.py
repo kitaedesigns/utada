@@ -381,13 +381,10 @@ def test_keyboard_shortcuts(app, window, clips, monkeypatch):
     heard = c.current
     key(Qt.Key_M, Qt.ControlModifier | Qt.ShiftModifier)  # hear only the current tile
     assert [t.audible for t in c.tiles] == [t is heard for t in c.tiles]
-    from PySide6.QtWidgets import QDialog
-    from mosaicplayer import tagui
-    opened = []  # the Tags dialog is modal: answer it instead of waiting
-    monkeypatch.setattr(tagui.TagDialog, "exec",
-                        lambda self: opened.append(self) or QDialog.Rejected)
-    key(Qt.Key_T)  # bare T is for tags (R22)
-    assert len(opened) == 1  # it opened the Tags dialog for the current tile
+    key(Qt.Key_T)  # bare T is for tags (R22): the quick picker for the current tile
+    assert window._tag_picker is not None
+    window._tag_picker.close()
+    pump(app, 0.05)
     assert not cfg.stay_on_top
     # Off Windows, always on top re-shows the window: it must get focus back.
     key(Qt.Key_T, Qt.ControlModifier)
@@ -2868,8 +2865,6 @@ def test_moved_renamed_and_missing_files_keep_their_place(app, window, talks, tm
 
 
 def test_tag_fifty_files_one_undo(app, window, tmp_path, media, monkeypatch):
-    from PySide6.QtWidgets import QDialog, QLabel
-    from mosaicplayer import tagui
     s, db = window.sidebar, window.library_db
     folder = tmp_path / "many"
     folder.mkdir()
@@ -2878,17 +2873,12 @@ def test_tag_fifty_files_one_undo(app, window, tmp_path, media, monkeypatch):
     s.show_location(str(folder))
     assert _wait(app, lambda: len(s.model.rows) == 50)
     s.select_paths(s.shown_paths())
-    seen = []
-
-    def tag_dialog(dlg):
-        seen.append(dlg.findChildren(QLabel)[0].text())
-        dlg.entry.setText("batch")  # typed, not added yet: OK adds it
-        dlg.accept()
-        return QDialog.Accepted
-
-    monkeypatch.setattr(tagui.TagDialog, "exec", tag_dialog)
-    window.tagging.edit_tags(s.selected_paths())
-    assert seen == ["Tags of 50 files"]
+    window.tagging.edit_tags(s.selected_paths())  # (Tags…: the quick picker)
+    picker = window._tag_picker
+    assert picker.title.text() == "Tags of 50 files"
+    picker.entry.setText("batch")
+    picker.add_from_entry()  # a new tag: Enter makes it
+    picker.close()
     paths = s.shown_paths()
     assert all(db.tags_of(p) == ["batch"] for p in paths)
     assert window.history.undo_label() == "Tag 50 files"
@@ -6550,3 +6540,49 @@ def test_several_clips_are_cut_at_once_each_with_its_progress_in_the_notices(app
     for j in started:
         if os.path.exists(j.out):
             os.remove(j.out)
+
+
+def test_the_quick_tag_picker_is_narrow_opens_at_the_bottom_and_works_from_the_keys(
+        app, window, talks):
+    from PySide6.QtCore import Qt as _Qt
+    from PySide6.QtTest import QTest
+    db, c = window.library_db, window.canvas
+    path = str(talks / "t2.mp4")
+    db.edit_tags([str(talks / "t1.mp4")], add=["panel", "keynote", "q&a"])
+    window.load([path])
+    assert _wait(app, lambda: c.tiles and c.tiles[0].frames_drawn)
+    window._make_current(("tile", c.tiles[0]))
+    # Tags… (menus, T) opens the same picker as the footer's button, above it
+    window.tagging.edit_tags([path])
+    picker = window._tag_picker
+    assert picker is not None and picker.width() <= tagui_width_max()
+    button = window.footer.controls()["tags"]
+    top = window.footer.mapToGlobal(button.topLeft().toPoint()).y()
+    assert picker.geometry().bottom() <= top
+    # Nothing typed: nothing highlighted, Enter does nothing
+    assert picker.list.currentItem() is None
+    QTest.keyClick(picker.entry, _Qt.Key_Return)
+    assert db.tags_of(path) == []
+    # Type part of a name: the first match is highlighted; Enter ticks it, the box clears
+    QTest.keyClicks(picker.entry, "key")
+    assert picker.list.currentItem().text() == "keynote"
+    QTest.keyClick(picker.entry, _Qt.Key_Return)
+    assert db.tags_of(path) == ["keynote"] and picker.entry.text() == ""
+    # Down moves; Enter on a ticked tag takes it off
+    QTest.keyClick(picker.entry, _Qt.Key_Down)
+    assert picker.list.currentItem().text() == "keynote"  # (the file's own come first)
+    QTest.keyClick(picker.entry, _Qt.Key_Return)
+    assert db.tags_of(path) == []
+    # A new name: "Create …" is highlighted, Enter makes it
+    QTest.keyClicks(picker.entry, "best of")
+    assert picker.list.currentItem() is picker.create
+    assert "Create" in picker.create.text()
+    QTest.keyClick(picker.entry, _Qt.Key_Return)
+    assert db.tags_of(path) == ["best of"]
+    picker.close()
+    c.remove_tiles(list(c.tiles))
+
+
+def tagui_width_max():
+    from mosaicplayer import tagui
+    return tagui.TagPicker.MAX_WIDTH

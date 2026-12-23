@@ -278,6 +278,7 @@ class MainWindow(QMainWindow):
         self.footer.tags_clicked.connect(self.show_tag_picker)
         self.canvas.tiles_changed.connect(self._sync_tag_button)
         self._tag_picker = None
+        self.tagging.show_picker = self.show_tag_picker  # T and Tags…: the quick picker
         self.tagging.play_requested.connect(self.play_queue)
         self.tagging.open_requested.connect(self.load)
         self.sidebar.set_tagging(self.tagging)
@@ -3136,10 +3137,11 @@ class MainWindow(QMainWindow):
         self.footer.set_tags(sorted((n for n in lists[0] if librarydb.tag_key(n) in common),
                                     key=librarydb.tag_order))
 
-    def show_tag_picker(self):
-        """The Tags button: every tag as a checklist for the current file, above
-        the button (ticks apply at once)."""
-        paths = self._tag_paths()
+    def show_tag_picker(self, paths: list[str] | None = None):
+        """The quick tag picker (the footer's Tags button, T, Tags… in the menus):
+        every tag as a checklist for the files (the current file's when none are
+        given), above the footer's Tags button (ticks apply at once)."""
+        paths = self._tag_paths() if paths is None else paths
         if not paths:
             self.toast("Hover a tile or pick a file in the library to tag it.", 3000)
             return
@@ -3148,9 +3150,14 @@ class MainWindow(QMainWindow):
         picker = self._tag_picker = tagui.TagPicker(self.tagging, paths, self)
         picker.setAttribute(Qt.WA_DeleteOnClose)
         picker.destroyed.connect(lambda *_: setattr(self, "_tag_picker", None))
-        r = self.footer.controls()["tags"]
-        at = self.footer.mapToGlobal(r.topLeft().toPoint())
-        picker.move(at.x(), at.y() - picker.height() - 6)
+        r = self.footer.controls().get("tags") if self.footer.isVisible() else None
+        if r is not None:  # above the Tags button, at the bottom
+            at = self.footer.mapToGlobal(r.topLeft().toPoint())
+        else:  # (no footer: at the bottom left of the window)
+            at = self.mapToGlobal(QPoint(16, self.height() - 12))
+        screen = self.screen().availableGeometry()
+        x = max(screen.left(), min(at.x(), screen.right() - picker.width()))
+        picker.move(x, max(screen.top(), at.y() - picker.height() - 6))
         picker.show()
         picker.entry.setFocus()
 

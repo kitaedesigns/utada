@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import os
 
-from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtCore import QEvent, QObject, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QPixmap
 from PySide6.QtWidgets import (QColorDialog, QCompleter, QDialog, QDialogButtonBox,
                                QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
@@ -48,6 +48,7 @@ class Tagging(QObject):
         self.history = history  # the window's UndoStack
         self.parent_widget = parent
         self.toast = toast or (lambda text, ms=2500, action=None: None)
+        self.show_picker = None  # (paths) -> None: the quick TagPicker
 
     # --- applying changes ---
 
@@ -70,11 +71,15 @@ class Tagging(QObject):
     # --- tags ---
 
     def edit_tags(self, paths: list[str]) -> bool:
-        """The Tags dialog for one or more files (T)."""
+        """Tags for one or more files (T, Tags… in the menus): the quick picker
+        (``show_picker``, set by the window), else the Tags dialog."""
         paths = [p for p in paths if "://" not in p]
         if not paths:
             self.toast("Choose a file to tag first.", 2500)
             return False
+        if self.show_picker is not None:
+            self.show_picker(paths)
+            return True
         dlg = TagDialog(self.db, paths, self.parent_widget)
         if dlg.exec() != QDialog.Accepted:
             return False
@@ -437,12 +442,16 @@ class TagDialog(QDialog):
 
 
 class TagPicker(QFrame):
-    """The footer's Tags button: the current file's tags as a checklist of every
-    tag, in a popup above the button. A tick takes effect at once (one undo step
-    each); a half tick means some of the files have it (a click ticks it for
-    all). Typing filters the list; Enter ticks the tag typed, making it if new."""
+    """The quick tag picker (T, the footer's Tags button, Tags… in the menus):
+    a small popup listing every tag, the files' own ticked first, sized to the
+    tags. Type to filter; Up and Down move; Enter ticks or unticks the tag
+    highlighted (or makes the one typed: "Create …") and clears the box for the
+    next one (with nothing typed, Down highlights the first); a click ticks too;
+    Esc closes. Each tick applies at once (one undo step each); a half tick
+    means some of the files have it."""
 
-    WIDTH, HEIGHT = 260, 320
+    MIN_WIDTH, MAX_WIDTH = 180, 280
+    ROWS = 10  # rows shown before it scrolls
 
     def __init__(self, tagging: "Tagging", paths: list[str], parent=None):
         super().__init__(parent, Qt.Popup)
@@ -454,29 +463,55 @@ class TagPicker(QFrame):
         col.setContentsMargins(8, 8, 8, 8)
         col.setSpacing(6)
         n = len(paths)
-        title = QLabel(f"Tags of “{os.path.basename(paths[0])}”" if n == 1
-                       else f"Tags of {_plural(n, 'file')}")
-        title.setStyleSheet("color: #aeaeb2;")
-        col.addWidget(title)
+        self._title_text = (f"Tags of “{os.path.basename(paths[0])}”" if n == 1
+                            else f"Tags of {_plural(n, 'file')}")
+        self.title = QLabel(self._title_text)
+        self.title.setStyleSheet("color: #aeaeb2;")
+        self.title.setToolTip(self._title_text)
+        col.addWidget(self.title)
         self.entry = QLineEdit(placeholderText="Find or add a tag")
         self.entry.textChanged.connect(self._filter)
         self.entry.returnPressed.connect(self.add_from_entry)
+        self.entry.installEventFilter(self)
         col.addWidget(self.entry)
         self.list = QListWidget()
+        self.list.setUniformItemSizes(True)
+        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self._pressed = None
         self.list.itemPressed.connect(lambda item: setattr(
             self, "_pressed", (item, item.checkState())))
         self.list.itemClicked.connect(self._clicked)
         self.list.itemChanged.connect(self._changed)
         col.addWidget(self.list, 1)
+        self.hint = QLabel("Enter: tick  ·  ↑↓: move  ·  Esc: close")
+        self.hint.setStyleSheet("color: #8e8e93; font-size: 11px;")
+        col.addWidget(self.hint)
         self._building = False
+        self.create = None  # the "Create …" row while the typed name is new
         self.fill()
-        self.resize(self.WIDTH, self.HEIGHT)
+        self._fit()
+
+    def _fit(self):
+        """As wide as the longest tag (tags are short), as tall as ROWS rows."""
+        fm = self.list.fontMetrics()
+        names = [self.list.item(i).text() for i in range(self.list.count())]
+        widest = max([fm.horizontalAdvance(t) for t in names] +
+                     [fm.horizontalAdvance("Find or add a tag") + 16])
+        # (a tick box, a swatch, the gaps, a scroll bar, the margins)
+        width = min(self.MAX_WIDTH, max(self.MIN_WIDTH, widest + 92))
+        row = max(18, self.list.sizeHintForRow(0) if self.list.count() else fm.height() + 6)
+        rows = min(self.ROWS, max(3, self.list.count()))
+        self.list.setFixedHeight(rows * row + 6)
+        self.title.setText(self.title.fontMetrics().elidedText(
+            self._title_text, Qt.ElideMiddle, width - 18))
+        self.setFixedWidth(width)
+        self.adjustSize()
 
     def fill(self):
         """List every tag: the files' own first (ticked or half-ticked)."""
         self._building = True
         self.list.clear()
+        self.create = None
         n = len(self.paths)
         tags = self.db.tags()
         colors = {librarydb.tag_key(t.name): t.color for t in tags}
@@ -493,6 +528,10 @@ class TagPicker(QFrame):
         for name in sorted((t.name for t in tags), key=librarydb.tag_order):
             if librarydb.tag_key(name) not in self.state:
                 self._add_row(name, Qt.Unchecked, colors.get(librarydb.tag_key(name)))
+        self.create = QListWidgetItem("")
+        self.create.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+        self.create.setHidden(True)
+        self.list.addItem(self.create)
         self._filter(self.entry.text())
         self._building = False
 
@@ -503,20 +542,61 @@ class TagPicker(QFrame):
         self.state[librarydb.tag_key(name)] = state
         self.list.addItem(item)
 
+    def _tag_rows(self):
+        return [self.list.item(i) for i in range(self.list.count())
+                if self.list.item(i) is not self.create]
+
     def _filter(self, text: str):
+        """Show the tags holding the text; the first one is highlighted (Enter
+        ticks it). A name no tag has: "Create …" at the end."""
         needle = text.strip().casefold()
-        for i in range(self.list.count()):
-            item = self.list.item(i)
-            item.setHidden(bool(needle) and needle not in item.text().casefold())
+        first, exact = None, False
+        for item in self._tag_rows():
+            hide = bool(needle) and needle not in item.text().casefold()
+            item.setHidden(hide)
+            if not hide and first is None and needle:  # (nothing typed: nothing highlighted)
+                first = item
+            exact |= bool(needle) and librarydb.tag_key(item.text()) == librarydb.tag_key(text)
+        if self.create is not None:
+            name = librarydb.clean_tag(text)
+            show = bool(name) and not exact
+            self.create.setHidden(not show)
+            self.create.setText(f"+  Create “{name}”" if show else "")
+            if first is None and show:
+                first = self.create
+            # (an exact match goes first: Enter ticks it rather than a longer one)
+        if exact:
+            first = next(i for i in self._tag_rows() if not i.isHidden()
+                         and librarydb.tag_key(i.text()) == librarydb.tag_key(text))
+        self.list.setCurrentItem(first)
+
+    def eventFilter(self, obj, event):
+        if obj is self.entry and event.type() == QEvent.KeyPress:
+            if event.key() in (Qt.Key_Down, Qt.Key_Up):
+                self._move(1 if event.key() == Qt.Key_Down else -1)
+                return True
+        return super().eventFilter(obj, event)
+
+    def _move(self, step: int):
+        shown = [self.list.item(i) for i in range(self.list.count())
+                 if not self.list.item(i).isHidden()]
+        if not shown:
+            return
+        current = self.list.currentItem()
+        at = shown.index(current) if current in shown else (-1 if step > 0 else 0)
+        self.list.setCurrentItem(shown[(at + step) % len(shown)])
 
     def _clicked(self, item):
         """A click on the name ticks it too (a click on the box already does)."""
+        if item is self.create:
+            self.add_from_entry()
+            return
         pressed, self._pressed = self._pressed, None
         if pressed is not None and pressed[0] is item and item.checkState() == pressed[1]:
             item.setCheckState(Qt.Unchecked if item.checkState() == Qt.Checked else Qt.Checked)
 
     def _changed(self, item):
-        if self._building:
+        if self._building or item is self.create:
             return
         key, state = librarydb.tag_key(item.text()), item.checkState()
         before = self.state.get(key, Qt.Unchecked)
@@ -534,18 +614,26 @@ class TagPicker(QFrame):
             self.tagging.remove_tag(self.paths, item.text())
 
     def add_from_entry(self):
-        name = librarydb.clean_tag(self.entry.text())
-        self.entry.clear()
-        if not name:
+        """Enter: the highlighted tag ticked (or unticked if it was ticked), or
+        the typed one made; the box clears for the next."""
+        current = self.list.currentItem()
+        typed = librarydb.clean_tag(self.entry.text())
+        if current is not None and current is not self.create and not current.isHidden():
+            on = current.checkState() == Qt.Checked
+            self.entry.clear()
+            current.setCheckState(Qt.Unchecked if on else Qt.Checked)
             return
-        key = librarydb.tag_key(name)
-        for i in range(self.list.count()):
-            item = self.list.item(i)
+        self.entry.clear()
+        if not typed:
+            return
+        key = librarydb.tag_key(typed)
+        for item in self._tag_rows():
             if librarydb.tag_key(item.text()) == key:
                 item.setCheckState(Qt.Checked)
                 return
-        self.tagging.add_tags(self.paths, [name])  # a new tag: made and ticked
+        self.tagging.add_tags(self.paths, [typed])  # a new tag: made and ticked
         self.fill()
+        self._fit()
 
 
 class PlaylistPicker(QDialog):

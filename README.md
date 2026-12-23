@@ -160,7 +160,7 @@ in the middle of the ring) for all options.
 | Ctrl+click, Shift+click, Ctrl+A, Esc | select tiles, select all, clear selection |
 | Ctrl+Shift+Del, "Close all" in the footer | close every tile (asks above 3; undoable) |
 | Ctrl+1–9, Ctrl+Shift+1–9 | move, copy the file to destination 1–9 (undo with Ctrl+Z) |
-| T, Ctrl+P | tags of the file (or the selected files), add to a playlist: the video under the mouse, or the library's selected files when the mouse is over the library |
+| T, Ctrl+P | tags of the file (or the selected files), add to a playlist: the video under the mouse, or the library's selected files when the mouse is over the library. Tags open in a small picker above the footer's Tags button: type to filter, ↑/↓ to move, Enter ticks the highlighted tag (or makes the one typed) and clears the box for the next, Esc closes |
 | Del in a playlist (library) | take the file out of the playlist (the file stays) |
 | Shift+Del | send the file to the Recycle Bin (only if turned on in Settings; always asks) |
 | Alt+1–5, B, R, C, [ ] | layout, tile sizes, reshuffle, crop, gap |
